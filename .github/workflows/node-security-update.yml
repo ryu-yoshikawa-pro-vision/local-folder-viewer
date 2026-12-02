@@ -1,0 +1,100 @@
+name: Update Node.js security releases
+on:
+  schedule:
+    - cron: '23 2 * * *'
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: Check for updates without creating or modifying a PR
+        type: boolean
+        default: true
+  workflow_run:
+    workflows: [Verify and deploy]
+    types: [completed]
+permissions: {}
+jobs:
+  check:
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    environment: node-security-update
+    concurrency:
+      group: node-security-update-check
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6.3.0
+        with:
+          node-version: '26'
+          check-latest: true
+          package-manager-cache: false
+      - name: Check official Node.js security releases
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NODE_SECURITY_UPDATE_TOKEN: ${{ secrets.NODE_SECURITY_UPDATE_TOKEN }}
+          DRY_RUN: ${{ inputs.dry_run || false }}
+        run: node scripts/node-security-update.mjs check
+  recover:
+    needs: check
+    if: >-
+      always() && !cancelled() && github.ref == 'refs/heads/main' &&
+      (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && !inputs.dry_run))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    concurrency:
+      group: node-security-update-merge
+      cancel-in-progress: false
+    permissions:
+      contents: write
+      pull-requests: read
+      actions: write
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          ref: main
+          persist-credentials: false
+      - uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6.3.0
+        with:
+          node-version: '26'
+          check-latest: true
+          package-manager-cache: false
+      - name: Recover pending Node.js update or main CI
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/node-security-update.mjs recover
+  merge:
+    if: >-
+      github.event_name == 'workflow_run' &&
+      github.event.workflow_run.event == 'pull_request' &&
+      github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.head_repository.full_name == github.repository &&
+      startsWith(github.event.workflow_run.head_branch, 'automation/node-security/')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    concurrency:
+      group: node-security-update-merge
+      cancel-in-progress: false
+    permissions:
+      contents: write
+      pull-requests: read
+      actions: write
+    steps:
+      # Use trusted default-branch code only, never the PR or its artifacts.
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          ref: main
+          persist-credentials: false
+      - uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6.3.0
+        with:
+          node-version: '26'
+          check-latest: true
+          package-manager-cache: false
+      - name: Merge verified Node.js update and dispatch main CI
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/node-security-update.mjs merge
