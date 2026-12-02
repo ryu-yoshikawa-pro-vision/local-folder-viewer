@@ -131,6 +131,8 @@ export const MD_CODE_HIGHLIGHT_LIMIT = 200000;
 
 export const MAX_TREE_ENTRIES = 50000;
 export const MAX_MARKDOWN_NODES = 50000;
+export const MAX_IMAGE_PIXELS = 16000000;
+export const MAX_TOTAL_IMAGE_PIXELS = 32000000;
 export const MAX_PREVIEW_ELEMENTS = 200000;
 export const MAX_TOC_HEADINGS = 1000;
 export const MAX_PATH_DEPTH = 64;

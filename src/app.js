@@ -22,6 +22,8 @@ import {
   MD_CODE_HIGHLIGHT_LIMIT,
   MAX_TREE_ENTRIES,
   MAX_MARKDOWN_NODES,
+  MAX_IMAGE_PIXELS,
+  MAX_TOTAL_IMAGE_PIXELS,
   MAX_TOC_HEADINGS,
   MAX_PATH_DEPTH,
   MAX_TAB_BYTES,
@@ -60,6 +62,7 @@ import {
   computeByteLength,
 } from './utils.js';
 import { parseFrontmatter } from './parsers.js';
+import { rasterImagePixels } from './image-limits.js';
 import { iconSvg, setActionIcon, setIconTooltip, initActionTooltips } from './action-icons.js';
 
 /**
@@ -288,17 +291,64 @@ function resolveWorkspacePath(baseFilePath, rawHref) {
   return null;
 }
 
-function getTabBlobUrl(tab, keyPath, bytes, mimeType) {
+/** @type {Map<TabRecord, Map<string, number>>} */
+const imagePixelReservations = new Map();
+
+function reserveImagePixels(tab, path, pixels) {
+  if (!Number.isSafeInteger(pixels) || pixels <= 0 || pixels > MAX_IMAGE_PIXELS)
+    throw new Error('画像の画素数が上限を超えています。');
+  let total = pixels;
+  for (const [owner, images] of imagePixelReservations) {
+    for (const [key, count] of images) {
+      if (owner !== tab || key !== path) total += count;
+    }
+  }
+  if (total > MAX_TOTAL_IMAGE_PIXELS) throw new Error('全タブの画像の画素数が上限を超えています。');
+  if (!imagePixelReservations.has(tab)) imagePixelReservations.set(tab, new Map());
+  imagePixelReservations.get(tab).set(path, pixels);
+}
+
+function getTabBlobUrl(tab, keyPath, bytes, mimeType, ext) {
   if (tab.blobUrls.has(keyPath)) {
     return tab.blobUrls.get(keyPath);
   }
+  const pixels = rasterImagePixels(bytes, ext);
+  if (pixels !== null) reserveImagePixels(tab, keyPath, pixels);
   const blob = new Blob([bytes], { type: mimeType || 'application/octet-stream' });
   const url = URL.createObjectURL(blob);
   tab.blobUrls.set(keyPath, url);
   return url;
 }
 
+function attachTabImage(tab, img, path, url) {
+  // Some formats cannot be bounded by a simple raster header. Check the browser's dimensions too.
+  img.addEventListener(
+    'load',
+    () => {
+      if (tab.disposed || tab.blobUrls.get(path) !== url || !tab.panelEl.contains(img)) return;
+      try {
+        reserveImagePixels(tab, path, img.naturalWidth * img.naturalHeight);
+      } catch (err) {
+        for (const candidate of tab.panelEl.querySelectorAll('img')) {
+          if (candidate.getAttribute('src') !== url) continue;
+          candidate.removeAttribute('src');
+          candidate.replaceWith(document.createTextNode(`[${err.message}: ${candidate.alt || path}]`));
+        }
+        URL.revokeObjectURL(url);
+        tab.blobUrls.delete(path);
+        const reservations = imagePixelReservations.get(tab);
+        reservations?.delete(path);
+        if (reservations?.size === 0) imagePixelReservations.delete(tab);
+      }
+    },
+    { once: true },
+  );
+  img.decoding = 'async';
+  img.src = url;
+}
+
 function releaseTabImages(tab) {
+  imagePixelReservations.delete(tab);
   for (const url of tab.blobUrls.values()) URL.revokeObjectURL(url);
   tab.blobUrls.clear();
   tab.imageBytes = 0;
@@ -799,7 +849,9 @@ function renderTree() {
   if (focusedPath || focusedDir) {
     const replacement = focusedPath
       ? treeFileButtons.get(focusedPath)
-      : /** @type {HTMLElement | null} */ (fileTreeEl.querySelector(`[data-dir-key="${cssEscape(focusedDir)}"]`));
+      : /** @type {HTMLElement | null} */ (
+          fileTreeEl.querySelector(`[data-dir-key="${cssEscape(focusedDir)}"]`)
+        );
     replacement?.focus({ preventScroll: true });
   }
 }
@@ -823,7 +875,7 @@ function updateTreeDirectory(btn) {
   for (const child of group.querySelectorAll('.tree-file-btn')) {
     treeFileButtons.delete(child.getAttribute('data-file-path'));
   }
-  while (group.lastElementChild !== btn) group.lastElementChild.remove();
+  while (group.lastElementChild && group.lastElementChild !== btn) group.lastElementChild.remove();
   btn.setAttribute('aria-expanded', String(isOpen));
   btn.innerHTML = `${isOpen ? ICON_CHEVRON_D : ICON_CHEVRON_R}${iconSvg(isOpen ? 'folder' : 'folderClosed', 'tree-icon')}<span class="tree-name"></span>`;
   btn.querySelector('.tree-name').textContent = node.name;
@@ -1420,6 +1472,10 @@ function buildTocAndScrollSpy(tab) {
 async function renderMarkdownBodyInto(tab, entry, text, container) {
   const renderSeq = tab.renderSeq;
   releaseTabImages(tab);
+  if (text.length >= 65536) {
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    if (tab.disposed || renderSeq !== tab.renderSeq || tab.epoch !== workspaceEpoch) return;
+  }
   const frag = document.createDocumentFragment();
 
   const { fields, body, error } = parseFrontmatter(text);
@@ -1721,7 +1777,7 @@ async function renderMarkdownBodyInto(tab, entry, text, container) {
     try {
       if (imgEntry.size != null) assertSize(imgEntry.size, MAX_FILE_BYTES, '画像サイズ');
       if (tab.blobUrls.has(imgEntry.path)) {
-        img.src = tab.blobUrls.get(imgEntry.path);
+        attachTabImage(tab, img, imgEntry.path, tab.blobUrls.get(imgEntry.path));
         continue;
       }
       const imgBytes = await imgEntry.loadBytes();
@@ -1737,10 +1793,11 @@ async function renderMarkdownBodyInto(tab, entry, text, container) {
         MAX_TAB_BYTES,
         'タブ合計サイズ',
       );
+      const url = getTabBlobUrl(tab, imgEntry.path, imgBytes, mime, imgEntry.ext);
       tab.imageBytes = previous + imgBytes.byteLength;
-      img.src = getTabBlobUrl(tab, imgEntry.path, imgBytes, mime);
-    } catch (_) {
-      img.replaceWith(document.createTextNode(`[画像を表示できません: ${img.alt || src}]`));
+      attachTabImage(tab, img, imgEntry.path, url);
+    } catch (err) {
+      img.replaceWith(document.createTextNode(`[画像を表示できません: ${img.alt || src} (${err.message})]`));
     }
   }
 }
@@ -2459,8 +2516,6 @@ function populateImagePanel(tab, entry, bytes) {
   const host = tab.bodyEl;
 
   const mime = IMAGE_MIMES[entry.ext];
-  const url = getTabBlobUrl(tab, entry.path, bytes, mime);
-
   const header = document.createElement('div');
   header.className = 'file-header';
   header.innerHTML = `
@@ -2475,9 +2530,14 @@ function populateImagePanel(tab, entry, bytes) {
   const previewBox = document.createElement('div');
   previewBox.className = 'image-preview-box';
   const img = document.createElement('img');
-  img.src = url;
   img.alt = entry.name;
   previewBox.appendChild(img);
+  try {
+    const url = getTabBlobUrl(tab, entry.path, bytes, mime, entry.ext);
+    attachTabImage(tab, img, entry.path, url);
+  } catch (err) {
+    img.replaceWith(document.createTextNode(`[画像を表示できません: ${err.message}]`));
+  }
 
   // For .svg: show safe <img src="blob:..."> preview above + XML source code block below
   if (entry.ext === 'svg' && !hasNullByte(bytes)) {
@@ -2525,7 +2585,7 @@ async function createTab(entry) {
   if (activeLoads >= MAX_PENDING_LOADS) throw new Error('同時読み込みの上限に達しています。');
   activeLoads++;
   try {
-    return await loadTab(entry);
+    return await withLoadingBar(() => loadTab(entry));
   } finally {
     activeLoads--;
   }
@@ -2535,7 +2595,7 @@ async function loadTab(entry) {
   const epochAtStart = workspaceEpoch;
   if (entry.size != null) assertSize(entry.size, MAX_FILE_BYTES, 'ファイルサイズ');
   const metadataOnly = BINARY_EXTS.has(entry.ext) && (entry.fileHandle || entry.metadataOnly);
-  const bytes = metadataOnly ? null : await withLoadingBar(() => entry.loadBytes());
+  const bytes = metadataOnly ? null : await entry.loadBytes();
   const byteLength =
     bytes?.byteLength ?? (entry.fileHandle ? (await entry.fileHandle.getFile()).size : entry.size);
   assertSize(byteLength, MAX_FILE_BYTES, 'ファイルサイズ');

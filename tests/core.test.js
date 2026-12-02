@@ -7,7 +7,8 @@ import {
   shouldSkipPathSegments,
 } from '../src/file-system.js';
 import { parseDelimitedTable } from '../src/delimited.js';
-import { slugifyScopedHeading } from '../src/utils.js';
+import { computeByteLength, slugifyScopedHeading } from '../src/utils.js';
+import { rasterImagePixels } from '../src/image-limits.js';
 
 const utf8 = (text) => new TextEncoder().encode(text);
 test('UTF-8 BOM and CRLF roundtrip', () => {
@@ -71,14 +72,30 @@ test('heading IDs preserve suffix collisions and avoid repeated searches', () =>
   assert.ok(checks < 40000, `too many ID lookups: ${checks}`);
 });
 
-test('UTF-8 byte length matches encoding, including surrogate pairs and CRLF', async () => {
-  const { computeByteLength } = await import('../src/utils.js');
+test('UTF-8 byte length matches encoding, including surrogate pairs and CRLF', () => {
   for (const text of ['abc', '日本語', '😀', '\ud800', '\udc00', 'é\nあ\n😀']) {
     for (const eol of ['\n', '\r\n']) {
       for (const hadBom of [false, true]) {
         const disk = eol === '\r\n' ? text.replace(/\n/g, '\r\n') : text;
-        assert.equal(computeByteLength(text, eol, hadBom), new TextEncoder().encode(disk).length + (hadBom ? 3 : 0));
+        assert.equal(
+          computeByteLength(text, eol, hadBom),
+          new TextEncoder().encode(disk).length + (hadBom ? 3 : 0),
+        );
       }
     }
   }
+});
+
+test('raster header dimensions are checked without decoding', () => {
+  const png = new Uint8Array(24);
+  png.set([0x89, 0x50, 0x4e, 0x47], 0);
+  png.set([0x49, 0x48, 0x44, 0x52], 12);
+  const view = new DataView(png.buffer);
+  view.setUint32(16, 10000);
+  view.setUint32(20, 10000);
+  assert.equal(rasterImagePixels(png, 'png'), 100000000);
+  assert.equal(rasterImagePixels(png.subarray(0, 23), 'png'), null);
+  assert.equal(rasterImagePixels(png, 'svg'), null);
+  const gif = Uint8Array.from([71, 73, 70, 56, 57, 97, 10, 0, 20, 0]);
+  assert.equal(rasterImagePixels(gif, 'gif'), 200);
 });

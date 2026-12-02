@@ -58,5 +58,6 @@
   "incremental_tree_and_tabs",
   "csv_render_yields",
   "unchanged_preview_reused",
-  "binary_metadata_only"
+  "binary_metadata_only",
+  "image_pixel_budget"
 ]

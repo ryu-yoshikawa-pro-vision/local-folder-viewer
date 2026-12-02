@@ -695,12 +695,25 @@ const regressionCases = {
     await openFile('file-2.txt');
     const aButton = fileTreeEl.querySelector(`[data-file-path="${a.path}"]`);
     const aTab = tabStripEl.querySelector(`[data-tab-id="${a.id}"]`);
-    const observer = new MutationObserver(() => {});
-    observer.observe(fileTreeEl, { attributes: true, childList: true, subtree: true });
-    activateTab(a.id);
-    const records = observer.takeRecords();
-    observer.disconnect();
-    t.assert(records.length < 30, 'unchanged tree items were updated');
+    const inactive = findTabByPath('file-1.txt').panelEl;
+    let scans = 0;
+    const treeQuery = fileTreeEl.querySelectorAll;
+    const panelQuery = inactive.querySelectorAll;
+    fileTreeEl.querySelectorAll = (...args) => {
+      scans++;
+      return treeQuery.apply(fileTreeEl, args);
+    };
+    inactive.querySelectorAll = (...args) => {
+      scans++;
+      return panelQuery.apply(inactive, args);
+    };
+    try {
+      activateTab(a.id);
+    } finally {
+      fileTreeEl.querySelectorAll = treeQuery;
+      inactive.querySelectorAll = panelQuery;
+    }
+    t.assert(scans === 0, 'unchanged tree or inactive panel was scanned');
     t.assert(aButton.getAttribute('aria-current') === 'page', 'active tree item missing');
     t.assert(tabStripEl.querySelector(`[data-tab-id="${a.id}"]`) === aTab, 'tab bar rebuilt');
     filterInputEl.value = 'file-1.txt';
@@ -730,6 +743,22 @@ const regressionCases = {
     enterEditMode(tab);
     await exitEditMode(tab);
     t.assert(tab.headings[0] === heading, 'unchanged Markdown was rendered again');
+  },
+  image_pixel_budget: async () => {
+    const png = new Uint8Array(24);
+    png.set([0x89, 0x50, 0x4e, 0x47], 0);
+    png.set([0x49, 0x48, 0x44, 0x52], 12);
+    const view = new DataView(png.buffer);
+    view.setUint32(16, 10000);
+    view.setUint32(20, 10000);
+    await t.ws([
+      t.entry('README.md', '![large](large.png)'),
+      { rawPath: 'root/large.png', loadBytes: async () => png },
+    ]);
+    const markdown = getActiveTab();
+    t.assert(markdown.blobUrls.size === 0 && !markdown.renderedWrapEl.querySelector('img'), 'image decoded');
+    await openFile('large.png');
+    t.assert(getActiveTab().blobUrls.size === 0 && imagePixelReservations.size === 0, 'oversize reserved');
   },
   binary_metadata_only: async () => {
     let read = false;
