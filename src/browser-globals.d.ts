@@ -1,7 +1,10 @@
 interface Window {
   marked?: {
     parse(text: string, options?: { gfm?: boolean; breaks?: boolean; async?: false }): string;
-    lexer(text: string, options?: { gfm?: boolean }): { type: string; raw: string; text?: string; depth?: number }[];
+    lexer(
+      text: string,
+      options?: { gfm?: boolean },
+    ): { type: string; raw: string; text?: string; depth?: number }[];
   };
   DOMPurify?: {
     sanitize(

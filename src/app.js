@@ -687,8 +687,7 @@ function renderTree() {
     return;
   }
   const focused = document.activeElement;
-  const focusedButton =
-    focused instanceof HTMLElement && fileTreeEl.contains(focused) ? focused : null;
+  const focusedButton = focused instanceof HTMLElement && fileTreeEl.contains(focused) ? focused : null;
   const focusedPath = focusedButton?.dataset.filePath;
   const focusedDir = focusedButton?.dataset.dirKey;
   renderedTreeWorkspace = workspaceFiles;
@@ -719,7 +718,9 @@ function renderTree() {
   fileTreeEl.appendChild(buildTreeDom(tree, 0, q.length > 0));
   if (focusedPath || focusedDir) {
     const replacement = [...fileTreeEl.querySelectorAll('button')].find(
-      (btn) => (focusedPath && btn.dataset.filePath === focusedPath) || (focusedDir && btn.dataset.dirKey === focusedDir),
+      (btn) =>
+        (focusedPath && btn.dataset.filePath === focusedPath) ||
+        (focusedDir && btn.dataset.dirKey === focusedDir),
     );
     replacement?.focus({ preventScroll: true });
   }

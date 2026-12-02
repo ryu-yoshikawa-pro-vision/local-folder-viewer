@@ -291,7 +291,7 @@ export function readZipEntry(zipObj, expected) {
     stream.on('end', () => {
       if (done) return;
       done = true;
-      if (size !== expected.size || ((crc ^ 0xffffffff) >>> 0) !== expected.crc32) {
+      if (size !== expected.size || (crc ^ 0xffffffff) >>> 0 !== expected.crc32) {
         reject(new Error('ZIP内ファイルのサイズまたはCRC32が一致しません。'));
         return;
       }
