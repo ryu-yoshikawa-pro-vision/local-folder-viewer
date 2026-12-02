@@ -987,12 +987,42 @@ const regressionCases = {
         },
       });
       document.execCommand = () => false;
-      const btn = document.createElement('button');
-      btn.textContent = 'コピー';
+      const file = t.file('text');
+      await t.ws([file.entry]);
+      const tab = getActiveTab();
+      const reload = tab.headerEl.querySelector('[aria-label="再読み込み"]');
+      t.assert(reload?.title === '再読み込み' && reload.querySelector('svg'), 'reload icon missing');
+      const btn = tab.headerEl.querySelector('[aria-label="コピー"]');
+      const icon = btn.querySelector('svg path').getAttribute('d');
       await copyText('text', btn);
       t.assert(
-        btn.textContent === 'コピー' && t.notice().includes('できません'),
+        btn.title === 'コピー' &&
+          btn.querySelector('svg path').getAttribute('d') === icon &&
+          t.notice().includes('できません'),
         'copy failure reported as success',
+      );
+      let copiedText = '';
+      Object.defineProperty(navigator, 'clipboard', {
+        configurable: true,
+        value: {
+          writeText: async (text) => {
+            copiedText = text;
+          },
+        },
+      });
+      btn.click();
+      await t.until(() => btn.getAttribute('aria-label') === 'コピー済み');
+      t.assert(
+        copiedText === 'text' &&
+          btn.title === 'コピー済み' &&
+          btn.querySelector('svg path').getAttribute('d') !== icon &&
+          !btn.textContent,
+        'copy success icon or text incorrect',
+      );
+      await t.until(() => btn.getAttribute('aria-label') === 'コピー');
+      t.assert(
+        btn.title === 'コピー' && btn.querySelector('svg path').getAttribute('d') === icon,
+        'copy icon not restored',
       );
     } finally {
       if (desc) Object.defineProperty(navigator, 'clipboard', desc);

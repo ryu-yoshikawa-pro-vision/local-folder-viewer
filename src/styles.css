@@ -178,13 +178,13 @@ button {
     color 120ms ease;
 }
 
-.sidebar-header .btn-open-folder {
-  width: 100%;
-  padding: 6px 10px;
-  text-align: center;
+.sidebar-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
 }
 
-.btn-open-folder:hover {
+.btn-open-folder:hover:not(:disabled) {
   background: var(--accent-soft);
   border-color: var(--accent);
   color: var(--accent);
@@ -1046,7 +1046,7 @@ button {
 
 .btn-copy:hover,
 .btn-copy.is-copied,
-.btn-action:hover {
+.btn-action:hover:not(:disabled) {
   background: var(--accent-soft);
   border-color: var(--accent);
   color: var(--accent);
@@ -1396,6 +1396,41 @@ button {
 .md-pre-copy.is-copied {
   color: var(--accent);
   background: var(--accent-soft);
+}
+
+.icon-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 auto;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+}
+
+.sidebar-actions .icon-button {
+  width: 36px;
+  height: 36px;
+}
+
+.icon-button svg {
+  display: block;
+  width: 18px;
+  height: 18px;
+  pointer-events: none;
+}
+
+.icon-button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.reload-tooltip {
+  display: inline-flex;
+}
+
+.reload-tooltip > :disabled {
+  pointer-events: none;
 }
 
 .md-body pre {

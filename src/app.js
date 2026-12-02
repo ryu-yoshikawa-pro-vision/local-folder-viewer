@@ -336,6 +336,36 @@ function hideNotice() {
   noticeBannerEl.classList.remove('is-info');
 }
 
+const actionIconPaths = {
+  folder: 'M3 20V5h6l2 3h8v3 M3 20h16l3-9H6z',
+  reload: 'M20 8a8 8 0 0 0-14-2L3 9 M3 3v6h6 M4 16a8 8 0 0 0 14 2l3-3 M21 21v-6h-6',
+  zip: 'M5 3h10l4 4v14H5z M15 3v5h4 M10 4v2m2 0v2m-2 0v2m2 0v2m-2 0v2m0 1h3v3h-3z',
+  download: 'M12 3v12m-5-5 5 5 5-5 M4 16v5h16v-5',
+  edit: 'M4 20l4-1 12-12-3-3L5 16z M14 7l3 3',
+  copy: 'M8 8h12v12H8z M4 16V4h12',
+  copied: 'm4 12 5 5L20 6',
+};
+
+function setActionIcon(control, icon, label, tooltip = label) {
+  const ns = 'http://www.w3.org/2000/svg';
+  const svg = document.createElementNS(ns, 'svg');
+  svg.setAttribute('viewBox', '0 0 24 24');
+  svg.setAttribute('fill', 'none');
+  svg.setAttribute('stroke', 'currentColor');
+  svg.setAttribute('stroke-width', '1.8');
+  svg.setAttribute('stroke-linecap', 'round');
+  svg.setAttribute('stroke-linejoin', 'round');
+  svg.setAttribute('aria-hidden', 'true');
+  svg.setAttribute('focusable', 'false');
+  const path = document.createElementNS(ns, 'path');
+  path.setAttribute('d', actionIconPaths[icon]);
+  svg.appendChild(path);
+  control.classList.add('icon-button');
+  control.setAttribute('aria-label', label);
+  control.title = tooltip;
+  control.replaceChildren(svg);
+}
+
 async function copyText(text, btnEl) {
   let copied = false;
   if (navigator.clipboard?.writeText) {
@@ -367,13 +397,11 @@ async function copyText(text, btnEl) {
     return;
   }
   if (btnEl) {
-    const orig = btnEl.dataset.label || btnEl.textContent;
-    btnEl.dataset.label = orig;
-    btnEl.textContent = 'コピー済み';
+    setActionIcon(btnEl, 'copied', 'コピー済み');
     btnEl.classList.add('is-copied');
     clearTimeout(btnEl._timer);
     btnEl._timer = setTimeout(() => {
-      btnEl.textContent = orig;
+      setActionIcon(btnEl, 'copy', 'コピー');
       btnEl.classList.remove('is-copied');
     }, 1600);
   }
@@ -1505,7 +1533,7 @@ async function renderMarkdownBodyInto(tab, entry, text, container) {
     const copyBtn = document.createElement('button');
     copyBtn.type = 'button';
     copyBtn.className = 'md-pre-copy';
-    copyBtn.textContent = 'コピー';
+    setActionIcon(copyBtn, 'copy', 'コピー');
     copyBtn.addEventListener('click', () => copyText(rawCode, copyBtn));
 
     bar.appendChild(langLabel);
@@ -1770,8 +1798,7 @@ function renderEditableTabHeader(tab) {
     const editBtn = document.createElement('button');
     editBtn.type = 'button';
     editBtn.className = 'btn-action';
-    editBtn.title = '編集モードに切り替え (Ctrl+E)';
-    editBtn.textContent = '編集';
+    setActionIcon(editBtn, 'edit', '編集', '編集モードに切り替え (Ctrl+E)');
     editBtn.addEventListener('click', () => enterEditMode(tab));
     metaEl.appendChild(editBtn);
 
@@ -1789,7 +1816,7 @@ function renderEditableTabHeader(tab) {
     const copyBtn = document.createElement('button');
     copyBtn.type = 'button';
     copyBtn.className = 'btn-copy';
-    copyBtn.textContent = 'コピー';
+    setActionIcon(copyBtn, 'copy', 'コピー');
     copyBtn.addEventListener('click', () => copyText(tab.draftText, copyBtn));
     metaEl.appendChild(copyBtn);
   } else {
@@ -1819,7 +1846,7 @@ function renderEditableTabHeader(tab) {
     const copyDraftBtn = document.createElement('button');
     copyDraftBtn.type = 'button';
     copyDraftBtn.className = 'btn-copy';
-    copyDraftBtn.textContent = 'コピー';
+    setActionIcon(copyDraftBtn, 'copy', 'コピー');
     copyDraftBtn.addEventListener('click', () => copyText(tab.draftText, copyDraftBtn));
     metaEl.appendChild(copyDraftBtn);
 
@@ -2268,10 +2295,14 @@ function appendReloadButton(container, tab, entry) {
   const reload = document.createElement('button');
   reload.type = 'button';
   reload.className = 'btn-action';
-  reload.textContent = '再読み込み';
+  setActionIcon(reload, 'reload', '再読み込み');
   reload.disabled = tab.isSaving || Boolean(tab.isReloading);
   reload.addEventListener('click', () => reloadTab(tab));
-  container.appendChild(reload);
+  const tooltip = document.createElement('span');
+  tooltip.className = 'reload-tooltip';
+  tooltip.title = reload.title;
+  tooltip.appendChild(reload);
+  container.appendChild(tooltip);
 }
 
 function populateImagePanel(tab, entry, bytes) {
@@ -2307,7 +2338,7 @@ function populateImagePanel(tab, entry, bytes) {
     const copyBtn = document.createElement('button');
     copyBtn.type = 'button';
     copyBtn.className = 'btn-copy';
-    copyBtn.textContent = 'コピー';
+    setActionIcon(copyBtn, 'copy', 'コピー');
     copyBtn.addEventListener('click', () => copyText(svgSource, copyBtn));
     header.querySelector('.file-header-meta').appendChild(copyBtn);
 
@@ -2725,6 +2756,12 @@ async function handleDroppedData(dataTransfer) {
 }
 
 renderModeSwitch();
+setActionIcon(document.getElementById('btn-sidebar-open'), 'folder', 'フォルダを開く');
+const refreshWorkspaceBtn = document.getElementById('btn-refresh-workspace');
+setActionIcon(refreshWorkspaceBtn, 'reload', 'フォルダを再読み込み', refreshWorkspaceBtn.title);
+refreshWorkspaceBtn.parentElement.title = refreshWorkspaceBtn.title;
+setActionIcon(document.getElementById('btn-sidebar-zip'), 'zip', 'ZIPを開く');
+setActionIcon(document.getElementById('btn-download-app'), 'download', 'オフライン版をダウンロード');
 if (location.protocol === 'https:' || location.protocol === 'http:') {
   document.getElementById('btn-download-app').classList.remove('hidden');
 }
