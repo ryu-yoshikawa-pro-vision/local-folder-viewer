@@ -8,6 +8,9 @@ for (const name of cases) {
       outgoing = [];
     if (name === 'mobile_drawer_focus') await page.setViewportSize({ width: 600, height: 800 });
     page.on('pageerror', (error) => errors.push(error.message));
+    page.on('console', (message) => {
+      if (message.text().startsWith('LFV_PERF ')) console.log(message.text());
+    });
     await page.route('**/*', async (route) => {
       if (route.request().url() === 'http://127.0.0.1:4173/__test/' && route.request().isNavigationRequest())
         await route.continue();

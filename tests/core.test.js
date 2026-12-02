@@ -7,6 +7,7 @@ import {
   shouldSkipPathSegments,
 } from '../src/file-system.js';
 import { parseDelimitedTable } from '../src/delimited.js';
+import { slugifyScopedHeading } from '../src/utils.js';
 
 const utf8 = (text) => new TextEncoder().encode(text);
 test('UTF-8 BOM and CRLF roundtrip', () => {
@@ -38,4 +39,34 @@ test('CSV record boundaries and escaped quotes', () => {
   ]);
   assert.throws(() => parseDelimitedTable('a\n"b', ','));
   assert.throws(() => parseDelimitedTable('a\n"b"c', ','));
+});
+
+test('CSV parser rejects excessive rows and columns before retaining them', () => {
+  assert.throws(() => parseDelimitedTable('\n'.repeat(100001), ','), /上限/);
+  assert.throws(() => parseDelimitedTable(','.repeat(1000), ','), /上限/);
+});
+
+test('heading IDs preserve suffix collisions and avoid repeated searches', () => {
+  const ids = new Set();
+  const next = new Map();
+  const add = (text, i) => slugifyScopedHeading('t1', text, i, ids, next).id;
+  assert.deepEqual(['A', 'A-2', 'A', 'A-3', 'A'].map(add), [
+    't1-a',
+    't1-a-2',
+    't1-a-3',
+    't1-a-3-2',
+    't1-a-4',
+  ]);
+  let checks = 0;
+  class CountingSet extends Set {
+    has(id) {
+      checks++;
+      return super.has(id);
+    }
+  }
+  const repeated = new CountingSet();
+  const suffixes = new Map();
+  for (let i = 0; i < 20000; i++) slugifyScopedHeading('t2', 'same', i, repeated, suffixes);
+  assert.equal(repeated.size, 20000);
+  assert.ok(checks < 40000, `too many ID lookups: ${checks}`);
 });

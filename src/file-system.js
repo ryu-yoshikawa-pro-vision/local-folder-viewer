@@ -141,7 +141,42 @@ export function encodeTextForDisk(normalizedText, eol, hadBom) {
   return out;
 }
 
-export function inspectZip(bytes) {
+const CRC32_TABLE = Uint32Array.from({ length: 256 }, (_, value) => {
+  for (let bit = 0; bit < 8; bit++) value = (value >>> 1) ^ (value & 1 ? 0xedb88320 : 0);
+  return value >>> 0;
+});
+
+function updateCrc32(crc, bytes) {
+  for (const byte of bytes) crc = (crc >>> 8) ^ CRC32_TABLE[(crc ^ byte) & 0xff];
+  return crc >>> 0;
+}
+
+function decodeZipName(view, bytes, pos, nameBytes, extraLength) {
+  const decoder = new TextDecoder('utf-8', { ignoreBOM: true });
+  if (view.getUint16(pos + 8, true) & 0x800) return decoder.decode(nameBytes);
+  const end = pos + 46 + nameBytes.length + extraLength;
+  let cursor = pos + 46 + nameBytes.length;
+  let unicodeName = null;
+  while (cursor < end) {
+    if (cursor + 4 > end) throw new Error('ZIP追加フィールドが不正です。');
+    const tag = view.getUint16(cursor, true);
+    const length = view.getUint16(cursor + 2, true);
+    cursor += 4;
+    if (cursor + length > end) throw new Error('ZIP追加フィールドが不正です。');
+    if (tag === 0x7075 && length >= 5 && bytes[cursor] === 1) {
+      const crc = (updateCrc32(0xffffffff, nameBytes) ^ 0xffffffff) >>> 0;
+      if (crc === view.getUint32(cursor + 1, true))
+        unicodeName = decoder.decode(bytes.subarray(cursor + 5, cursor + length));
+    }
+    cursor += length;
+  }
+  return unicodeName ?? decoder.decode(nameBytes);
+}
+
+/** @typedef {{size: number, crc32: number}} ZipIntegrity */
+
+/** @param {Uint8Array} bytes @param {Map<string, ZipIntegrity>} metadata */
+export function inspectZip(bytes, metadata = new Map()) {
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   let end = -1;
   for (let i = bytes.length - 22; i >= Math.max(0, bytes.length - 65557); i--) {
@@ -202,6 +237,19 @@ export function inspectZip(bytes) {
     )
       throw new Error('ZIP内に重複または不正なパスがあります。');
     names.add(nameKey);
+    const name = decodeZipName(view, bytes, pos, centralName, extraLength);
+    if (
+      metadata.has(name) ||
+      !name ||
+      name.startsWith('/') ||
+      name.includes('\\') ||
+      name.split('/').includes('..') ||
+      /^[a-z]:/i.test(name)
+    )
+      throw new Error('ZIP内に重複または不正なパスがあります。');
+    const crc32 = view.getUint32(pos + 16, true);
+    if (expanded === 0 && crc32 !== 0) throw new Error('ZIPの空ファイルのCRC32が不正です。');
+    metadata.set(name, { size: expanded, crc32 });
     assertSize(expanded, MAX_FILE_BYTES, 'ZIP内ファイルの展開サイズ');
     total += expanded;
     assertSize(total, MAX_ZIP_EXPANDED_BYTES, 'ZIP展開サイズ合計');
@@ -212,21 +260,26 @@ export function inspectZip(bytes) {
   return count;
 }
 
-export function readZipEntry(zipObj) {
+/** @param {{internalStream(type: 'uint8array'): ZipStream}} zipObj @param {ZipIntegrity} expected */
+export function readZipEntry(zipObj, expected) {
   return new Promise((resolve, reject) => {
     const chunks = [];
     let size = 0;
     let done = false;
+    let crc = 0xffffffff;
+    if (!expected || !Number.isSafeInteger(expected.size) || expected.size < 0)
+      throw new Error('ZIPの検証情報がありません。');
     const stream = zipObj.internalStream('uint8array');
     stream.on('data', (chunk) => {
       if (done) return;
       size += chunk.byteLength;
-      if (size > MAX_FILE_BYTES) {
+      if (size > MAX_FILE_BYTES || size > expected.size) {
         done = true;
         stream.pause();
         reject(new Error('ZIPの実展開サイズが上限を超えました。'));
         return;
       }
+      crc = updateCrc32(crc, chunk);
       chunks.push(chunk);
     });
     stream.on('error', (err) => {
@@ -238,6 +291,10 @@ export function readZipEntry(zipObj) {
     stream.on('end', () => {
       if (done) return;
       done = true;
+      if (size !== expected.size || (crc ^ 0xffffffff) >>> 0 !== expected.crc32) {
+        reject(new Error('ZIP内ファイルのサイズまたはCRC32が一致しません。'));
+        return;
+      }
       const bytes = new Uint8Array(size);
       let offset = 0;
       for (const chunk of chunks) {

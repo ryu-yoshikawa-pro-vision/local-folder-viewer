@@ -1,3 +1,5 @@
+import { MAX_CSV_PARSED_CELLS, MAX_CSV_ROWS, MAX_CSV_COLUMNS } from './constants.js';
+
 /** CSV/TSV: preserve empty records and reject malformed quoted fields. */
 export function parseDelimitedTable(text, delimiter) {
   const rows = [];
@@ -7,7 +9,10 @@ export function parseDelimitedTable(text, delimiter) {
     quoted = false,
     closedQuote = false,
     started = false;
+  let cells = 0;
   const pushField = () => {
+    if (++cells > MAX_CSV_PARSED_CELLS || row.length >= MAX_CSV_COLUMNS)
+      throw new Error('解析セル数または列数が上限を超えています。');
     row.push(field);
     field = '';
     closedQuote = false;
@@ -15,6 +20,7 @@ export function parseDelimitedTable(text, delimiter) {
   };
   const pushRow = () => {
     pushField();
+    if (rows.length >= MAX_CSV_ROWS) throw new Error('解析行数が上限を超えています。');
     rows.push(row);
     row = [];
   };

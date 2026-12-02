@@ -26,14 +26,15 @@ export function slugifyBase(text, index) {
   );
 }
 
-export function slugifyScopedHeading(tabId, text, index, usedIds) {
+export function slugifyScopedHeading(tabId, text, index, usedIds, nextSuffix) {
   const rawSlug = slugifyBase(text, index);
   const prefix = `${tabId}-${rawSlug}`;
   let id = prefix;
-  let n = 2;
+  let n = nextSuffix.get(prefix) || 2;
   while (usedIds.has(id)) {
     id = `${prefix}-${n++}`;
   }
+  nextSuffix.set(prefix, n);
   usedIds.add(id);
   return { id, rawSlug };
 }

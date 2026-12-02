@@ -142,8 +142,13 @@ export const MD_CODE_HIGHLIGHT_LIMIT = 200000;
 
 export const MAX_TREE_ENTRIES = 50000;
 export const MAX_MARKDOWN_NODES = 50000;
+export const MAX_PREVIEW_ELEMENTS = 200000;
+export const MAX_TOC_HEADINGS = 1000;
 export const MAX_PATH_DEPTH = 64;
 export const MAX_TABLE_CELLS = 100000;
+export const MAX_CSV_PARSED_CELLS = 250000;
+export const MAX_CSV_ROWS = 100000;
+export const MAX_CSV_COLUMNS = 1000;
 export const MAX_TAB_BYTES = 32 * 1024 * 1024;
 export const MAX_PENDING_LOADS = 4;
 export const MAX_TABS = 30;

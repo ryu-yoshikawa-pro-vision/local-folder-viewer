@@ -38,5 +38,19 @@
   "relative_link_scope",
   "mobile_drawer_focus",
   "download_draft",
-  "clipboard_failure"
+  "clipboard_failure",
+  "zip_crc_mismatch",
+  "reload_blocks_save",
+  "markdown_image_cache_cleanup",
+  "csv_parse_limits",
+  "edit_tab_budget",
+  "toc_source_offsets",
+  "tree_focus_and_identity",
+  "markdown_parse_limits",
+  "large_workspace_tree",
+  "repeated_markdown_headings",
+  "aggregate_csv_budget",
+  "aggregate_csv_more_budget",
+  "aggregate_markdown_budget",
+  "pending_preview_budget_release"
 ]
