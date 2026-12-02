@@ -38,7 +38,8 @@ export function renderPreviewBudgetFallback(tab, text, byteLength, container) {
   tab.headings = [];
   const note = document.createElement('p');
   note.className = 'subtle-note';
-  note.textContent = '全タブの描画上限に達したため全文ソースを表示します。ほかのタブを閉じると再試行できます。';
+  note.textContent =
+    '全タブの描画上限に達したため全文ソースを表示します。ほかのタブを閉じると再試行できます。';
   container.replaceChildren(note, buildSourceCodeBlock(text, byteLength, '').frag);
 }
 

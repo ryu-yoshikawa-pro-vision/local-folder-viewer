@@ -1319,7 +1319,6 @@ async function renderMarkdownBodyInto(tab, entry, text, container) {
     note.textContent = 'Markdownパーサーを読み込めないため、プレーンテキストとして表示しています。';
     const pre = document.createElement('pre');
     pre.className = 'plain-fallback';
-    pre.textContent = body;
     // A plain fallback must not retain a potentially large frontmatter DOM.
     pre.textContent = text;
     container.replaceChildren(note, pre);
@@ -1335,7 +1334,10 @@ async function renderMarkdownBodyInto(tab, entry, text, container) {
   if (tagCount > MAX_MARKDOWN_NODES * 2 || rawHtml.length > MAX_TEXT_BYTES) {
     const note = document.createElement('p');
     note.textContent = 'Markdownの解析結果が上限を超えたため、ソースを表示します。';
-    container.replaceChildren(note, buildSourceCodeBlock(text, new TextEncoder().encode(text).length, '').frag);
+    container.replaceChildren(
+      note,
+      buildSourceCodeBlock(text, new TextEncoder().encode(text).length, '').frag,
+    );
     tab.headings = [];
     return;
   }
@@ -1403,7 +1405,10 @@ async function renderMarkdownBodyInto(tab, entry, text, container) {
   if (cleanHtml.querySelectorAll('*').length > MAX_MARKDOWN_NODES) {
     const note = document.createElement('p');
     note.textContent = 'Markdownの要素数が上限を超えたため、ソースを表示します。';
-    container.replaceChildren(note, buildSourceCodeBlock(text, new TextEncoder().encode(text).length, '').frag);
+    container.replaceChildren(
+      note,
+      buildSourceCodeBlock(text, new TextEncoder().encode(text).length, '').frag,
+    );
     tab.headings = [];
     return;
   }
@@ -1736,7 +1741,8 @@ function renderEditableTabHeader(tab) {
       const toggleCsvBtn = document.createElement('button');
       toggleCsvBtn.type = 'button';
       toggleCsvBtn.className = 'btn-action';
-      toggleCsvBtn.textContent = tab.csvShowingSource || tab.previewBudgetFallback ? 'テーブル表示' : 'ソース表示';
+      toggleCsvBtn.textContent =
+        tab.csvShowingSource || tab.previewBudgetFallback ? 'テーブル表示' : 'ソース表示';
       toggleCsvBtn.addEventListener('click', async () => {
         tab.csvShowingSource = !(tab.csvShowingSource || tab.previewBudgetFallback);
         try {
