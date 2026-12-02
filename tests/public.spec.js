@@ -197,7 +197,11 @@ test.describe('touch controls', () => {
     await expect(page.locator('.md-body h1')).toHaveText('Sample');
     await page.locator('#btn-mobile-menu').tap();
     await page.getByRole('button', { name: 'data.csv', exact: true }).tap();
-    const header = page.locator('.tab-panel:not(.is-inactive) .file-header');
+    // The previous tab remains mounted while CSV loading completes.
+    const panel = page.locator('.tab-panel[data-file-path="demo/data.csv"]:not(.is-inactive)');
+    await expect(panel.locator('.csv-table')).toBeVisible();
+    await expect(page.locator('#sidebar')).not.toHaveClass(/is-open/);
+    const header = panel.locator('.file-header');
     await header.getByRole('button', { name: '編集', exact: true }).tap();
     await page.locator('textarea.editor-textarea:visible').fill('h\n2');
     await expect(header.locator('.dirty-pill')).toHaveText('未保存');
