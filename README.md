@@ -64,7 +64,7 @@ Chromeを主な対応ブラウザとする。File System Access APIが使える�
 
 ## 開発
 
-Node.js 26.14.0以降の26 LTSとnpmを使用する。CIは `.node-version` で指定した26.14.0に固定し、`.npmrc` の `engine-strict=true` により `engines.node` を満たさない環境での依存関係インストールを拒否する。Pythonは不要。DependabotのモックテストはBashとjqが利用可能な環境で実行し、LinuxのCIでは必須とする。
+`.node-version` に指定したNode.js 26 LTSとnpmを使用する。CIも同じバージョンに固定し、`.npmrc` の `engine-strict=true` により `engines.node` を満たさない環境での依存関係インストールを拒否する。Pythonは不要。DependabotのモックテストはBashとjqが利用可能な環境で実行し、LinuxのCIでは必須とする。
 
 ```bash
 npm ci
@@ -74,7 +74,7 @@ npm run dev
 
 LinuxのCIでは `npx playwright install --with-deps chromium` を使用する。開発サーバーは `http://127.0.0.1:4173/local-folder-viewer/` のみにバインドする。編集したソースは再ビルドで反映する。
 
-`package-lock.json` はGit管理済み。通常は `npm ci` を使用する。変更時は `npm run format`、`npm run verify` を実行し、依存関係変更時は `npm run audit:runtime` も実行する。
+`package-lock.json` はGit管理済み。通常は `npm ci` を使用する。変更時は `npm run format`、`npm run verify` を実行し、依存関係変更時は `npm run audit:runtime` も実行する。Node.js自体のセキュリティ更新は毎日確認し、更新PRを作成する。初回の認証設定は [公開手順](docs/publishing.md#6-nodejsのセキュリティ更新) を参照。
 
 | コマンド | 用途 |
 |---|---|

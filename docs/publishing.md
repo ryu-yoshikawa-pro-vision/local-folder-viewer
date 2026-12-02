@@ -4,7 +4,7 @@
 
 - コード、テストデータ、履歴、設定ファイルに業務データ・個人情報・認証情報・非公開資料が含まれないことを確認する。
 - コードを公開する権利とMIT Licenseを付与する権利を確認する。`LICENSE` の権利者表記は権利者の承認を得る。
-- Node.js 26.14.0以降の26 LTSを用意する。CIでは `.node-version` の26.14.0を使用する。Node.jsの更新時は `.node-version` と `package.json` のバージョン要件を確認し、要件を変更する場合は `package-lock.json` も更新する。lockfileは登録済み。
+- `.node-version` に指定したNode.js 26 LTSを用意する。CIも同じバージョンを使用する。lockfileは登録済み。
 
 ```bash
 npm ci
@@ -67,7 +67,23 @@ GitHub上での実行は未検証。リポジトリのポリシーによる書�
 
 参考: [Dependabot security updates](https://docs.github.com/en/code-security/how-tos/secure-your-supply-chain/secure-your-dependencies/configure-security-updates)、[GITHUB_TOKEN](https://docs.github.com/en/actions/concepts/security/github_token)
 
-## 6. 更新
+## 6. Node.jsのセキュリティ更新
+
+`Update Node.js security releases` は毎日11:23（日本時間）にNode.js公式の `https://nodejs.org/dist/index.json` を取得する。現在の固定版より新しい26 LTSの `security: true` のうち最高のバージョンだけを選ぶ。通常更新、プレリリース、別メジャーは対象外。`.node-version`、`package.json`、`package-lock.json` のルートのNode.js要件を同時に更新し、依存ライブラリのバージョンは変更しない。
+
+### 初回設定
+
+GitHubの現行仕様では、`GITHUB_TOKEN` で作成したPRのCIには手動承認が必要になる。そのため、PR作成と既存更新PRのbase更新にのみ、リポジトリ所有者のfine-grained personal access tokenを使う。
+
+1. [Fine-grained tokens](https://github.com/settings/personal-access-tokens/new) から、対象リポジトリだけを選択し、期限を設定したトークンを発行する。Repository permissionsは Contents: Read and write、Pull requests: Read and write（Metadata: Readは自動付与）。他の権限は不要。
+2. [Actions secrets](https://github.com/ryu-yoshikawa-pro-vision/local-folder-viewer/settings/secrets/actions) に `NODE_SECURITY_UPDATE_TOKEN` として登録する。トークンをコード、PR、ログに記載しない。
+3. mainにworkflowを反映した後、Actionsの `Update Node.js security releases` を `dry_run: true` で手動実行し、取得結果を確認する。実際に更新PRを作成する場合は `dry_run: false` にする。定期実行はPRを作成する。
+
+更新PRのCI成功後は、別jobで現在のmain、公式リリース情報、同一リポジトリ・所有者・head SHA・変更ファイルと内容・verifyの成功を再確認する。PRコードは実行せず、`GITHUB_TOKEN` でsquash mergeする。既存のmain保護と最新base必須は維持する。マージ後はmainのCIを明示的に起動する。baseが古いPRは次回のチェックでGitHubのupdate-branch APIを利用する。競合や不正な変更があれば失敗し、force pushしない。新しいセキュリティ版が出た場合、古いPRは自動マージしない。閉じたPRを自動再作成しない。
+
+トークン未設定・期限切れの場合、更新PRの作成は失敗する。トークンを更新して再実行する。定期workflowは公開リポジトリで60日間活動がない場合に停止することがあるため、Actionsで有効状態と実行結果を確認する。実際の初回セキュリティPRの自動マージとPages公開は運用時に確認する。
+
+## 7. 更新
 
 mainに反映された変更はCI成功後にPagesへ公開される。`dist/` を手動コミットする必要はない。公開後の復旧は正常なcommitに戻すPRを作成し、CIを経由する。別のリリース管理システムやgh-pagesブランチは設けない。
 
