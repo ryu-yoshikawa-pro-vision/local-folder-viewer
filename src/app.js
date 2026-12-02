@@ -105,6 +105,7 @@ let workspaceWritable = false;
 /** @type {Map<string, WorkspaceFile>} */
 let workspaceFiles = new Map();
 let expandedDirs = new Set();
+let workspaceTree = null;
 
 // Multi-tab state: each open tab owns its mounted <article class="tab-panel">, blob URLs, scrollTop, and headings
 /** @type {TabRecord[]} */
@@ -532,6 +533,7 @@ async function applyWorkspaceEntries(rawEntries, fallbackTitle, options = {}) {
     validItems.push({
       segs,
       loadBytes: item.loadBytes,
+      metadataOnly: item.metadataOnly,
       size: item.size,
       fileHandle: item.fileHandle || null,
     });
@@ -574,6 +576,7 @@ async function applyWorkspaceEntries(rawEntries, fallbackTitle, options = {}) {
       name,
       ext: getExt(name),
       loadBytes: it.loadBytes,
+      metadataOnly: it.metadataOnly,
       size: it.size,
       fileHandle: it.fileHandle || null,
     });
@@ -597,6 +600,7 @@ async function applyWorkspaceEntries(rawEntries, fallbackTitle, options = {}) {
 
   // Expand top-level directories by default
   const tree = buildTreeModel(Array.from(workspaceFiles.keys()));
+  workspaceTree = tree;
   for (const dir of tree.dirs.values()) {
     expandedDirs.add(dir.key);
   }
@@ -631,14 +635,18 @@ function buildTreeModel(paths) {
     }
     curr.files.push(workspaceFiles.get(p));
   }
+  const sortNode = (node) => {
+    node.dirs = new Map([...node.dirs].sort(([, a], [, b]) => jaCollator.compare(a.name, b.name)));
+    node.files.sort((a, b) => jaCollator.compare(a.name, b.name));
+    for (const dir of node.dirs.values()) sortNode(dir);
+  };
+  sortNode(root);
   return root;
 }
 
 function flattenTree(node, out = []) {
-  const sortedDirs = Array.from(node.dirs.values()).sort((a, b) => jaCollator.compare(a.name, b.name));
-  for (const d of sortedDirs) flattenTree(d, out);
-  const sortedFiles = [...node.files].sort((a, b) => jaCollator.compare(a.name, b.name));
-  for (const f of sortedFiles) out.push(f);
+  for (const d of node.dirs.values()) flattenTree(d, out);
+  for (const f of node.files) out.push(f);
   return out;
 }
 
@@ -687,14 +695,20 @@ function updateTreeFileState(btn, activePath, openTabByPath) {
   }
 }
 
-function buildTreeDom(node, depth, forceExpand) {
-  const frag = document.createDocumentFragment();
-  const activeTab = getActiveTab();
-  const activePath = activeTab ? activeTab.path : null;
-  const openTabByPath = new Map(openTabs.map((t) => [t.path, t]));
+/** @type {Map<string, HTMLButtonElement>} */
+const treeFileButtons = new Map();
+let previousTreePaths = new Set();
 
-  const dirs = Array.from(node.dirs.values()).sort((a, b) => jaCollator.compare(a.name, b.name));
-  for (const dir of dirs) {
+function buildTreeDom(
+  node,
+  depth,
+  forceExpand,
+  activePath = getActiveTab()?.path,
+  openTabByPath = new Map(openTabs.map((t) => [t.path, t])),
+) {
+  const frag = document.createDocumentFragment();
+
+  for (const dir of node.dirs.values()) {
     const isOpen = forceExpand || expandedDirs.has(dir.key);
     const group = document.createElement('div');
 
@@ -709,13 +723,12 @@ function buildTreeDom(node, depth, forceExpand) {
     group.appendChild(btn);
 
     if (isOpen) {
-      group.appendChild(buildTreeDom(dir, depth + 1, forceExpand));
+      group.appendChild(buildTreeDom(dir, depth + 1, forceExpand, activePath, openTabByPath));
     }
     frag.appendChild(group);
   }
 
-  const files = [...node.files].sort((a, b) => jaCollator.compare(a.name, b.name));
-  for (const file of files) {
+  for (const file of node.files) {
     const btn = document.createElement('button');
     btn.type = 'button';
     btn.className = 'tree-file-btn';
@@ -724,6 +737,7 @@ function buildTreeDom(node, depth, forceExpand) {
     btn.innerHTML = `${getFileIconSvg(file.ext)}<span class="tree-name"></span>`;
     btn.querySelector('.tree-name').textContent = file.name;
     updateTreeFileState(btn, activePath, openTabByPath);
+    treeFileButtons.set(file.path, btn);
 
     frag.appendChild(btn);
   }
@@ -737,14 +751,19 @@ let renderedTreeKey = '';
 function renderTree() {
   const q = filterQuery.trim().toLowerCase();
   const key = JSON.stringify([q, q ? [] : [...expandedDirs].sort()]);
+  const activePath = getActiveTab()?.path;
+  const byPath = new Map(openTabs.map((tab) => [tab.path, tab]));
+  const nextPaths = new Set(byPath.keys());
   if (renderedTreeWorkspace === workspaceFiles && renderedTreeKey === key) {
-    const activePath = getActiveTab()?.path;
-    const byPath = new Map(openTabs.map((tab) => [tab.path, tab]));
-    for (const btn of fileTreeEl.querySelectorAll('.tree-file-btn')) {
-      updateTreeFileState(btn, activePath, byPath);
+    for (const path of new Set([...previousTreePaths, ...nextPaths])) {
+      const btn = treeFileButtons.get(path);
+      if (btn) updateTreeFileState(btn, activePath, byPath);
     }
+    previousTreePaths = nextPaths;
     return;
   }
+  previousTreePaths = nextPaths;
+  treeFileButtons.clear();
   const focused = document.activeElement;
   const focusedButton = focused instanceof HTMLElement && fileTreeEl.contains(focused) ? focused : null;
   const focusedPath = focusedButton?.dataset.filePath;
@@ -773,16 +792,41 @@ function renderTree() {
     return;
   }
 
-  const tree = buildTreeModel(matched);
-  fileTreeEl.appendChild(buildTreeDom(tree, 0, q.length > 0));
+  const tree = q ? buildTreeModel(matched) : workspaceTree || buildTreeModel(matched);
+  fileTreeEl.appendChild(buildTreeDom(tree, 0, q.length > 0, activePath, byPath));
   if (focusedPath || focusedDir) {
-    const replacement = [...fileTreeEl.querySelectorAll('button')].find(
-      (btn) =>
-        (focusedPath && btn.dataset.filePath === focusedPath) ||
-        (focusedDir && btn.dataset.dirKey === focusedDir),
-    );
+    const replacement = focusedPath
+      ? treeFileButtons.get(focusedPath)
+      : fileTreeEl.querySelector(`[data-dir-key="${cssEscape(focusedDir)}"]`);
     replacement?.focus({ preventScroll: true });
   }
+}
+
+// An ordinary expand/collapse changes only that directory's descendants.
+function updateTreeDirectory(btn) {
+  if (filterQuery.trim() || renderedTreeWorkspace !== workspaceFiles || !workspaceTree) {
+    renderTree();
+    return;
+  }
+  const key = btn.dataset.dirKey;
+  const parts = key.split('/');
+  let node = workspaceTree;
+  for (const part of parts) node = node?.dirs.get(part);
+  if (!node) {
+    renderTree();
+    return;
+  }
+  const group = btn.parentElement;
+  const isOpen = expandedDirs.has(key);
+  for (const child of group.querySelectorAll('.tree-file-btn')) {
+    treeFileButtons.delete(child.getAttribute('data-file-path'));
+  }
+  group.replaceChildren(btn);
+  btn.setAttribute('aria-expanded', String(isOpen));
+  btn.innerHTML = `${isOpen ? ICON_CHEVRON_D : ICON_CHEVRON_R}${iconSvg(isOpen ? 'folder' : 'folderClosed', 'tree-icon')}<span class="tree-name"></span>`;
+  btn.querySelector('.tree-name').textContent = node.name;
+  if (isOpen) group.appendChild(buildTreeDom(node, parts.length, false));
+  renderedTreeKey = JSON.stringify(['', [...expandedDirs].sort()]);
 }
 
 /**
@@ -828,7 +872,8 @@ function updateTabSemanticBanner(tab, isActive) {
   const fullPath = getFullDisplayPath(tab.path);
   const stateLabel = isActive ? '現在表示中' : '別タブで保持中';
   const dirtyLabel = tab.isDirty ? '・未保存の編集あり' : '';
-  tab.semanticBannerEl.textContent = `[タブファイル: ${fullPath} — ${stateLabel}${dirtyLabel}]`;
+  const text = `[タブファイル: ${fullPath} — ${stateLabel}${dirtyLabel}]`;
+  if (tab.semanticBannerEl.textContent !== text) tab.semanticBannerEl.textContent = text;
 }
 
 function computeTabDisambiguations(tabs) {
@@ -875,17 +920,38 @@ function renderModeSwitch() {
   modeSingleBtn.setAttribute('aria-pressed', String(!isMulti));
 }
 
+let renderedTabBarKey = '';
+
 function renderTabBar() {
   const showBar = tabMode === 'multi' && openTabs.length > 0;
   tabBarEl.classList.toggle('hidden', !showBar);
   if (!showBar) {
     tabStripEl.textContent = '';
+    renderedTabBarKey = '';
     return;
   }
 
   tabDomStatusEl.textContent = `DOM保持: ${openTabs.length}件`;
   closeAllTabsBtn.classList.toggle('hidden', openTabs.length === 0);
 
+  const key = JSON.stringify(openTabs.map((tab) => [tab.id, tab.path, tab.isDirty]));
+  if (renderedTabBarKey === key) {
+    for (const item of tabStripEl.querySelectorAll('.tab-item')) {
+      const active = item.getAttribute('data-tab-id') === activeTabId;
+      if (item.classList.contains('is-active') === active) continue;
+      item.classList.toggle('is-active', active);
+      const selectBtn = item.querySelector('.tab-select-btn');
+      if (active) {
+        selectBtn.setAttribute('aria-current', 'true');
+        requestAnimationFrame(() => {
+          if (item.classList.contains('is-active') && item.isConnected)
+            item.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+        });
+      } else selectBtn.removeAttribute('aria-current');
+    }
+    return;
+  }
+  renderedTabBarKey = key;
   const hints = computeTabDisambiguations(openTabs);
   const focused = document.activeElement;
   const focusedTab =
@@ -986,16 +1052,21 @@ function renderTabBar() {
   }
 }
 
+/** @type {WeakMap<HTMLElement, boolean>} */
+const syncedPanelActivity = new WeakMap();
+
 function syncPanelsAndEmptyState() {
   const hasTabs = openTabs.length > 0 && activeTabId !== null;
   emptyWrapEl.classList.toggle('hidden', hasTabs);
 
   for (const tab of openTabs) {
     const isActive = tab.id === activeTabId;
-    tab.panelEl.classList.toggle('is-inactive', !isActive);
     updateTabSemanticBanner(tab, isActive);
+    if (syncedPanelActivity.get(tab.panelEl) === isActive) continue;
+    tab.panelEl.classList.toggle('is-inactive', !isActive);
     setPanelKeyboardFocusEnabled(tab.panelEl, isActive);
     if (tab.isEditing) setPanelKeyboardFocusEnabled(tab.renderedWrapEl, false);
+    syncedPanelActivity.set(tab.panelEl, isActive);
   }
 
   const activeTab = getActiveTab();
@@ -1303,18 +1374,21 @@ function buildTocAndScrollSpy(tab) {
   tocStickyEl.appendChild(ul);
   tocRailEl.classList.add('has-toc');
 
+  const buttonsById = new Map(buttons.map((btn) => [btn.dataset.targetId, btn]));
+  let activeButton = null;
   const setActiveId = (activeId) => {
-    for (const btn of buttons) {
-      btn.classList.toggle('is-active', btn.dataset.targetId === activeId);
-    }
+    const next = buttonsById.get(activeId);
+    if (activeButton === next) return;
+    activeButton?.classList.remove('is-active');
+    next?.classList.add('is-active');
+    activeButton = next;
   };
 
-  let rafPending = false;
+  let scrollFrame = 0;
   const onScroll = () => {
-    if (rafPending) return;
-    rafPending = true;
-    requestAnimationFrame(() => {
-      rafPending = false;
+    if (scrollFrame) return;
+    scrollFrame = requestAnimationFrame(() => {
+      scrollFrame = 0;
       if (mainScrollEl.scrollTop < 24) {
         setActiveId(headings[0].id);
         return;
@@ -1337,11 +1411,12 @@ function buildTocAndScrollSpy(tab) {
 
   cleanupScrollSpy = () => {
     mainScrollEl.removeEventListener('scroll', onScroll);
+    cancelAnimationFrame(scrollFrame);
   };
 }
 
 async function renderMarkdownBodyInto(tab, entry, text, container) {
-  const renderSeq = ++tab.renderSeq;
+  const renderSeq = tab.renderSeq;
   releaseTabImages(tab);
   const frag = document.createDocumentFragment();
 
@@ -1451,7 +1526,8 @@ async function renderMarkdownBodyInto(tab, entry, text, container) {
 
   const article = document.createElement('div');
   article.className = 'md-body';
-  if (cleanHtml.querySelectorAll('*').length > MAX_MARKDOWN_NODES) {
+  const sanitizedElements = cleanHtml.querySelectorAll('*');
+  if (sanitizedElements.length > MAX_MARKDOWN_NODES) {
     const note = document.createElement('p');
     note.textContent = 'Markdownの要素数が上限を超えたため、ソースを表示します。';
     container.replaceChildren(
@@ -1461,13 +1537,13 @@ async function renderMarkdownBodyInto(tab, entry, text, container) {
     tab.headings = [];
     return;
   }
-  const sanitizedCount = cleanHtml.querySelectorAll('*').length + frag.querySelectorAll('*').length;
+  const sanitizedCount = sanitizedElements.length + frag.querySelectorAll('*').length;
   if (sanitizedCount > availablePreviewElements(tab)) {
     renderPreviewBudgetFallback(tab, text, computeByteLength(text, tab.eol, tab.hadBom), container);
     return;
   }
   const imageSources = new Map();
-  for (const el of cleanHtml.querySelectorAll('*')) {
+  for (const el of sanitizedElements) {
     const language =
       el.localName === 'code'
         ? (el.getAttribute('class') || '').match(/(?:^|\s)language-[\w+-]+(?=\s|$)/)?.[0].trim()
@@ -1514,6 +1590,7 @@ async function renderMarkdownBodyInto(tab, entry, text, container) {
 
   // 4. Highlight fenced code blocks & wrap with quiet copy bar
   let remainingHighlightElements = Math.max(0, availablePreviewElements(tab) - sanitizedCount);
+  let remainingHighlightChars = MD_CODE_HIGHLIGHT_LIMIT;
   for (const codeEl of Array.from(article.querySelectorAll('pre > code'))) {
     const preEl = codeEl.parentElement;
     const rawCode = codeEl.textContent || '';
@@ -1525,8 +1602,11 @@ async function renderMarkdownBodyInto(tab, entry, text, container) {
       window.hljs &&
       mappedLang &&
       window.hljs.getLanguage(mappedLang) &&
-      rawCode.length < MD_CODE_HIGHLIGHT_LIMIT
+      rawCode.length < MD_CODE_HIGHLIGHT_LIMIT &&
+      rawCode.length <= remainingHighlightChars &&
+      remainingHighlightElements > 0
     ) {
+      remainingHighlightChars -= rawCode.length;
       try {
         const html = window.hljs.highlight(rawCode, {
           language: mappedLang,
@@ -1663,22 +1743,30 @@ async function renderMarkdownBodyInto(tab, entry, text, container) {
   }
 }
 
+function updateTabByteLength(tab) {
+  if (tab.byteLengthText !== tab.draftText) {
+    tab.currentByteLength = computeByteLength(tab.draftText, tab.eol, tab.hadBom);
+    tab.byteLengthText = tab.draftText;
+  }
+  return tab.currentByteLength;
+}
+
 async function renderEditableTabView(tab) {
   const entry = workspaceFiles.get(tab.path);
   if (!entry || !tab.renderedWrapEl) return;
   if (tab.disposed) return;
+  const seq = ++tab.renderSeq;
+  tab.previewText = undefined;
   tab.renderedWrapEl.replaceChildren();
   releasePreviewElements(tab);
   tab.previewBudgetFallback = false;
   const text = tab.draftText;
-  const byteLen = computeByteLength(text, tab.eol, tab.hadBom);
-  tab.currentByteLength = byteLen;
+  const byteLen = updateTabByteLength(tab);
   const limit =
     tab.kind === 'markdown' ? MAX_MARKDOWN_BYTES : tab.kind === 'tabular' ? MAX_TABLE_BYTES : MAX_TEXT_BYTES;
   if (byteLen > limit || (openTabs.includes(tab) && retainedTabBytes() > MAX_TAB_BYTES)) {
     tab.previewSuppressed = true;
     tab.tabularStats = null;
-    tab.renderSeq++;
     releaseTabImages(tab);
     tab.renderedWrapEl.textContent = '表示上限を超えています。編集内容は保持されています。';
     tab.headings = [];
@@ -1689,9 +1777,15 @@ async function renderEditableTabView(tab) {
   if (tab.kind === 'markdown') {
     await renderMarkdownBodyInto(tab, entry, text, tab.renderedWrapEl);
   } else if (tab.kind === 'tabular') {
-    renderTabularBodyInto(tab, entry, text, byteLen, tab.renderedWrapEl, () => renderEditableTabHeader(tab));
+    await renderTabularBodyInto(tab, entry, text, byteLen, tab.renderedWrapEl, () =>
+      renderEditableTabHeader(tab),
+    );
   } else {
     renderSourceBodyInto(tab, entry, text, byteLen, tab.renderedWrapEl);
+  }
+  if (!tab.disposed && seq === tab.renderSeq) {
+    tab.previewText = text;
+    setPanelKeyboardFocusEnabled(tab.renderedWrapEl, tab.id === activeTabId && !tab.isEditing);
   }
 }
 
@@ -2008,8 +2102,9 @@ function ensureEditorTextareaMounted(tab) {
   ta.value = tab.draftText;
 
   const handleEditChange = () => {
+    if (tab.draftText === ta.value) return;
     tab.draftText = ta.value;
-    tab.currentByteLength = computeByteLength(tab.draftText, tab.eol, tab.hadBom);
+    updateTabByteLength(tab);
     const nextDirty = tab.draftText !== tab.savedText;
     const dirtyChanged = nextDirty !== tab.isDirty;
     tab.isDirty = nextDirty;
@@ -2072,7 +2167,13 @@ async function exitEditMode(tab) {
   setPanelKeyboardFocusEnabled(tab.renderedWrapEl, tab.id === activeTabId);
 
   try {
-    await renderEditableTabView(tab);
+    if (
+      tab.previewText !== tab.draftText ||
+      tab.previewSuppressed ||
+      tab.previewBudgetFallback ||
+      retainedTabBytes() > MAX_TAB_BYTES
+    )
+      await renderEditableTabView(tab);
   } catch (err) {
     showNotice(`プレビュー更新に失敗しました: ${err.message}`);
   }
@@ -2431,8 +2532,10 @@ async function createTab(entry) {
 async function loadTab(entry) {
   const epochAtStart = workspaceEpoch;
   if (entry.size != null) assertSize(entry.size, MAX_FILE_BYTES, 'ファイルサイズ');
-  const bytes = await withLoadingBar(() => entry.loadBytes());
-  assertSize(bytes.byteLength, MAX_FILE_BYTES, 'ファイルサイズ');
+  const metadataOnly = BINARY_EXTS.has(entry.ext) && (entry.fileHandle || entry.metadataOnly);
+  const bytes = metadataOnly ? null : await withLoadingBar(() => entry.loadBytes());
+  const byteLength = bytes?.byteLength ?? (entry.fileHandle ? (await entry.fileHandle.getFile()).size : entry.size);
+  assertSize(byteLength, MAX_FILE_BYTES, 'ファイルサイズ');
   if (epochAtStart !== workspaceEpoch) return null;
 
   const tabId = `t${nextTabNumericId++}`;
@@ -2471,7 +2574,7 @@ async function loadTab(entry) {
     draftText: '',
     eol: '\n',
     hadBom: false,
-    currentByteLength: bytes.byteLength,
+    currentByteLength: byteLength,
     panelEl,
     semanticBannerEl,
     bodyEl,
@@ -2492,18 +2595,18 @@ async function loadTab(entry) {
     populateImagePanel(tab, entry, bytes);
   } else if (
     BINARY_EXTS.has(entry.ext) ||
-    (hasNullByte(bytes) &&
+    (bytes && hasNullByte(bytes) &&
       !(bytes[0] === 0xff && bytes[1] === 0xfe) &&
       !(bytes[0] === 0xfe && bytes[1] === 0xff))
   ) {
-    populateBinaryPanel(tab, entry, bytes.byteLength);
+    populateBinaryPanel(tab, entry, byteLength);
   } else {
     const limit = MARKDOWN_EXTS.has(entry.ext)
       ? MAX_MARKDOWN_BYTES
       : TABULAR_EXTS.has(entry.ext)
         ? MAX_TABLE_BYTES
         : MAX_TEXT_BYTES;
-    assertSize(bytes.byteLength, limit, 'テキストプレビューサイズ');
+    assertSize(byteLength, limit, 'テキストプレビューサイズ');
     try {
       await setupEditableTextPanel(tab, entry, bytes);
     } catch (err) {
@@ -2615,15 +2718,24 @@ function checkCollection(out, depth, state) {
     throw new Error('フォルダの項目数または階層が上限を超えています。');
 }
 
-async function collectFromFsHandle(handle, parentPath, out, state = { visited: 0 }, depth = 0) {
-  if (!handle) return;
+async function collectFromFsHandle(
+  handle,
+  parentPath,
+  out,
+  state = { visited: 0 },
+  depth = 0,
+  request = workspaceRequest,
+) {
+  if (!handle || request !== workspaceRequest) return;
   checkCollection(out, depth, state);
   if (handle.kind === 'directory') {
     if (isIgnoredDirName(handle.name, true)) return;
     const prefix = parentPath ? `${parentPath}/${handle.name}` : handle.name;
     // Enumeration failure aborts instead of replacing the workspace with incomplete data.
-    for await (const [, child] of handle.entries())
-      await collectFromFsHandle(child, prefix, out, state, depth + 1);
+    for await (const [, child] of handle.entries()) {
+      if (request !== workspaceRequest) return;
+      await collectFromFsHandle(child, prefix, out, state, depth + 1, request);
+    }
   } else if (handle.kind === 'file' && !isIgnoredFileName(handle.name, true)) {
     out.push({
       rawPath: parentPath ? `${parentPath}/${handle.name}` : handle.name,
@@ -2641,7 +2753,7 @@ async function loadDirectory(dirHandle, request, preferredRelPath = null) {
       const state = { visited: 0 };
       for await (const [, child] of dirHandle.entries()) {
         if (request !== workspaceRequest) return;
-        await collectFromFsHandle(child, dirHandle.name, collected, state);
+        await collectFromFsHandle(child, dirHandle.name, collected, state, 0, request);
       }
       await applyWorkspaceEntries(collected, dirHandle.name, {
         dirHandle,
@@ -2681,6 +2793,7 @@ async function ingestFileList(fileList, request = ++workspaceRequest) {
   const entries = Array.from(fileList, (file) => ({
     rawPath: file.webkitRelativePath || file.name,
     size: file.size,
+    metadataOnly: true,
     loadBytes: () => readFileBytes(file),
   }));
   await withLoadingBar(() => applyWorkspaceEntries(entries, 'ローカルフォルダ', { request }));
@@ -2738,19 +2851,20 @@ async function readAllDirEntries(dirEntry) {
   return all;
 }
 
-async function collectFromFsEntry(entry, parentPath, out, state, depth = 0) {
-  if (!entry) return;
+async function collectFromFsEntry(entry, parentPath, out, state, depth = 0, request = workspaceRequest) {
+  if (!entry || request !== workspaceRequest) return;
   checkCollection(out, depth, state);
   if (entry.isDirectory) {
     if (isIgnoredDirName(entry.name, true)) return;
     const prefix = parentPath ? `${parentPath}/${entry.name}` : entry.name;
     for (const child of await readAllDirEntries(entry))
-      await collectFromFsEntry(child, prefix, out, state, depth + 1);
+      await collectFromFsEntry(child, prefix, out, state, depth + 1, request);
   } else if (entry.isFile && !isIgnoredFileName(entry.name, true)) {
     const file = await new Promise((resolve, reject) => entry.file(resolve, reject));
     out.push({
       rawPath: parentPath ? `${parentPath}/${entry.name}` : entry.name,
       size: file.size,
+      metadataOnly: true,
       loadBytes: () => readFileBytes(file),
     });
   }
@@ -2783,14 +2897,14 @@ async function handleDroppedData(dataTransfer) {
       const out = [];
       const state = { visited: 0 };
       await withLoadingBar(async () => {
-        for (const handle of handles) await collectFromFsHandle(handle, '', out, state);
+        for (const handle of handles) await collectFromFsHandle(handle, '', out, state, 0, request);
         await applyWorkspaceEntries(out, 'ドロップフォルダ', { writable: true, request });
       });
     } else if (legacyEntries.length && legacyEntries.length === items.length) {
       const out = [];
       const state = { visited: 0 };
       await withLoadingBar(async () => {
-        for (const entry of legacyEntries) await collectFromFsEntry(entry, '', out, state);
+        for (const entry of legacyEntries) await collectFromFsEntry(entry, '', out, state, 0, request);
         await applyWorkspaceEntries(out, 'ドロップフォルダ', { request });
       });
     } else if (files.length) await ingestFileList(files, request);
@@ -2895,7 +3009,7 @@ fileTreeEl.addEventListener('click', (e) => {
     const key = dirBtn.dataset.dirKey;
     if (expandedDirs.has(key)) expandedDirs.delete(key);
     else expandedDirs.add(key);
-    renderTree();
+    updateTreeDirectory(dirBtn);
     return;
   }
 
@@ -2906,9 +3020,15 @@ fileTreeEl.addEventListener('click', (e) => {
   }
 });
 
+let filterTimer = 0;
 filterInputEl.addEventListener('input', () => {
-  filterQuery = filterInputEl.value;
-  renderTree();
+  clearTimeout(filterTimer);
+  const epoch = workspaceEpoch;
+  filterTimer = window.setTimeout(() => {
+    if (epoch !== workspaceEpoch) return;
+    filterQuery = filterInputEl.value;
+    renderTree();
+  }, 120);
 });
 
 mobileMenuBtn.addEventListener('click', () => {
