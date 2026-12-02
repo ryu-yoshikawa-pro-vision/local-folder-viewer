@@ -46,5 +46,6 @@
   "edit_tab_budget",
   "toc_source_offsets",
   "tree_focus_and_identity",
-  "markdown_parse_limits"
+  "markdown_parse_limits",
+  "large_workspace_tree"
 ]

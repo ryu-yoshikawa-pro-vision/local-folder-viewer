@@ -604,6 +604,29 @@ const regressionCases = {
         tab.renderedWrapEl.textContent.includes('上限'),
       'large Markdown did not fall back to full source',
     );
+    enterEditMode(tab);
+    t.assert(!tocStickyEl.querySelector('button'), 'oversized Markdown still produced a TOC');
+  },
+  large_workspace_tree: async () => {
+    for (const count of [1000, 5000, 20000]) {
+      const entries = Array.from({ length: count }, (_, i) =>
+        t.entry(`file-${String(i).padStart(5, '0')}.txt`, 'sample'),
+      );
+      const start = performance.now();
+      await t.ws(entries);
+      const loaded = performance.now();
+      const first = fileTreeEl.querySelector('[data-file-path="file-00000.txt"]');
+      t.assert(fileTreeEl.querySelectorAll('.tree-file-btn').length === count, 'tree entry count mismatch');
+      await openFile('file-00001.txt');
+      const switched = performance.now();
+      t.assert(fileTreeEl.querySelector('[data-file-path="file-00000.txt"]') === first, 'tree rebuilt');
+      filterQuery = 'file-00001.txt';
+      renderTree();
+      t.assert(fileTreeEl.querySelectorAll('.tree-file-btn').length === 1, 'filter failed');
+      console.log(
+        `LFV_PERF count=${count} load=${(loaded - start).toFixed(1)}ms switch=${(switched - loaded).toFixed(1)}ms filter=${(performance.now() - switched).toFixed(1)}ms`,
+      );
+    }
   },
   csv_parse_limits: async () => {
     const text = '\n'.repeat(100001);

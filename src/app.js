@@ -8,6 +8,7 @@ import {
   MD_CODE_HIGHLIGHT_LIMIT,
   MAX_TREE_ENTRIES,
   MAX_MARKDOWN_NODES,
+  MAX_TOC_HEADINGS,
   MAX_PATH_DEPTH,
   MAX_TAB_BYTES,
   MAX_PENDING_LOADS,
@@ -1160,8 +1161,9 @@ function getEditableHeadings(text) {
   for (const token of window.marked?.lexer(body, { gfm: true }) || []) {
     const index = body.indexOf(token.raw, offset);
     if (index < 0) break;
-    if (token.type === 'heading' && token.depth <= 4 && headings.length < MAX_MARKDOWN_NODES) {
+    if (token.type === 'heading' && token.depth <= 4) {
       headings.push({ text: token.text, level: token.depth, offset: text.length - body.length + index });
+      if (headings.length > MAX_TOC_HEADINGS) break;
     }
     offset = index + token.raw.length;
   }
@@ -1179,8 +1181,9 @@ function jumpTextareaToOffset(tab, offset) {
 
 function buildTocAndScrollSpy(tab) {
   clearToc();
-  if (!tab) return;
+  if (!tab || tab.previewSuppressed) return;
   if (tab.isEditing && tab.kind === 'markdown') {
+    if (!tab.headings?.length) return;
     let sourceHeadings;
     try {
       sourceHeadings = getEditableHeadings(tab.draftText);
@@ -1190,10 +1193,11 @@ function buildTocAndScrollSpy(tab) {
     if (!sourceHeadings.length) return;
     const label = document.createElement('p');
     label.className = 'toc-heading';
-    label.textContent = '目次（本文の見出し）';
+    label.textContent =
+      sourceHeadings.length > MAX_TOC_HEADINGS ? '目次（本文・先頭1,000件）' : '目次（本文の見出し）';
     const list = document.createElement('ul');
     list.className = 'toc-list';
-    for (const heading of sourceHeadings) {
+    for (const heading of sourceHeadings.slice(0, MAX_TOC_HEADINGS)) {
       const li = document.createElement('li');
       const btn = document.createElement('button');
       btn.type = 'button';
@@ -1207,12 +1211,12 @@ function buildTocAndScrollSpy(tab) {
     tocRailEl.classList.add('has-toc');
     return;
   }
-  const headings = tab.headings || [];
+  const headings = (tab.headings || []).slice(0, MAX_TOC_HEADINGS);
   if (headings.length === 0) return;
 
   const headingLabel = document.createElement('p');
   headingLabel.className = 'toc-heading';
-  headingLabel.textContent = '目次';
+  headingLabel.textContent = tab.headings.length > MAX_TOC_HEADINGS ? '目次（先頭1,000件）' : '目次';
 
   const ul = document.createElement('ul');
   ul.className = 'toc-list';
@@ -1516,6 +1520,7 @@ async function renderMarkdownBodyInto(tab, entry, text, container) {
       a.href = href;
       a.setAttribute('target', '_blank');
       a.setAttribute('rel', 'noopener noreferrer');
+      a.title = href;
       continue;
     }
 
