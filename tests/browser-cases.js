@@ -744,6 +744,19 @@ const regressionCases = {
     await exitEditMode(tab);
     t.assert(tab.headings[0] === heading, 'unchanged Markdown was rendered again');
   },
+  inactive_table_width_and_focus: async () => {
+    const text = Array(1500).fill('a,b').join('\n');
+    await t.ws([t.entry('a.csv', text), t.entry('b.txt', 'other')]);
+    const tab = getActiveTab();
+    const width = tab.panelEl.getBoundingClientRect().width;
+    const more = tab.renderedWrapEl.querySelector('.csv-more-bar button');
+    t.assert(more && more.tabIndex === 0, 'active CSV control not focusable');
+    await openFile('b.txt');
+    t.assert(tab.panelEl.getBoundingClientRect().width === width, 'inactive table width changed');
+    t.assert(more.tabIndex === -1 && document.body.innerText.includes('a'), 'inactive CSV focus or DOM lost');
+    await openFile('a.csv');
+    t.assert(more.tabIndex === 0 && tab.panelEl.getBoundingClientRect().width === width, 'focus not restored');
+  },
   tree_model_entry_cap: async () => {
     await t.ws([t.entry('old.txt', 'old')]);
     const previous = getActiveTab();
@@ -775,7 +788,12 @@ const regressionCases = {
       );
       await measure('csv-render', () => openFile('b.csv'));
       await measure('multi-tab-switch', () => openFile('a.md'));
+      await measure('markdown-scroll', () => {
+        mainScrollEl.scrollTop = mainScrollEl.scrollHeight;
+      });
       const tab = getActiveTab();
+      enterEditMode(tab);
+      await frames();
       await measure('edit-input', () => t.edit(tab, markdown + '\nnew'));
       await t.until(() => tab.previewText === tab.draftText);
       await measure('edit-exit', () => exitEditMode(tab));

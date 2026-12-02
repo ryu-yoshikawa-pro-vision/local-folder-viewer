@@ -61,5 +61,6 @@
   "binary_metadata_only",
   "image_pixel_budget",
   "tree_model_entry_cap",
-  "performance_profile"
+  "performance_profile",
+  "inactive_table_width_and_focus"
 ]

@@ -31,13 +31,19 @@ for (const name of cases) {
     };
     if (cdp) await cdp.send('Performance.enable');
     await logMemory('before');
-    await page.evaluate(async (caseName) => {
-      if (typeof window.__lfvRegression?.[caseName] !== 'function')
-        throw new Error(`Missing regression case: ${caseName}`);
-      await window.__lfvRegression[caseName]();
-    }, name);
+    const runCase = () =>
+      page.evaluate(async (caseName) => {
+        if (typeof window.__lfvRegression?.[caseName] !== 'function')
+          throw new Error(`Missing regression case: ${caseName}`);
+        await window.__lfvRegression[caseName]();
+      }, name);
+    await runCase();
     await logMemory('after');
-    if (cdp) await cdp.detach();
+    if (cdp) {
+      await runCase();
+      await logMemory('after-repeat');
+      await cdp.detach();
+    }
     expect(errors).toEqual([]);
     // startup_csp intentionally attempts a blocked fetch; CSP must prevent a network request.
     expect(outgoing).toEqual([]);

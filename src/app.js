@@ -356,8 +356,25 @@ function releaseTabImages(tab) {
   tab.imageBytes = 0;
 }
 
+function tabRetainedBytes(tab) {
+  return (tab.editable ? updateTabByteLength(tab) : tab.currentByteLength) + (tab.imageBytes || 0);
+}
+
 function retainedTabBytes() {
-  return openTabs.reduce((sum, tab) => sum + tab.currentByteLength + (tab.imageBytes || 0), 0);
+  return openTabs.reduce((sum, tab) => sum + tabRetainedBytes(tab), 0);
+}
+
+function editExceedsTabBudget() {
+  // UTF-8 uses at most three bytes per UTF-16 code unit; CRLF adds at most one.
+  // Skip exact encoding while the conservative total is safely below the limit.
+  const upper = openTabs.reduce((sum, tab) => {
+    const bytes =
+      tab.editable && tab.byteLengthText !== tab.draftText
+        ? tab.draftText.length * (tab.eol === '\r\n' ? 4 : 3) + (tab.hadBom ? 3 : 0)
+        : tab.currentByteLength;
+    return sum + bytes + (tab.imageBytes || 0);
+  }, 0);
+  return upper > MAX_TAB_BYTES && retainedTabBytes() > MAX_TAB_BYTES;
 }
 
 function revokeTabResources(tab) {
@@ -938,6 +955,28 @@ function setPanelKeyboardFocusEnabled(panelEl, enabled) {
   }
 }
 
+function setTabPreviewFocus(tab, enabled) {
+  if (!tab.renderedWrapEl) return;
+  if (tab.kind === 'tabular') {
+    // Cells contain text only. Only the direct more bar can have a focusable control.
+    for (const child of tab.renderedWrapEl.children) {
+      if (child.classList.contains('csv-more-bar')) setPanelKeyboardFocusEnabled(child, enabled);
+    }
+  } else if (tab.kind === 'markdown') {
+    setPanelKeyboardFocusEnabled(tab.renderedWrapEl, enabled);
+  }
+}
+
+function setTabPanelFocus(tab, enabled) {
+  if (!tab.editable) {
+    setPanelKeyboardFocusEnabled(tab.panelEl, enabled);
+    return;
+  }
+  setPanelKeyboardFocusEnabled(tab.headerEl, enabled);
+  setPanelKeyboardFocusEnabled(tab.editorWrapEl, enabled);
+  setTabPreviewFocus(tab, enabled && !tab.isEditing);
+}
+
 function updateTabSemanticBanner(tab, isActive) {
   if (!tab || !tab.semanticBannerEl) return;
   const fullPath = getFullDisplayPath(tab.path);
@@ -1135,8 +1174,7 @@ function syncPanelsAndEmptyState() {
     updateTabSemanticBanner(tab, isActive);
     if (syncedPanelActivity.get(tab.panelEl) === isActive) continue;
     tab.panelEl.classList.toggle('is-inactive', !isActive);
-    setPanelKeyboardFocusEnabled(tab.panelEl, isActive);
-    if (tab.isEditing) setPanelKeyboardFocusEnabled(tab.renderedWrapEl, false);
+    setTabPanelFocus(tab, isActive);
     syncedPanelActivity.set(tab.panelEl, isActive);
   }
 
@@ -1211,8 +1249,7 @@ function activateTab(tabId, options = {}) {
     renderEditableTabView(nextTab)
       .then(() => {
         if (!nextTab.disposed && getActiveTab() === nextTab) {
-          setPanelKeyboardFocusEnabled(nextTab.panelEl, true);
-          if (nextTab.isEditing) setPanelKeyboardFocusEnabled(nextTab.renderedWrapEl, false);
+          setTabPanelFocus(nextTab, true);
           buildTocAndScrollSpy(nextTab);
         }
       })
@@ -1822,9 +1859,9 @@ async function renderMarkdownBodyInto(tab, entry, text, container) {
       assertSize(previous + imgBytes.byteLength, MAX_FILE_BYTES, 'タブ内画像合計');
       const retained = openTabs
         .filter((t) => t !== tab)
-        .reduce((sum, t) => sum + t.currentByteLength + (t.imageBytes || 0), 0);
+        .reduce((sum, t) => sum + tabRetainedBytes(t), 0);
       assertSize(
-        retained + tab.currentByteLength + previous + imgBytes.byteLength,
+        retained + updateTabByteLength(tab) + previous + imgBytes.byteLength,
         MAX_TAB_BYTES,
         'タブ合計サイズ',
       );
@@ -1879,7 +1916,7 @@ async function renderEditableTabView(tab) {
   }
   if (!tab.disposed && seq === tab.renderSeq) {
     tab.previewText = text;
-    setPanelKeyboardFocusEnabled(tab.renderedWrapEl, tab.id === activeTabId && !tab.isEditing);
+    setTabPreviewFocus(tab, tab.id === activeTabId && !tab.isEditing);
   }
 }
 
@@ -2174,8 +2211,7 @@ function scheduleLiveDomMirrorUpdate(tab) {
     try {
       await renderEditableTabView(tab);
       if (tab.disposed) return;
-      setPanelKeyboardFocusEnabled(tab.panelEl, tab.id === activeTabId);
-      if (tab.isEditing) setPanelKeyboardFocusEnabled(tab.renderedWrapEl, false);
+      setTabPanelFocus(tab, tab.id === activeTabId);
     } catch (err) {
       if (!tab.disposed) showNotice(`プレビューを更新できません: ${err.message}`);
     }
@@ -2198,7 +2234,6 @@ function ensureEditorTextareaMounted(tab) {
   const handleEditChange = () => {
     if (tab.draftText === ta.value) return;
     tab.draftText = ta.value;
-    updateTabByteLength(tab);
     const nextDirty = tab.draftText !== tab.savedText;
     const dirtyChanged = nextDirty !== tab.isDirty;
     tab.isDirty = nextDirty;
@@ -2210,7 +2245,7 @@ function ensureEditorTextareaMounted(tab) {
       renderTabBar();
       renderTree();
     }
-    if (retainedTabBytes() > MAX_TAB_BYTES) {
+    if (editExceedsTabBudget()) {
       showNotice('タブ合計サイズが上限を超えました。編集内容は保持され、プレビュー更新を制限します。');
     }
     scheduleLiveDomMirrorUpdate(tab);
@@ -2232,7 +2267,7 @@ function enterEditMode(tab) {
   // Visually clip renderedWrapEl while aria-hiding it so Gemini/innerText keeps rendered context without a11y duplication
   tab.renderedWrapEl.classList.add('is-mirror');
   tab.renderedWrapEl.setAttribute('aria-hidden', 'true');
-  setPanelKeyboardFocusEnabled(tab.renderedWrapEl, false);
+  setTabPreviewFocus(tab, false);
   tab.editorWrapEl.classList.remove('hidden');
 
   syncPanelWidthClasses(tab);
@@ -2258,7 +2293,7 @@ async function exitEditMode(tab) {
   tab.editorWrapEl.classList.add('hidden');
   tab.renderedWrapEl.classList.remove('is-mirror');
   tab.renderedWrapEl.removeAttribute('aria-hidden');
-  setPanelKeyboardFocusEnabled(tab.renderedWrapEl, tab.id === activeTabId);
+  setTabPreviewFocus(tab, tab.id === activeTabId);
 
   try {
     if (
@@ -2274,7 +2309,7 @@ async function exitEditMode(tab) {
   if (tab.disposed) return;
   syncPanelWidthClasses(tab);
   renderEditableTabHeader(tab);
-  setPanelKeyboardFocusEnabled(tab.panelEl, tab.id === activeTabId);
+  setTabPanelFocus(tab, tab.id === activeTabId);
   if (tab.id === activeTabId) {
     buildTocAndScrollSpy(tab);
   }
@@ -2306,8 +2341,7 @@ async function revertTabDraft(tab) {
     showNotice(`プレビュー更新に失敗しました: ${err.message}`);
   }
   if (tab.disposed) return;
-  setPanelKeyboardFocusEnabled(tab.panelEl, tab.id === activeTabId);
-  if (tab.isEditing) setPanelKeyboardFocusEnabled(tab.renderedWrapEl, false);
+  setTabPanelFocus(tab, tab.id === activeTabId);
   updateTabSemanticBanner(tab, tab.id === activeTabId);
   renderEditableTabHeader(tab);
   renderTabBar();
@@ -2442,8 +2476,8 @@ async function reloadTab(tab) {
     }
     const otherBytes = openTabs
       .filter((t) => t !== tab)
-      .reduce((sum, t) => sum + t.currentByteLength + (t.imageBytes || 0), 0);
-    if (otherBytes + replacement.currentByteLength + (replacement.imageBytes || 0) > MAX_TAB_BYTES) {
+      .reduce((sum, t) => sum + tabRetainedBytes(t), 0);
+    if (otherBytes + tabRetainedBytes(replacement) > MAX_TAB_BYTES) {
       revokeTabResources(replacement);
       showNotice('タブ合計サイズが上限を超えます。');
       return;
@@ -2785,10 +2819,7 @@ async function openFile(relPath, targetHash = '') {
         activeTabId = null;
         clearToc();
       }
-      const total =
-        openTabs.reduce((sum, t) => sum + t.currentByteLength + (t.imageBytes || 0), 0) +
-        tab.currentByteLength +
-        (tab.imageBytes || 0);
+      const total = retainedTabBytes() + tabRetainedBytes(tab);
       assertSize(total, MAX_TAB_BYTES, '開いているタブの合計サイズ');
       tabPanelsEl.appendChild(tab.panelEl);
       openTabs.push(tab);

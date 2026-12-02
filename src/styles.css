@@ -695,6 +695,7 @@ button {
 .main-scroll {
   flex: 1 1 auto;
   overflow-y: auto;
+  scrollbar-gutter: stable;
   min-width: 0;
   min-height: 0;
   position: relative;
@@ -801,6 +802,14 @@ button {
   text-align: left;
 }
 
+#tabPanels {
+  position: relative;
+}
+
+.tab-panel {
+  position: relative;
+}
+
 .tab-panel.is-code {
   max-width: 920px;
 }
@@ -819,10 +828,10 @@ button {
  * avoids duplicating the live <textarea> inside Chrome's Accessibility Tree.
  */
 .rendered-wrap.is-mirror {
-  position: fixed;
+  position: absolute;
   top: 0;
   left: 0;
-  width: 68ch;
+  width: 100%;
   height: 1px;
   margin: 0;
   padding: 0;
@@ -841,12 +850,12 @@ button {
  * the accessibility tree can retain rendered content; Gemini retrieval is not guaranteed.
  */
 .tab-panel.is-inactive {
-  position: fixed;
+  position: absolute;
   top: 0;
+  right: 0;
   left: 0;
-  width: 68ch;
   height: 1px;
-  margin: 0;
+  margin: 0 auto;
   padding: 0;
   border: 0;
   overflow: hidden;
