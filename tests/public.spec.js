@@ -1,17 +1,25 @@
 import { test, expect } from '@playwright/test';
 import JSZip from 'jszip';
-import { readFileSync } from 'node:fs';
+import { readFileSync, copyFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { pathToFileURL } from 'node:url';
 const versions = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')).dependencies;
 
 const url = process.env.PAGES_URL ? `${process.env.PAGES_URL.replace(/\/$/, '')}/` : '/local-folder-viewer/';
-test('published bundle and ZIP editing @public', async ({ page }) => {
+test('published bundle and ZIP editing @public', async ({ page }, testInfo) => {
   const errors = [],
     external = [];
   page.on('pageerror', (e) => errors.push(e.message));
   const expected = new URL(url, 'http://127.0.0.1:4173').href;
+  const offlineUrl = new URL('local-folder-viewer.html', expected).href;
+  let allowOfflineDownload = false;
   await page.route('**/*', async (route) => {
     const req = route.request();
-    if (req.isNavigationRequest() && req.url() === expected) await route.continue();
+    if (
+      (req.isNavigationRequest() && req.url() === expected) ||
+      (allowOfflineDownload && req.url() === offlineUrl)
+    )
+      await route.continue();
     else {
       external.push(req.url());
       await route.abort();
@@ -19,6 +27,9 @@ test('published bundle and ZIP editing @public', async ({ page }) => {
   });
   const response = await page.goto(url);
   expect(response?.ok()).toBe(true);
+  const bytes = await response.body();
+  const digest = createHash('sha256').update(bytes).digest('hex');
+  if (process.env.EXPECTED_SHA) expect(digest).toBe(process.env.EXPECTED_SHA);
   await expect(page.locator('#app')).toBeVisible();
   expect(
     await page.evaluate(() => ({
@@ -58,7 +69,27 @@ test('published bundle and ZIP editing @public', async ({ page }) => {
     .locator('.tab-panel:not(.is-inactive)')
     .getByRole('button', { name: 'ダウンロード', exact: true })
     .click();
-  expect((await download).suggestedFilename()).toBe('data.csv');
+  const downloaded = await download;
+  expect(downloaded.suggestedFilename()).toBe('data.csv');
+  expect(readFileSync(await downloaded.path(), 'utf8')).toBe('h\nnew');
+  for (const name of ['LICENSE.txt', 'THIRD_PARTY_NOTICES.txt']) {
+    const notice = await page.request.get(new URL(name, expected).href);
+    expect(notice.ok()).toBe(true);
+    expect((await notice.text()).length).toBeGreaterThan(100);
+  }
+  allowOfflineDownload = true;
+  const offlineDownload = page.waitForEvent('download');
+  await page.locator('#btn-download-app').click();
+  const offline = await offlineDownload;
+  const offlinePath = testInfo.outputPath('offline.html');
+  copyFileSync(await offline.path(), offlinePath);
+  expect(createHash('sha256').update(readFileSync(offlinePath)).digest('hex')).toBe(digest);
+  const local = await page.context().newPage();
+  await local.context().setOffline(true);
+  await local.goto(pathToFileURL(offlinePath).href);
+  await expect(local.locator('#app')).toBeVisible();
+  expect(await local.evaluate(() => typeof window.JSZip)).toBe('function');
+  await local.close();
   expect(errors).toEqual([]);
   expect(external).toEqual([]);
 });

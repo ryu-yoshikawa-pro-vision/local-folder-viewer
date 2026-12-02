@@ -561,6 +561,39 @@ const regressionCases = {
     await exitEditMode(tab);
     t.assert(tab.blobUrls.size === 0 && tab.imageBytes === 0, 'stale image retained');
   },
+  edit_tab_budget: async () => {
+    await t.ws([t.entry('a.txt', 'a'), t.entry('b.txt', 'b'), t.entry('c.txt', 'c')]);
+    const a = getActiveTab();
+    await openFile('b.txt');
+    const tab = getActiveTab();
+    a.currentByteLength = MAX_TAB_BYTES - 1;
+    t.edit(tab, 'new draft');
+    await exitEditMode(tab);
+    t.assert(tab.isDirty && tab.draftText === 'new draft', 'oversized draft lost');
+    t.assert(tab.renderedWrapEl.textContent.includes('上限'), 'oversized preview rendered');
+    await openFile('c.txt');
+    t.assert(openTabs.length === 2, 'new tab bypassed budget');
+  },
+  toc_source_offsets: async () => {
+    const text = '---\ntitle: example\n---\n\nFirst\n=====\n\n````md\n```\n# Not heading\n````\n\n## Second';
+    await t.ws([t.entry('README.md', text)]);
+    const tab = getActiveTab();
+    enterEditMode(tab);
+    const buttons = [...tocStickyEl.querySelectorAll('button')];
+    t.assert(buttons.length === 2, 'source headings mismatch');
+    buttons[1].click();
+    t.assert(tab.textareaEl.selectionStart === text.indexOf('## Second'), 'wrong source offset');
+  },
+  tree_focus_and_identity: async () => {
+    await t.ws([t.entry('a.txt', 'a'), t.entry('sub/b.txt', 'b')]);
+    const btn = fileTreeEl.querySelector('[data-dir-key="sub"]');
+    btn.focus();
+    btn.click();
+    t.assert(document.activeElement?.dataset.dirKey === 'sub', 'tree focus lost');
+    const file = fileTreeEl.querySelector('[data-file-path="a.txt"]');
+    await openFile('sub/b.txt');
+    t.assert(fileTreeEl.querySelector('[data-file-path="a.txt"]') === file, 'tree rebuilt on tab switch');
+  },
   csv_parse_limits: async () => {
     const text = '\n'.repeat(100001);
     await t.ws([t.entry('large.csv', text)]);

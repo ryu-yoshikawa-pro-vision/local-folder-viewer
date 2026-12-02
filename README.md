@@ -2,7 +2,7 @@
 
 ローカルのフォルダやZIPファイルをブラウザで閲覧・編集するツールです。複数ファイルの描画内容をDOMに保持し、ChromeのGeminiなどにページの内容を共有する際に使えます。
 
-公開URLはGitHub Pages設定後に確定します（`https://<owner>.github.io/local-folder-viewer/`）。公開前の確認事項は [docs/publishing.md](docs/publishing.md) と [VALIDATION.md](VALIDATION.md) を参照してください。
+公開先: [GitHub Pages](https://ryu-yoshikawa-pro-vision.github.io/local-folder-viewer/)（初回デプロイの成功は [Actions](https://github.com/ryu-yoshikawa-pro-vision/local-folder-viewer/actions) で確認）。実機検証状況は [VALIDATION.md](VALIDATION.md) を参照してください。
 
 ## 使い方
 
@@ -56,8 +56,9 @@ Chromeを主な対応ブラウザとする。File System Access APIが使える�
 | タブ数 / 同時読み込み | 30 / 4 |
 | 開いているタブの内容バイト数の目安 | 32 MiB |
 | CSV・TSV描画セル数 / Markdown要素数 | 100,000 / 50,000 |
+| CSV・TSV解析行数 / 列数 / セル数 | 100,000 / 1,000 / 250,000 |
 
-上限超過時はエラーかソース表示になる。ZIP64、分割ZIP、暗号化ZIP、不正パス、重複パスなどは拒否する。実メモリや画像デコード負荷を完全に制限できるわけではない。
+上限超過時はエラーかソース表示になる。CSVの解析上限を超えた場合は全文ソースを表示する。編集によりタブ合計サイズを超えた場合は下書きを保持し、プレビュー更新・新規タブを制限する。ZIP内のファイルは遅延展開時にサイズとCRC32を照合する。編集時の目次は本文直下の見出しに対応する。ZIP64、分割ZIP、暗号化ZIP、不正パス、重複パスなどは拒否する。実メモリや画像デコード負荷を完全に制限できるわけではない。
 
 ## 開発
 
@@ -71,7 +72,7 @@ npm run dev
 
 LinuxのCIでは `npx playwright install --with-deps chromium` を使用する。開発サーバーは `http://127.0.0.1:4173/local-folder-viewer/` のみにバインドする。編集したソースは再ビルドで反映する。
 
-**現在の納品物は初回lockfileが未生成。** インターネット接続可能な開発環境で最初に `npm install --package-lock-only --ignore-scripts` を実行し、生成した `package-lock.json` をGit管理する。その後は `npm ci` を使用する。`npm run format` を最初に実行し、lint・型検査・テストの指摘を解消してから公開する。
+`package-lock.json` はGit管理済み。通常は `npm ci` を使用する。変更時は `npm run format`、`npm run verify` を実行し、依存関係変更時は `npm run audit:runtime` も実行する。
 
 | コマンド | 用途 |
 |---|---|
@@ -93,4 +94,4 @@ Dependabotはnpm・GitHub Actionsのセキュリティ更新のみを対象と�
 
 ## ライセンス・不具合報告
 
-MIT Licenseを採用する案（公開前に権利者の確認が必要）。`LICENSE` を参照。第三者ライブラリのライセンスは正式ビルドに含める。通常の不具合はGitHub Issues、セキュリティ問題は [SECURITY.md](SECURITY.md) の手順に従う。報告に実際の業務データや機密情報を含めない。
+ライセンス表記は [MIT License](LICENSE)。公開権利と権利者表記は管理者が確認する。第三者ライブラリのライセンスは正式ビルドに含める。通常の不具合はGitHub Issues、セキュリティ問題は [SECURITY.md](SECURITY.md) の手順に従う。報告に実際の業務データや機密情報を含めない。

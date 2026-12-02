@@ -4,10 +4,9 @@
 
 - コード、テストデータ、履歴、設定ファイルに業務データ・個人情報・認証情報・非公開資料が含まれないことを確認する。
 - コードを公開する権利とMIT Licenseを付与する権利を確認する。`LICENSE` の権利者表記は権利者の承認を得る。
-- Node.js 22 LTSを用意する。lockfile未生成の場合だけ以下を実行する。
+- Node.js 22 LTSを用意する。lockfileは登録済み。
 
 ```bash
-npm install --package-lock-only --ignore-scripts
 npm ci
 npx playwright install chromium
 npm run format
@@ -17,34 +16,16 @@ npm run verify
 
 `package-lock.json` をGit管理する。品質検査を無効化して公開しない。実行環境に応じてPlaywrightのLinuxシステム依存関係を導入する。Windows Chromeで `tests/manual-validation.md` の直接保存・オフライン・Gemini検証を行う。正式HTMLは `dist/index.html` と `dist/local-folder-viewer.html`。
 
-## 2. リポジトリ作成
+## 2. リポジトリ
 
-GitHubで空のリポジトリ `local-folder-viewer` を作成する。公開範囲はPublic、既定ブランチはmain。GitHub CLIを利用する場合は、上記検証と公開内容確認が完了した後、ZIP展開先のルートで次を実行する（既存リポジトリ・既存remoteがない場合）。
-
-```bash
-git init -b main
-git add .
-git diff --cached --stat
-git diff --cached --check
-git status --short
-```
-
-ステージした全ファイルを確認し、`package-lock.json` が含まれることと、生成物・秘密情報が含まれないことを確認してから次に進む。
-
-```bash
-git commit -m "Initial public release"
-gh auth status
-gh repo create local-folder-viewer --public --source=. --remote=origin --push
-```
-
-上記は実際に公開するコマンド。既存リポジトリに対して実行しない。GitHub CLIがない場合はGitHub UIで空のリポジトリを作成し、公式の初回push手順を使用する。
+[公開リポジトリ](https://github.com/ryu-yoshikawa-pro-vision/local-folder-viewer) は作成済み。変更はPR経由でmainへ反映する。初回のリポジトリ作成コマンドは不要。
 
 ## 3. GitHub Pages
 
 1. Settings → Pages → Build and deployment → Source を GitHub Actions に設定する。
 2. Enforce HTTPSを有効にする。Actionsの `Verify and deploy` をmainで実行する。
 3. verify、deploy、smokeの全jobが成功したことを確認する。初回pushがPages設定前に実行された場合は設定後に再実行する。
-4. 公開URLはSettings → Pagesから取得し、READMEのURLを実際のリンクに更新する。
+4. [公開URL](https://ryu-yoshikawa-pro-vision.github.io/local-folder-viewer/) とREADMEのリンクを確認する。
 5. `github-pages` 環境のDeployment branches and tagsをmainに制限する。公開URLでフォルダ読み込み・直接保存・Geminiの実機確認を行う。
 
 CIはPRで読み取り専用の品質検査を実施し、mainの検証成功後だけ正式版を公開する。公式Actionsをcommit SHAに固定している。古いmainのデプロイはmainの現在SHAと比較して中止する。公開後はHTTPレスポンスと検証済み成果物のSHA-256を照合し、Playwrightで公開ページを確認する。失敗した場合はActionsログを確認し、修正をPR経由で反映する。

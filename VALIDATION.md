@@ -1,47 +1,24 @@
-# 検証結果・公開前の残作業
+# 検証結果と残作業
 
-対象: 添付の `local-folder-viewer_v00.zip` を基にした公開用ソースの整備。元ファイルは変更していない。
+最新の自動検証結果は [GitHub Actions](https://github.com/ryu-yoshikawa-pro-vision/local-folder-viewer/actions) を参照する。PRごとの結果をこの文書へ転記しない。
 
-## 今回実施した検証
+## 自動検証
 
-| 検証 | 結果 |
+`npm ci` と lockfile、lint、format、checkJs、正式ビルド、Node.js単体テスト、Playwright TestをCIで検証する。PR #1のCIではUbuntu 26.04がPlaywright 1.58.2に未対応だったため、Ubuntu 24.04へ固定した後に単体6件・ブラウザ41件が成功した（変更前の基準結果）。今回追加したテストの結果は対象PRの最新CIを確認する。
+
+CodeQLの分析結果はSecurity画面で確認する。実行時依存関係の監査はHigh以上を失敗条件とする。開発用依存関係もDependabotと `npm audit --json` で確認する。
+
+## 実機・運用確認
+
+| 項目 | 状態 |
 |---|---|
-| Node.js標準単体テスト（`tests/core.test.js`） | 4 PASS、0 FAIL |
-| Chromiumの互換性回帰テスト | 39 PASS、0 FAIL、1 SKIP |
-| JavaScript構文確認 | 実施済み |
-| TypeScript checkJs（YAMLの仮の型宣言を使用、`noUnusedLocals`追加） | PASS。実パッケージの型検査は未実施 |
-| 正式ビルド・全Playwright Test | 未実施 |
-| YAMLの単体テスト2件、ブラウザ回帰1件 | 未実施（依存関係未取得） |
-| package-lock.json生成、npm ci | 未実施（npmレジストリのDNS解決失敗） |
-| ESLint、Prettier、Stylelint、html-validate、npm audit | 未実施（依存関係未取得） |
-| GitHub Actions・GitHub Pages | 未実施（リポジトリ未作成） |
-| Windows・Edge・Firefox・Safariの実機、Gemini | 未実施 |
+| Windows Chromeの実ファイル保存・権限・外部競合 | 未確認 |
+| Edge・Firefox・Safari | 未確認 |
+| 単一HTMLの実機オフライン動作 | 未確認 |
+| Geminiによる複数タブ参照 | 未確認 |
+| GitHub Pagesの初回デプロイと公開後スモーク | 未確認 |
+| Dependabotの実際のセキュリティ更新PR自動マージ | 未確認 |
+| 開発用依存関係のModerate警告の個別調査 | 未確認 |
+| 公開権利・ライセンスの権利者確認 | 管理者確認 |
 
-Chromiumの互換性回帰テストは、正式ビルドとは別の一時的なHTMLで行った。新しいアプリソースと移行したテストケースを実行し、環境内に既存のJSZip 3.10.1、marked 16.3.0、DOMPurify 3.2.6をテスト専用に使用した。旧版ライブラリ、仮のYAML型定義、一時HTMLは公開用成果物に含めていない。esbuild、正式ライブラリ、Playwright Testの実行を代替するものではない。YAMLが必要な1件は明示的にスキップした。File System Access APIの読み書きはモックで検証した。ダウンロードはクリックとBlob生成をモックで確認した。実際のブラウザダウンロード操作は公開版テストに含むが未実施。
-
-## 公開用に追加したもの
-
-- ES Modulesによる独立処理の分割とesbuildビルド。テスト専用成果物を正式版と分離。
-- Node.jsへのテスト環境統一。旧32件を維持し、8件のブラウザ回帰、6件の単体テスト、正式UIの操作テストを追加。
-- 読み取り権限からの開始、開発用隠しファイルの明示的な有効化、相対リンクの誤解決防止、CSVの空レコード保持・構文エラー時のソース表示、YAMLライブラリ利用、下書きダウンロード、モバイルフォーカス制御。
-- GitHub Actionsの品質検査・Pages公開・公開後スモーク、SHA固定、Dependabot、開発用設定、公開文書、MITライセンス案。
-
-## 公開の受入条件
-
-現時点では正式版の公開準備を完了したとは判断しない。以下を全て実施する。
-
-1. インターネット接続可能な環境で `npm install --package-lock-only --ignore-scripts`、`npm ci` を実行し、lockfileを生成・コミットする。指定した依存バージョン・ライセンスを確認する。
-2. `npm run format`、`npm run audit:runtime`、`npm run verify` を実行し、指摘や失敗を修正する。正式版・単体テスト・全回帰テストを通過させる。
-3. 公開権利、MITライセンス、機密情報の混入がないことを確認する。
-4. `docs/publishing.md` に従いリポジトリを作成し、設定、CI、Pages公開、公開後スモークを確認する。
-5. `tests/manual-validation.md` を実施する。Geminiの取得結果はDOM保持とは区別する。実機の動作を確認してから対応ブラウザや機能説明を確定する。
-
-アプリ内のリンター・フォーマッターやCodeMirrorへの移行は、公開準備とは独立した機能変更であり、今回追加していない。状態を共有する処理は `app.js` に残した。別の状態管理ライブラリや不要な循環依存を導入していない。
-
-
-## Dependabot設定変更の検証
-
-- npm・GitHub Actionsとも通常のバージョン更新PRを停止し、セキュリティ更新のみを対象とする設定に変更。
-- CI完了後に別workflowで対象PRを判定し、マージ成功後にmainのCIを明示的に起動する。既存の `ci.yml` とアプリソースは変更していない。
-- YAML構文とBash構文を確認。GitHub CLIをモックに差し替えたシェル処理の検証15件が成功（正常マージ、CI失敗、CIスキップ、別workflow、別作成者、draft、head変更、別リポジトリ、別base、ラベルなし、複数候補、未検証署名、マージ拒否、マージ未成立、dispatch失敗）。GitHub Actionsの条件式評価や実際のAPI・権限・ブランチ保護は未検証。
-- リポジトリ未作成のため、Dependabot有効化、ラベル作成、必須checkの設定、実際のPRマージ・Pages公開は未実施。`docs/publishing.md` に従い確認する。
+実機検証は [tests/manual-validation.md](tests/manual-validation.md) に従う。モックでのファイル書き込み、DOM保持の確認は実機やGeminiの検証を代替しない。確認した環境・日付・結果を記録する。

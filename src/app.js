@@ -606,6 +606,26 @@ function getFileIconSvg(ext) {
   return ICON_CODE;
 }
 
+function updateTreeFileState(btn, activePath, openTabByPath) {
+  const isActive = btn.dataset.filePath === activePath;
+  const openTab = openTabByPath.get(btn.dataset.filePath);
+  const isDirty = Boolean(openTab?.isDirty);
+  const background = !isActive && tabMode === 'multi' && Boolean(openTab);
+  if (isActive) btn.setAttribute('aria-current', 'page');
+  else btn.removeAttribute('aria-current');
+  const dotClass = isDirty ? 'tree-dirty-dot' : background ? 'tree-open-dot' : '';
+  const existing = btn.querySelector('.tree-dirty-dot, .tree-open-dot');
+  if (existing?.className === dotClass || (!existing && !dotClass)) return;
+  existing?.remove();
+  if (dotClass) {
+    const dot = document.createElement('span');
+    dot.className = dotClass;
+    dot.title = isDirty ? '未保存の変更があります' : '別タブで開いています';
+    dot.setAttribute('aria-hidden', 'true');
+    btn.appendChild(dot);
+  }
+}
+
 function buildTreeDom(node, depth, forceExpand) {
   const frag = document.createDocumentFragment();
   const activeTab = getActiveTab();
@@ -639,31 +659,10 @@ function buildTreeDom(node, depth, forceExpand) {
     btn.type = 'button';
     btn.className = 'tree-file-btn';
     btn.dataset.filePath = file.path;
-    const isActive = file.path === activePath;
-    const openTab = openTabByPath.get(file.path) || null;
-    const isDirty = Boolean(openTab && openTab.isDirty);
-    const isOpenInBackground = !isActive && tabMode === 'multi' && Boolean(openTab);
-
-    if (isActive) {
-      btn.setAttribute('aria-current', 'page');
-    }
     btn.style.paddingLeft = `${14 + depth * 14 + 14}px`;
     btn.innerHTML = `${getFileIconSvg(file.ext)}<span class="tree-name"></span>`;
     btn.querySelector('.tree-name').textContent = file.name;
-
-    if (isDirty) {
-      const dirtyDot = document.createElement('span');
-      dirtyDot.className = 'tree-dirty-dot';
-      dirtyDot.title = '未保存の変更があります';
-      dirtyDot.setAttribute('aria-hidden', 'true');
-      btn.appendChild(dirtyDot);
-    } else if (isOpenInBackground) {
-      const dot = document.createElement('span');
-      dot.className = 'tree-open-dot';
-      dot.title = '別タブで開いています';
-      dot.setAttribute('aria-hidden', 'true');
-      btn.appendChild(dot);
-    }
+    updateTreeFileState(btn, activePath, openTabByPath);
 
     frag.appendChild(btn);
   }
@@ -671,7 +670,27 @@ function buildTreeDom(node, depth, forceExpand) {
   return frag;
 }
 
+let renderedTreeWorkspace = null;
+let renderedTreeKey = '';
+
 function renderTree() {
+  const q = filterQuery.trim().toLowerCase();
+  const key = JSON.stringify([q, q ? [] : [...expandedDirs].sort()]);
+  if (renderedTreeWorkspace === workspaceFiles && renderedTreeKey === key) {
+    const activePath = getActiveTab()?.path;
+    const byPath = new Map(openTabs.map((tab) => [tab.path, tab]));
+    for (const btn of fileTreeEl.querySelectorAll('.tree-file-btn')) {
+      updateTreeFileState(btn, activePath, byPath);
+    }
+    return;
+  }
+  const focused = document.activeElement;
+  const focusedButton =
+    focused instanceof HTMLElement && fileTreeEl.contains(focused) ? focused : null;
+  const focusedPath = focusedButton?.dataset.filePath;
+  const focusedDir = focusedButton?.dataset.dirKey;
+  renderedTreeWorkspace = workspaceFiles;
+  renderedTreeKey = key;
   fileTreeEl.textContent = '';
   if (workspaceFiles.size === 0) {
     const p = document.createElement('p');
@@ -681,7 +700,6 @@ function renderTree() {
     return;
   }
 
-  const q = filterQuery.trim().toLowerCase();
   const matched = [];
   for (const p of workspaceFiles.keys()) {
     if (!q || p.toLowerCase().includes(q)) matched.push(p);
@@ -697,6 +715,12 @@ function renderTree() {
 
   const tree = buildTreeModel(matched);
   fileTreeEl.appendChild(buildTreeDom(tree, 0, q.length > 0));
+  if (focusedPath || focusedDir) {
+    const replacement = [...fileTreeEl.querySelectorAll('button')].find(
+      (btn) => (focusedPath && btn.dataset.filePath === focusedPath) || (focusedDir && btn.dataset.dirKey === focusedDir),
+    );
+    replacement?.focus({ preventScroll: true });
+  }
 }
 
 /**
@@ -801,6 +825,11 @@ function renderTabBar() {
   closeAllTabsBtn.classList.toggle('hidden', openTabs.length === 0);
 
   const hints = computeTabDisambiguations(openTabs);
+  const focused = document.activeElement;
+  const focusedTab =
+    focused instanceof HTMLElement && tabStripEl.contains(focused) ? focused.closest('.tab-item') : null;
+  const focusedId = focusedTab?.getAttribute('data-tab-id');
+  const focusedClose = focused?.classList.contains('tab-close-btn');
   tabStripEl.textContent = '';
 
   let activeTabItemEl = null;
@@ -875,6 +904,16 @@ function renderTabBar() {
     if (isActive) {
       activeTabItemEl = item;
     }
+  }
+
+  if (focusedId) {
+    const item = [...tabStripEl.querySelectorAll('.tab-item')].find(
+      (el) => el.getAttribute('data-tab-id') === focusedId,
+    );
+    const target = (item || activeTabItemEl)?.querySelector(
+      item && focusedClose ? '.tab-close-btn' : '.tab-select-btn',
+    );
+    if (target instanceof HTMLElement) target.focus({ preventScroll: true });
   }
 
   if (activeTabItemEl) {
@@ -1099,59 +1138,61 @@ function findHeadingByHash(tab, rawHash) {
   return target;
 }
 
-/**
- * Locate the N-th Markdown heading (H1–H4) inside raw text, skipping YAML frontmatter
- * and `#` lines inside fenced code blocks, then jump/focus the textarea there.
- */
-function jumpTextareaToHeadingIndex(tab, headingIndex) {
+/** Use marked's own top-level heading tokens to locate source offsets. */
+function getEditableHeadings(text) {
+  const { body } = parseFrontmatter(text);
+  const headings = [];
+  let offset = 0;
+  for (const token of window.marked?.lexer(body, { gfm: true }) || []) {
+    const index = body.indexOf(token.raw, offset);
+    if (index < 0) continue;
+    if (token.type === 'heading' && token.depth <= 4) {
+      headings.push({ text: token.text, level: token.depth, offset: text.length - body.length + index });
+    }
+    offset = index + token.raw.length;
+  }
+  return headings;
+}
+
+function jumpTextareaToOffset(tab, offset) {
   const ta = tab.textareaEl;
   if (!ta) return;
-
-  const text = ta.value;
-  let bodyOffset = 0;
-
-  // Skip leading YAML frontmatter if valid
-  if (/^---[ \t]*\n/.test(text)) {
-    const fmMatch = text.match(/^---[ \t]*\n[\s\S]*?\n(?:---|\.\.\.)[ \t]*(?:\n|$)/);
-    if (fmMatch && parseFrontmatter(text).fields) {
-      bodyOffset = fmMatch[0].length;
-    }
-  }
-
-  const lines = text.slice(bodyOffset).split('\n');
-  let pos = bodyOffset;
-  let inFence = false;
-  let fenceMarker = '';
-  let foundCount = 0;
-
-  for (const line of lines) {
-    const fenceMatch = line.match(/^\s*(`{3,}|~{3,})/);
-    if (fenceMatch) {
-      const marker = fenceMatch[1][0];
-      if (!inFence) {
-        inFence = true;
-        fenceMarker = marker;
-      } else if (marker === fenceMarker) {
-        inFence = false;
-      }
-    } else if (!inFence && /^#{1,4}\s+\S/.test(line)) {
-      if (foundCount === headingIndex) {
-        ta.focus();
-        ta.setSelectionRange(pos, pos);
-        const beforeLines = text.slice(0, pos).split('\n').length - 1;
-        const approxLineHeight = 23.2;
-        ta.scrollTop = Math.max(0, beforeLines * approxLineHeight - 48);
-        return;
-      }
-      foundCount++;
-    }
-    pos += line.length + 1;
-  }
+  ta.focus();
+  ta.setSelectionRange(offset, offset);
+  const beforeLines = ta.value.slice(0, offset).split('\n').length - 1;
+  ta.scrollTop = Math.max(0, beforeLines * 23.2 - 48);
 }
 
 function buildTocAndScrollSpy(tab) {
   clearToc();
   if (!tab) return;
+  if (tab.isEditing && tab.kind === 'markdown') {
+    let sourceHeadings;
+    try {
+      sourceHeadings = getEditableHeadings(tab.draftText);
+    } catch (_) {
+      return;
+    }
+    if (!sourceHeadings.length) return;
+    const label = document.createElement('p');
+    label.className = 'toc-heading';
+    label.textContent = '目次（本文の見出し）';
+    const list = document.createElement('ul');
+    list.className = 'toc-list';
+    for (const heading of sourceHeadings) {
+      const li = document.createElement('li');
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = `toc-btn level-${heading.level}`;
+      btn.textContent = heading.text;
+      btn.addEventListener('click', () => jumpTextareaToOffset(tab, heading.offset));
+      li.appendChild(btn);
+      list.appendChild(li);
+    }
+    tocStickyEl.append(label, list);
+    tocRailEl.classList.add('has-toc');
+    return;
+  }
   const headings = tab.headings || [];
   if (headings.length === 0) return;
 
@@ -1163,7 +1204,7 @@ function buildTocAndScrollSpy(tab) {
   ul.className = 'toc-list';
 
   const buttons = [];
-  headings.forEach((h, idx) => {
+  headings.forEach((h) => {
     const level = Number(h.tagName.slice(1));
     const li = document.createElement('li');
     const btn = document.createElement('button');
@@ -1172,13 +1213,8 @@ function buildTocAndScrollSpy(tab) {
     btn.dataset.targetId = h.id;
     btn.textContent = (h.textContent || '').trim();
     btn.addEventListener('click', () => {
-      if (tab.isEditing) {
-        jumpTextareaToHeadingIndex(tab, idx);
-        setActiveId(h.id);
-      } else {
-        scrollMainToElement(h, true);
-        setActiveId(h.id);
-      }
+      scrollMainToElement(h, true);
+      setActiveId(h.id);
     });
     li.appendChild(btn);
     ul.appendChild(li);
@@ -1194,11 +1230,6 @@ function buildTocAndScrollSpy(tab) {
       btn.classList.toggle('is-active', btn.dataset.targetId === activeId);
     }
   };
-
-  if (tab.isEditing) {
-    setActiveId(headings[0].id);
-    return;
-  }
 
   let rafPending = false;
   const onScroll = () => {

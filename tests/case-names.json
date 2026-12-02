@@ -42,5 +42,8 @@
   "zip_crc_mismatch",
   "reload_blocks_save",
   "markdown_image_cache_cleanup",
-  "csv_parse_limits"
+  "csv_parse_limits",
+  "edit_tab_budget",
+  "toc_source_offsets",
+  "tree_focus_and_identity"
 ]
