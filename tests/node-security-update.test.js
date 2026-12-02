@@ -583,7 +583,13 @@ test('main recovery counts manual reruns toward the same revision limit', async 
     return response;
   };
   await assert.rejects(
-    () => recoverUpdates({ ...ctx, api, releases: [release(current)], dispatch: () => assert.fail('unexpected dispatch') }),
+    () =>
+      recoverUpdates({
+        ...ctx,
+        api,
+        releases: [release(current)],
+        dispatch: () => assert.fail('unexpected dispatch'),
+      }),
     /attempts: 3/,
   );
   assert.deepEqual(ctx.writes, []);
@@ -597,7 +603,13 @@ test('main retry refuses to dispatch after the main revision changes', async () 
     return ctx.api(path, method, body);
   };
   await assert.rejects(
-    () => recoverUpdates({ ...ctx, api, releases: [release(current)], dispatch: () => assert.fail('unexpected dispatch') }),
+    () =>
+      recoverUpdates({
+        ...ctx,
+        api,
+        releases: [release(current)],
+        dispatch: () => assert.fail('unexpected dispatch'),
+      }),
     /Main changed/,
   );
   assert.deepEqual(ctx.writes, []);
@@ -606,9 +618,20 @@ test('main retry refuses to dispatch after the main revision changes', async () 
 test('failed main dispatch is reported and can be retried on the next recovery', async () => {
   const ctx = fixture('main_failed');
   const recover = (dispatch) => recoverUpdates({ ...ctx, releases: [release(current)], dispatch });
-  await assert.rejects(() => recover(() => { throw new Error('dispatch unavailable'); }), /Main CI recovery: dispatch unavailable/);
+  await assert.rejects(
+    () =>
+      recover(() => {
+        throw new Error('dispatch unavailable');
+      }),
+    /Main CI recovery: dispatch unavailable/,
+  );
   let dispatched = 0;
-  assert.match(await recover(() => { dispatched++; }), /Main: requested CI retry 2\/3/);
+  assert.match(
+    await recover(() => {
+      dispatched++;
+    }),
+    /Main: requested CI retry 2\/3/,
+  );
   assert.equal(dispatched, 1);
   assert.deepEqual(ctx.writes, []);
 });
