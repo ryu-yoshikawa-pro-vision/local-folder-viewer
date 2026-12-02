@@ -3,7 +3,7 @@ import { pathToFileURL } from 'node:url';
 
 const files = ['.node-version', 'package.json', 'package-lock.json'];
 const prefix = 'automation/node-security/';
-const versionPattern = /^26\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/;
+const versionPattern = /^26\.(0|[1-9]\d{0,5})\.(0|[1-9]\d{0,5})$/;
 
 function compareVersions(a, b) {
   const x = a.split('.').map(Number);
@@ -13,12 +13,25 @@ function compareVersions(a, b) {
 
 export function selectSecurityVersion(current, releases) {
   if (!versionPattern.test(current) || !Array.isArray(releases)) throw new Error('Invalid release input');
+  const stable26 = releases.filter(
+    (row) => typeof row?.version === 'string' && /^v26\.\d+\.\d+$/.test(row.version),
+  );
+  if (
+    stable26.some(
+      (row) =>
+        !versionPattern.test(row.version.slice(1)) ||
+        typeof row.security !== 'boolean' ||
+        !(row.lts === false || (typeof row.lts === 'string' && row.lts.length > 0)),
+    )
+  ) {
+    throw new Error('Invalid Node.js 26 release metadata');
+  }
   const lts = (row) => typeof row?.lts === 'string' && row.lts.length > 0;
   if (!releases.some((row) => row?.version === 'v' + current && lts(row))) {
     throw new Error('Current Node.js LTS release missing from the official index');
   }
   return (
-    releases
+    stable26
       .filter(
         (row) =>
           lts(row) &&

@@ -29,6 +29,10 @@ test('select highest newer stable LTS security release within Node.js 26', () =>
   assert.equal(selectSecurityVersion(current, releases), target);
   assert.equal(selectSecurityVersion('26.16.0', releases), null);
   assert.throws(() => selectSecurityVersion(current, []), /missing/);
+  assert.throws(
+    () => selectSecurityVersion(current, [...releases, { version: 'v26.16.1', lts: 'LTS' }]),
+    /metadata/,
+  );
   assert.throws(() => selectSecurityVersion('24.1.0', releases), /Invalid/);
 });
 
@@ -143,6 +147,25 @@ test('reject unrelated CI, obsolete releases and retry main dispatch without ano
   assert.match(await mergeVerifiedUpdate({ ...ctx, run, releases: [...releases, release('26.16.1')] }), /no longer/);
   assert.deepEqual(ctx.writes, []);
   await mergeVerifiedUpdate({ ...ctx, run, dispatch: () => { if (++attempts < 3) throw Error('temporary'); } });
+  assert.equal(attempts, 3);
+  assert.equal(ctx.writes.length, 1);
+});
+
+test('permanent dispatch failure reports failure without repeating merge', async () => {
+  const ctx = fixture();
+  let attempts = 0;
+  await assert.rejects(
+    () =>
+      mergeVerifiedUpdate({
+        ...ctx,
+        run,
+        dispatch: () => {
+          attempts++;
+          throw Error('unavailable');
+        },
+      }),
+    /Merge succeeded but main CI dispatch failed/,
+  );
   assert.equal(attempts, 3);
   assert.equal(ctx.writes.length, 1);
 });
