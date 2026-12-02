@@ -48,13 +48,7 @@ export function rasterImagePixels(bytes, ext) {
       const bits = view.getUint32(21, true);
       return pixels((bits & 0x3fff) + 1, ((bits >>> 14) & 0x3fff) + 1);
     }
-    if (
-      matches(12, 'VP8 ') &&
-      has(20, 10) &&
-      bytes[23] === 0x9d &&
-      bytes[24] === 0x01 &&
-      bytes[25] === 0x2a
-    )
+    if (matches(12, 'VP8 ') && has(20, 10) && bytes[23] === 0x9d && bytes[24] === 0x01 && bytes[25] === 0x2a)
       return pixels(view.getUint16(26, true) & 0x3fff, view.getUint16(28, true) & 0x3fff);
   }
   return null;

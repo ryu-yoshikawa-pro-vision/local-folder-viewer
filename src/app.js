@@ -2693,7 +2693,8 @@ async function loadTab(entry) {
     populateImagePanel(tab, entry, bytes);
   } else if (
     BINARY_EXTS.has(entry.ext) ||
-    (bytes && hasNullByte(bytes) &&
+    (bytes &&
+      hasNullByte(bytes) &&
       !(bytes[0] === 0xff && bytes[1] === 0xfe) &&
       !(bytes[0] === 0xfe && bytes[1] === 0xff))
   ) {

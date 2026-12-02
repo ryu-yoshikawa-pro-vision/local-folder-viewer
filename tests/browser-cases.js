@@ -754,7 +754,8 @@ const regressionCases = {
     t.assert(getActiveTab() === previous && workspaceFiles.has('old.txt'), 'workspace was discarded');
   },
   performance_profile: async () => {
-    const frames = () => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    const frames = () =>
+      new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
     const longTasks = [];
     const observer = new PerformanceObserver((list) => {
       longTasks.push(...list.getEntries().map((entry) => entry.duration));
@@ -786,9 +787,7 @@ const regressionCases = {
         tabPanelsEl.children.length === 0 && availablePreviewElements(null) === MAX_PREVIEW_ELEMENTS,
         'closed previews retained',
       );
-      console.log(
-        `LFV_PERF longtasks=${longTasks.length} max=${Math.max(0, ...longTasks).toFixed(1)}ms`,
-      );
+      console.log(`LFV_PERF longtasks=${longTasks.length} max=${Math.max(0, ...longTasks).toFixed(1)}ms`);
     } finally {
       observer.disconnect();
     }
