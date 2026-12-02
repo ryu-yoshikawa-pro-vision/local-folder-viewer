@@ -1,6 +1,11 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { selectSecurityVersion, buildVersionChanges, checkForUpdate, mergeVerifiedUpdate } from '../scripts/node-security-update.mjs';
+import {
+  selectSecurityVersion,
+  buildVersionChanges,
+  checkForUpdate,
+  mergeVerifiedUpdate,
+} from '../scripts/node-security-update.mjs';
 
 const current = '26.14.0';
 const target = '26.15.2';
@@ -20,8 +25,19 @@ const releases = [
 ];
 const baseFiles = {
   '.node-version': current + '\n',
-  'package.json': JSON.stringify({ engines: { node: '^' + current }, dependencies: { a: '1.0.0' } }, null, 2) + '\n',
-  'package-lock.json': JSON.stringify({ packages: { '': { engines: { node: '^' + current } }, 'node_modules/a': { engines: { node: '^' + current } } } }, null, 2) + '\n',
+  'package.json':
+    JSON.stringify({ engines: { node: '^' + current }, dependencies: { a: '1.0.0' } }, null, 2) + '\n',
+  'package-lock.json':
+    JSON.stringify(
+      {
+        packages: {
+          '': { engines: { node: '^' + current } },
+          'node_modules/a': { engines: { node: '^' + current } },
+        },
+      },
+      null,
+      2,
+    ) + '\n',
 };
 const nextFiles = buildVersionChanges(baseFiles, target);
 
@@ -76,16 +92,23 @@ function fixture(mode = 'success') {
       if (['new', 'wrong_token', 'orphan'].includes(mode)) return [];
       return [pr];
     }
-    if (path.startsWith('git/matching-refs/')) return mode === 'orphan' ? [{ ref: 'refs/heads/' + branch, object: { sha: 'head' } }] : [];
+    if (path.startsWith('git/matching-refs/'))
+      return mode === 'orphan' ? [{ ref: 'refs/heads/' + branch, object: { sha: 'head' } }] : [];
     if (path === 'git/commits/base') return { tree: { sha: 'base-tree' } };
     if (path.startsWith('compare/')) {
       return {
         merge_base_commit: { sha: mode === 'stale' ? 'ancestor' : 'base' },
-        files: Object.keys(baseFiles).concat(mode === 'extra_file' ? ['src/app.js'] : []).map((filename) => ({ filename, status: 'modified' })),
+        files: Object.keys(baseFiles)
+          .concat(mode === 'extra_file' ? ['src/app.js'] : [])
+          .map((filename) => ({ filename, status: 'modified' })),
       };
     }
     if (path === 'actions/workflows/ci.yml') return { id: 8 };
-    if (path.includes('/jobs?')) return { total_count: 1, jobs: [{ name: 'verify', conclusion: mode === 'failed_ci' ? 'failure' : 'success' }] };
+    if (path.includes('/jobs?'))
+      return {
+        total_count: 1,
+        jobs: [{ name: 'verify', conclusion: mode === 'failed_ci' ? 'failure' : 'success' }],
+      };
     throw new Error('Unexpected API call: ' + path);
   };
   return { api, writeApi: api, releases, repo, owner, writes };
@@ -96,7 +119,10 @@ test('create only the expected version commit and PR; dry run does not write', (
   assert.match(checkForUpdate({ ...ctx, dryRun: true }), /Dry run/);
   assert.deepEqual(ctx.writes, []);
   assert.match(checkForUpdate(ctx), /Created/);
-  assert.deepEqual(ctx.writes.map((entry) => entry.path), ['git/trees', 'git/commits', 'git/refs', 'pulls']);
+  assert.deepEqual(
+    ctx.writes.map((entry) => entry.path),
+    ['git/trees', 'git/commits', 'git/refs', 'pulls'],
+  );
   assert.equal(ctx.writes[0].body.tree.length, 3);
   assert.equal(ctx.writes[3].body.base, 'main');
 });
@@ -111,7 +137,10 @@ test('no updates, missing token, owner mismatch, existing and orphan PR recovery
   assert.deepEqual(existing.writes, []);
   const orphan = fixture('orphan');
   assert.match(checkForUpdate(orphan), /Created/);
-  assert.deepEqual(orphan.writes.map((entry) => entry.path), ['pulls']);
+  assert.deepEqual(
+    orphan.writes.map((entry) => entry.path),
+    ['pulls'],
+  );
   const stale = fixture('stale');
   assert.match(checkForUpdate(stale), /stale PR/);
   assert.deepEqual(stale.writes, [{ path: 'pulls/7/update-branch', body: { expected_head_sha: 'head' } }]);
@@ -127,12 +156,30 @@ const run = {
   id: 10,
   run_attempt: 1,
 };
-for (const mode of ['success', 'stale', 'changed_head', 'other_author', 'draft', 'failed_ci', 'extra_file', 'unexpected_content', 'rejected']) {
+for (const mode of [
+  'success',
+  'stale',
+  'changed_head',
+  'other_author',
+  'draft',
+  'failed_ci',
+  'extra_file',
+  'unexpected_content',
+  'rejected',
+]) {
   test('auto merge: ' + mode, async () => {
     const ctx = fixture(mode);
     let dispatched = 0;
-    const call = () => mergeVerifiedUpdate({ ...ctx, run, dispatch: () => { dispatched++; } });
-    if (['failed_ci', 'extra_file', 'unexpected_content', 'rejected'].includes(mode)) await assert.rejects(call);
+    const call = () =>
+      mergeVerifiedUpdate({
+        ...ctx,
+        run,
+        dispatch: () => {
+          dispatched++;
+        },
+      });
+    if (['failed_ci', 'extra_file', 'unexpected_content', 'rejected'].includes(mode))
+      await assert.rejects(call);
     else await call();
     assert.equal(ctx.writes.length, ['success', 'rejected'].includes(mode) ? 1 : 0);
     assert.equal(dispatched, mode === 'success' ? 1 : 0);
@@ -144,9 +191,18 @@ test('reject unrelated CI, obsolete releases and retry main dispatch without ano
   const ctx = fixture();
   let attempts = 0;
   await assert.rejects(() => mergeVerifiedUpdate({ ...ctx, run: { ...run, workflow_id: 9 } }), /Unexpected/);
-  assert.match(await mergeVerifiedUpdate({ ...ctx, run, releases: [...releases, release('26.16.1')] }), /no longer/);
+  assert.match(
+    await mergeVerifiedUpdate({ ...ctx, run, releases: [...releases, release('26.16.1')] }),
+    /no longer/,
+  );
   assert.deepEqual(ctx.writes, []);
-  await mergeVerifiedUpdate({ ...ctx, run, dispatch: () => { if (++attempts < 3) throw Error('temporary'); } });
+  await mergeVerifiedUpdate({
+    ...ctx,
+    run,
+    dispatch: () => {
+      if (++attempts < 3) throw Error('temporary');
+    },
+  });
   assert.equal(attempts, 3);
   assert.equal(ctx.writes.length, 1);
 });

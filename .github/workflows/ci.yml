@@ -24,22 +24,6 @@ jobs:
           node-version-file: .node-version
           cache: npm
       - run: npm ci
-      # Temporary preparation on this PR only. Do not approve an uncommitted formatting result.
-      - name: Capture Node.js updater formatting and validate
-        if: github.event_name == 'pull_request' && github.head_ref == 'feat/node-security-updates'
-        env:
-          GH_TOKEN: ${{ github.token }}
-          DRY_RUN: 'true'
-        run: |
-          npm run format
-          echo LFV_FORMAT_BEGIN
-          git diff --no-color --no-ext-diff --unified=0 -- scripts/node-security-update.mjs tests/node-security-update.test.js
-          echo LFV_FORMAT_END
-          npm run lint
-          node --test tests/node-security-update.test.js
-          node scripts/node-security-update.mjs check
-          echo 'Preparation only: commit formatted sources and restore normal CI.'
-          exit 1
       - run: npx playwright install --with-deps chromium
       - run: npm audit --audit-level=high
       - run: npm run audit:runtime

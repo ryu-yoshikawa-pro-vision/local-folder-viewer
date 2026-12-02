@@ -17,6 +17,7 @@ jobs:
     if: github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-24.04
     timeout-minutes: 5
+    environment: node-security-update
     concurrency:
       group: node-security-update-check
       cancel-in-progress: false

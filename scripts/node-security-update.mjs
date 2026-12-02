@@ -48,7 +48,11 @@ export function selectSecurityVersion(current, releases) {
 
 export function buildVersionChanges(contents, target) {
   const current = contents['.node-version'].trim();
-  if (!versionPattern.test(current) || !versionPattern.test(target) || compareVersions(target, current) <= 0) {
+  if (
+    !versionPattern.test(current) ||
+    !versionPattern.test(target) ||
+    compareVersions(target, current) <= 0
+  ) {
     throw new Error('Invalid Node.js version change');
   }
   const previous = '^' + current;
@@ -82,7 +86,9 @@ function mainSha(api) {
 }
 
 function getPulls(api, owner, branch) {
-  const result = api('pulls?state=all&base=main&per_page=100&head=' + encodeURIComponent(owner + ':' + branch));
+  const result = api(
+    'pulls?state=all&base=main&per_page=100&head=' + encodeURIComponent(owner + ':' + branch),
+  );
   if (!Array.isArray(result) || result.length >= 100) throw new Error('Cannot uniquely enumerate update PRs');
   return result;
 }
@@ -104,13 +110,16 @@ export function verifyUpdate(api, base, head, target) {
   const ancestor = comparison.merge_base_commit?.sha;
   if (!ancestor || comparison.files?.length !== files.length) throw new Error('Unexpected PR diff');
   if (
-    !files.every((path) => comparison.files.some((file) => file.filename === path && file.status === 'modified'))
+    !files.every((path) =>
+      comparison.files.some((file) => file.filename === path && file.status === 'modified'),
+    )
   ) {
     throw new Error('Unexpected files in Node.js update');
   }
   const expected = buildVersionChanges(versionFiles(api, ancestor), target);
   const proposed = versionFiles(api, head);
-  if (!files.every((path) => expected[path] === proposed[path])) throw new Error('Unexpected Node.js update content');
+  if (!files.every((path) => expected[path] === proposed[path]))
+    throw new Error('Unexpected Node.js update content');
   return ancestor === base;
 }
 
@@ -121,7 +130,8 @@ export function checkForUpdate({ api, writeApi, releases, repo, owner, dryRun = 
   if (!target) return 'No newer Node.js 26 LTS security release';
   const changes = buildVersionChanges(contents, target);
   if (dryRun) return 'Dry run: Node.js security update to ' + target;
-  if (!writeApi) throw new Error('Configure repository secret NODE_SECURITY_UPDATE_TOKEN to create the update PR');
+  if (!writeApi)
+    throw new Error('Configure environment secret NODE_SECURITY_UPDATE_TOKEN to create the update PR');
   if (writeApi('user').login !== owner) throw new Error('Update token must belong to the repository owner');
 
   const branch = prefix + target;
@@ -185,7 +195,8 @@ export async function mergeVerifiedUpdate({ api, releases, repo, owner, run, dis
   if (!versionPattern.test(target)) throw new Error('Invalid security update branch');
   const base = mainSha(api);
   const current = versionFiles(api, base)['.node-version'].trim();
-  if (selectSecurityVersion(current, releases) !== target) return 'Update is no longer the latest security release';
+  if (selectSecurityVersion(current, releases) !== target)
+    return 'Update is no longer the latest security release';
   const candidates = getPulls(api, owner, run.head_branch).filter(
     (pr) => eligible(pr, repo, owner, run.head_branch) && pr.head.sha === run.head_sha,
   );
@@ -225,8 +236,13 @@ function client(token, repo) {
 }
 
 async function run() {
-  const { GH_TOKEN, NODE_SECURITY_UPDATE_TOKEN, GITHUB_REPOSITORY, GITHUB_REPOSITORY_OWNER, GITHUB_EVENT_PATH } =
-    process.env;
+  const {
+    GH_TOKEN,
+    NODE_SECURITY_UPDATE_TOKEN,
+    GITHUB_REPOSITORY,
+    GITHUB_REPOSITORY_OWNER,
+    GITHUB_EVENT_PATH,
+  } = process.env;
   const api = client(GH_TOKEN, GITHUB_REPOSITORY);
   const response = await fetch('https://nodejs.org/dist/index.json', {
     redirect: 'error',
@@ -236,7 +252,9 @@ async function run() {
   const releases = await response.json();
   const context = { api, releases, repo: GITHUB_REPOSITORY, owner: GITHUB_REPOSITORY_OWNER };
   if (process.argv[2] === 'check') {
-    const writeApi = NODE_SECURITY_UPDATE_TOKEN ? client(NODE_SECURITY_UPDATE_TOKEN, GITHUB_REPOSITORY) : null;
+    const writeApi = NODE_SECURITY_UPDATE_TOKEN
+      ? client(NODE_SECURITY_UPDATE_TOKEN, GITHUB_REPOSITORY)
+      : null;
     console.log(checkForUpdate({ ...context, writeApi, dryRun: process.env.DRY_RUN === 'true' }));
   } else if (process.argv[2] === 'merge') {
     const { readFileSync } = await import('node:fs');

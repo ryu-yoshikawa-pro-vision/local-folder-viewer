@@ -76,7 +76,7 @@ GitHub上での実行は未検証。リポジトリのポリシーによる書�
 GitHubの現行仕様では、`GITHUB_TOKEN` で作成したPRのCIには手動承認が必要になる。そのため、PR作成と既存更新PRのbase更新にのみ、リポジトリ所有者のfine-grained personal access tokenを使う。
 
 1. [Fine-grained tokens](https://github.com/settings/personal-access-tokens/new) から、対象リポジトリだけを選択し、期限を設定したトークンを発行する。Repository permissionsは Contents: Read and write、Pull requests: Read and write（Metadata: Readは自動付与）。他の権限は不要。
-2. [Actions secrets](https://github.com/ryu-yoshikawa-pro-vision/local-folder-viewer/settings/secrets/actions) に `NODE_SECURITY_UPDATE_TOKEN` として登録する。トークンをコード、PR、ログに記載しない。
+2. [Environments](https://github.com/ryu-yoshikawa-pro-vision/local-folder-viewer/settings/environments) で `node-security-update` 環境を作成し、Deployment branches and tagsをSelected branches and tags、許可branchを `main` のみに設定する。Required reviewers・Wait timerは設定しない。Environment secretsに `NODE_SECURITY_UPDATE_TOKEN` を登録する。リポジトリ全体のsecretには登録せず、トークンをコード、PR、ログに記載しない。
 3. mainにworkflowを反映した後、Actionsの `Update Node.js security releases` を `dry_run: true` で手動実行し、取得結果を確認する。実際に更新PRを作成する場合は `dry_run: false` にする。定期実行はPRを作成する。
 
 更新PRのCI成功後は、別jobで現在のmain、公式リリース情報、同一リポジトリ・所有者・head SHA・変更ファイルと内容・verifyの成功を再確認する。PRコードは実行せず、`GITHUB_TOKEN` でsquash mergeする。既存のmain保護と最新base必須は維持する。マージ後はmainのCIを明示的に起動する。baseが古いPRは次回のチェックでGitHubのupdate-branch APIを利用する。競合や不正な変更があれば失敗し、force pushしない。新しいセキュリティ版が出た場合、古いPRは自動マージしない。閉じたPRを自動再作成しない。
