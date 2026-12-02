@@ -4,7 +4,7 @@
   "type": "module",
   "version": "1.0.0",
   "engines": {
-    "node": "^22.22.2 || ^24.15.0"
+    "node": "^26.14.0"
   },
   "scripts": {
     "build": "node scripts/build.mjs",
