@@ -186,7 +186,7 @@ export function renderTabularBodyInto(tab, entry, text, byteLength, container, o
     return true;
   };
 
-  appendBatch(CSV_INITIAL_ROWS);
+  if (!appendBatch(CSV_INITIAL_ROWS)) return;
 
   if (renderedRows < dataRows.length) {
     const moreBar = document.createElement('div');

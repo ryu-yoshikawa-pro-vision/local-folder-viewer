@@ -669,6 +669,20 @@ const regressionCases = {
     more.click();
     t.assert(tab.previewBudgetFallback && tab.renderedWrapEl.querySelector('pre').textContent === narrow, 'progressive display bypassed limit');
   },
+  pending_preview_budget_release: async () => {
+    const text = Array(700).fill(Array(100).fill('x').join(',')).join('\n');
+    await t.ws(['a.csv', 'b.csv', 'c.csv'].map((name) => t.entry(name, text)));
+    const base = availablePreviewElements(null);
+    const detached = await createTab(workspaceFiles.get('b.csv'));
+    t.assert(availablePreviewElements(null) < base, 'detached preview was not reserved');
+    const blocked = await createTab(workspaceFiles.get('c.csv'));
+    t.assert(blocked.previewBudgetFallback, 'pending preview bypassed budget');
+    revokeTabResources(detached);
+    revokeTabResources(blocked);
+    t.assert(availablePreviewElements(null) === base, 'cancelled preview leaked capacity');
+    await openFile('c.csv');
+    t.assert(!getActiveTab().previewBudgetFallback, 'released capacity was not reusable');
+  },
   aggregate_markdown_budget: async () => {
     const text = 'paragraph\n\n'.repeat(45000);
     await t.ws(['a.md', 'b.md', 'c.md', 'd.md', 'e.md'].map((name) => t.entry(name, text)));

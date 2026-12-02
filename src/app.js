@@ -1320,10 +1320,9 @@ async function renderMarkdownBodyInto(tab, entry, text, container) {
     const pre = document.createElement('pre');
     pre.className = 'plain-fallback';
     pre.textContent = body;
-    frag.appendChild(note);
-    frag.appendChild(pre);
-    container.textContent = '';
-    container.appendChild(frag);
+    // A plain fallback must not retain a potentially large frontmatter DOM.
+    pre.textContent = text;
+    container.replaceChildren(note, pre);
     tab.headings = [];
     return;
   }
@@ -1336,8 +1335,7 @@ async function renderMarkdownBodyInto(tab, entry, text, container) {
   if (tagCount > MAX_MARKDOWN_NODES * 2 || rawHtml.length > MAX_TEXT_BYTES) {
     const note = document.createElement('p');
     note.textContent = 'Markdownの解析結果が上限を超えたため、ソースを表示します。';
-    frag.append(note, buildSourceCodeBlock(text, new TextEncoder().encode(text).length, '').frag);
-    container.replaceChildren(frag);
+    container.replaceChildren(note, buildSourceCodeBlock(text, new TextEncoder().encode(text).length, '').frag);
     tab.headings = [];
     return;
   }
@@ -1405,8 +1403,7 @@ async function renderMarkdownBodyInto(tab, entry, text, container) {
   if (cleanHtml.querySelectorAll('*').length > MAX_MARKDOWN_NODES) {
     const note = document.createElement('p');
     note.textContent = 'Markdownの要素数が上限を超えたため、ソースを表示します。';
-    frag.append(note, buildSourceCodeBlock(text, new TextEncoder().encode(text).length, '').frag);
-    container.replaceChildren(frag);
+    container.replaceChildren(note, buildSourceCodeBlock(text, new TextEncoder().encode(text).length, '').frag);
     tab.headings = [];
     return;
   }
@@ -1462,7 +1459,7 @@ async function renderMarkdownBodyInto(tab, entry, text, container) {
   });
 
   // 4. Highlight fenced code blocks & wrap with quiet copy bar
-  let remainingHighlightElements = availablePreviewElements(tab) - sanitizedCount;
+  let remainingHighlightElements = Math.max(0, availablePreviewElements(tab) - sanitizedCount);
   for (const codeEl of Array.from(article.querySelectorAll('pre > code'))) {
     const preEl = codeEl.parentElement;
     const rawCode = codeEl.textContent || '';
