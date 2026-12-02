@@ -192,14 +192,36 @@ export function checkForUpdate({ api, writeApi, releases, repo, owner, dryRun = 
   const base = mainSha(api);
   const contents = versionFiles(api, base);
   const target = selectSecurityVersion(contents['.node-version'].trim(), releases);
-  if (!dryRun) {
-    checkCredential(writeApi, owner, repo);
-    noteObsoleteUpdates(api, writeApi, repo, owner, contents['.node-version'].trim(), target);
+  if (dryRun) {
+    if (!target) return 'No newer Node.js 26 LTS security release';
+    buildVersionChanges(contents, target);
+    return 'Dry run: Node.js security update to ' + target;
   }
-  if (!target) return 'No newer Node.js 26 LTS security release';
-  const changes = buildVersionChanges(contents, target);
-  if (dryRun) return 'Dry run: Node.js security update to ' + target;
+  checkCredential(writeApi, owner, repo);
+  const results = [];
+  const errors = [];
+  try {
+    results.push(target ? createOrUpdatePull({ api, writeApi, repo, owner, base, contents, target }) : 'No newer Node.js 26 LTS security release');
+  } catch (err) {
+    errors.push(new Error('Security update PR: ' + err.message, { cause: err }));
+  }
+  try {
+    noteObsoleteUpdates(api, writeApi, repo, owner, contents['.node-version'].trim(), target);
+  } catch (err) {
+    errors.push(new Error('Obsolete PR notification: ' + err.message, { cause: err }));
+  }
+  return reportResults(results, errors);
+}
 
+function reportResults(results, errors) {
+  if (errors.length) {
+    throw new AggregateError(errors, [...results, ...errors.map((err) => err.message)].join('\n'));
+  }
+  return results.join('\n');
+}
+
+function createOrUpdatePull({ api, writeApi, repo, owner, base, contents, target }) {
+  const changes = buildVersionChanges(contents, target);
   const branch = prefix + target;
   const pulls = getPulls(api, owner, branch);
   const opened = pulls.filter((pr) => pr.state === 'open');
@@ -213,7 +235,7 @@ export function checkForUpdate({ api, writeApi, releases, repo, owner, dryRun = 
     }
     return 'Update PR already open: #' + pr.number;
   }
-  if (pulls.length) return 'Update PR was closed previously; manual review required';
+  if (pulls.length) throw new Error('Update PR was closed previously; manual review required');
 
   const refs = api('git/matching-refs/heads/' + branch);
   const existing = refs.find((ref) => ref.ref === 'refs/heads/' + branch);
@@ -290,7 +312,7 @@ export async function mergeVerifiedUpdate({ api, releases, repo, owner, run, dis
 }
 
 // The recovery job has no PAT. It inspects exact-revision CI runs and uses the same merge guard.
-function workflowRuns(api, branch, sha, event) {
+function workflowRuns(api, repo, branch, sha, event) {
   const query =
     'branch=' +
     encodeURIComponent(branch) +
@@ -308,6 +330,7 @@ function workflowRuns(api, branch, sha, event) {
       run.head_branch === branch &&
       run.head_sha === sha &&
       run.workflow_id === id &&
+      run.head_repository?.full_name === repo &&
       (!event || run.event === event),
   );
 }
@@ -343,6 +366,23 @@ export async function recoverUpdates({ api, releases, repo, owner, dispatch }) {
   const current = versionFiles(api, base)['.node-version'].trim();
   const target = selectSecurityVersion(current, releases);
 
+  const results = [];
+  const errors = [];
+  try {
+    const result = await recoverMain({ api, repo, owner, base, current, dispatch });
+    if (result) results.push(result);
+  } catch (err) {
+    errors.push(new Error('Main CI recovery: ' + err.message, { cause: err }));
+  }
+  try {
+    results.push(await recoverPull({ api, releases, repo, owner, base, target, dispatch }));
+  } catch (err) {
+    errors.push(new Error('Security update PR recovery: ' + err.message, { cause: err }));
+  }
+  return reportResults(results, errors);
+}
+
+async function recoverMain({ api, repo, owner, base, current, dispatch }) {
   // Recover a missing or failed main deployment after a security PR was squash-merged.
   const merged = getPulls(api, owner, prefix + current).filter(
     (pr) =>
@@ -354,7 +394,7 @@ export async function recoverUpdates({ api, releases, repo, owner, dispatch }) {
   );
   if (merged.length > 1) throw new Error('Ambiguous merged Node.js update');
   if (merged.length === 1) {
-    const runs = workflowRuns(api, 'main', base).filter((run) =>
+    const runs = workflowRuns(api, repo, 'main', base).filter((run) =>
       ['push', 'workflow_dispatch'].includes(run.event),
     );
     if (!runs.length) {
@@ -365,15 +405,19 @@ export async function recoverUpdates({ api, releases, repo, owner, dispatch }) {
     const result = retryCi(api, runs, 'Main');
     if (result) return result;
   }
+  return null;
+}
 
+async function recoverPull({ api, releases, repo, owner, base, target, dispatch }) {
   if (!target) return 'No pending Node.js security update to recover';
+  if (mainSha(api) !== base) return 'Main changed; check on next run';
   const branch = prefix + target;
   const candidates = getPulls(api, owner, branch).filter((pr) => eligible(pr, repo, owner, branch));
   if (candidates.length > 1) throw new Error('Ambiguous Node.js update PRs');
   if (!candidates.length) return 'No open eligible security update PR';
   const pr = candidates[0];
   if (!verifyUpdate(api, base, pr.head.sha, target)) return 'PR base is stale; check job will request update';
-  const runs = workflowRuns(api, branch, pr.head.sha, 'pull_request');
+  const runs = workflowRuns(api, repo, branch, pr.head.sha, 'pull_request');
   if (!runs.length && Date.now() - Date.parse(pr.updated_at) < 15 * 60 * 1000) {
     return 'PR #' + pr.number + ': awaiting CI registration';
   }

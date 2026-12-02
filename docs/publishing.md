@@ -79,13 +79,13 @@ GitHubの現行仕様では、`GITHUB_TOKEN` で作成したPRのCIには手動�
 2. [Environments](https://github.com/ryu-yoshikawa-pro-vision/local-folder-viewer/settings/environments) で `node-security-update` 環境を作成し、Deployment branches and tagsをSelected branches and tags、許可branchを `main` のみに設定する。Required reviewers・Wait timerは設定しない。Environment secretsに `NODE_SECURITY_UPDATE_TOKEN` を登録する。リポジトリ全体のsecretには登録せず、トークンをコード、PR、ログに記載しない。
 3. mainにworkflowを反映した後、Actionsの `Update Node.js security releases` を `dry_run: true` で手動実行し、取得結果を確認する。実際に更新PRを作成する場合は `dry_run: false` にする。定期実行はPRを作成する。
 
-更新PRのCI成功後は、別jobで現在のmain、公式リリース情報、同一リポジトリ・所有者・head SHA・変更ファイルと内容・verifyの成功を再確認する。特権jobではPRコードを実行せず、`GITHUB_TOKEN` でsquash mergeする。既存のmain保護と最新base必須は維持する。マージ後はmainのCIを明示的に起動する。baseが古いPRは次回のチェックでGitHubのupdate-branch APIを利用する。競合や不正な変更があれば失敗し、force pushしない。新しいセキュリティ版が出た場合、古いPRは自動マージしない。閉じたPRを自動再作成しない。
+更新PRのCI成功後は、別jobで現在のmain、公式リリース情報、同一リポジトリ・所有者・head SHA・変更ファイルと内容・verifyの成功を再確認する。特権jobではPRコードを実行せず、`GITHUB_TOKEN` でsquash mergeする。既存のmain保護と最新base必須は維持する。マージ後はmainのCIを明示的に起動する。baseが古いPRは次回のチェックでGitHubのupdate-branch APIを利用する。競合や不正な変更があれば失敗し、force pushしない。新しいセキュリティ版が出た場合、古いPRは自動マージしない。閉じたPRは自動再作成せず、手動対応が必要なエラーとして通知する。
 
 定期実行では更新の有無にかかわらずPATの本人確認とリポジトリ参照を検査する。未設定・期限切れは失敗として通知する。公開リポジトリの読み取りだけでは書き込み権限の有無を完全には検証できないため、初回の実際のPR作成も確認する。dry_runはPATなしで実行できる。
 
-更新PRの作成途中で中断した場合は、既存ブランチの変更内容を検証してPRを作成し、baseが古ければupdate-branch APIで更新する。古い更新PRには重複しないコメントを付け、自動closeやブランチ削除は行わない。Git Tree APIでも通常ファイルのモードと、その他のファイル・ディレクトリが変化していないことを確認する。
+更新PRの作成途中で中断した場合は、既存ブランチの変更内容を検証してPRを作成し、baseが古ければupdate-branch APIで更新する。新しい更新PRの作成・更新を先に行い、古い更新PRには重複しないコメントを付ける。コメント処理が失敗しても更新PRの処理を取り消さず、エラーとして通知する。自動closeやブランチ削除は行わない。Git Tree APIでも通常ファイルのモードと、その他のファイル・ディレクトリが変化していないことを確認する。
 
-定期実行の復旧jobはPATを受け取らず、現在のhead SHAのCIが失敗・キャンセル等の場合に初回を含め最大3回まで再実行する。実行中・待機中は重複起動しない。成功済みなら同じマージ条件で再試行する。マージ直後のmain SHAに対するCIが未登録なら起動し、失敗なら同じ上限で再実行する。mainが進んでいる場合は通常のmain CIを確認する。PRのCIが15分以上登録されない場合や再試行上限に達した場合はエラーにして通知する。権限不足、競合、恒久的なテスト失敗は手動対応する。マージ・dispatchの一時障害は翌日の定期実行でも復旧を試みる。復旧jobと完了イベントのマージjobは同じconcurrency groupを使う。
+定期実行の復旧jobはPATを受け取らず、同一リポジトリ・workflow・branch・head SHA・イベントのCIを対象とする。CIが失敗・キャンセル等の場合に初回を含め最大3回まで再実行する。実行中・待機中は重複起動しない。成功済みなら同じマージ条件で再試行する。マージ直後のmain SHAに対するCIが未登録なら起動し、失敗なら同じ上限で再実行する。mainが進んでいる場合は通常のmain CIを確認する。main CIの復旧と新しい更新PRの復旧は独立して実行し、一方の失敗・待機状態で他方を止めない。途中でmainが変わった場合は古いbaseでの処理を見送り、エラーは両方の処理後に報告する。PRのCIが15分以上登録されない場合や再試行上限に達した場合はエラーにして通知する。権限不足、競合、恒久的なテスト失敗は手動対応する。マージ・dispatchの一時障害は翌日の定期実行でも復旧を試みる。復旧jobと完了イベントのマージjobは同じconcurrency groupを使う。
 
 更新workflowの実行環境はNode.js 26系の最新版とし、依存関係のインストールやキャッシュを使用しない。通常CIと公開テストの固定バージョンは維持する。
 
