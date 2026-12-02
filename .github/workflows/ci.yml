@@ -28,6 +28,12 @@ jobs:
       - run: npm audit --audit-level=high
       - run: npm run audit:runtime
       - run: npm run verify
+      - run: npm run test:perf
+      - name: Show formatting diff on failure
+        if: failure()
+        run: |
+          npm run format
+          git diff -- src tests
       - name: Upload test results on failure
         if: failure()
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0

@@ -59,5 +59,7 @@
   "csv_render_yields",
   "unchanged_preview_reused",
   "binary_metadata_only",
-  "image_pixel_budget"
+  "image_pixel_budget",
+  "tree_model_entry_cap",
+  "performance_profile"
 ]

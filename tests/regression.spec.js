@@ -21,11 +21,23 @@ for (const name of cases) {
     });
     await page.goto('/__test/');
     await expect(page.locator('#app')).toHaveAttribute('data-test-build', 'true');
+    const cdp = name === 'performance_profile' ? await page.context().newCDPSession(page) : null;
+    const logMemory = async (label) => {
+      if (!cdp) return;
+      await cdp.send('HeapProfiler.collectGarbage');
+      const { metrics } = await cdp.send('Performance.getMetrics');
+      const values = Object.fromEntries(metrics.map(({ name, value }) => [name, value]));
+      console.log(`LFV_PERF memory=${label} heap=${values.JSHeapUsedSize} nodes=${values.Nodes}`);
+    };
+    if (cdp) await cdp.send('Performance.enable');
+    await logMemory('before');
     await page.evaluate(async (caseName) => {
       if (typeof window.__lfvRegression?.[caseName] !== 'function')
         throw new Error(`Missing regression case: ${caseName}`);
       await window.__lfvRegression[caseName]();
     }, name);
+    await logMemory('after');
+    if (cdp) await cdp.detach();
     expect(errors).toEqual([]);
     // startup_csp intentionally attempts a blocked fetch; CSP must prevent a network request.
     expect(outgoing).toEqual([]);

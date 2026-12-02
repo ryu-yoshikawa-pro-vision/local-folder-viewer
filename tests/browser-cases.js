@@ -744,6 +744,55 @@ const regressionCases = {
     await exitEditMode(tab);
     t.assert(tab.headings[0] === heading, 'unchanged Markdown was rendered again');
   },
+  tree_model_entry_cap: async () => {
+    await t.ws([t.entry('old.txt', 'old')]);
+    const previous = getActiveTab();
+    const entries = Array.from({ length: 1000 }, (_, i) =>
+      t.entry(`d${i}/${Array(52).fill('d').join('/')}/a.txt`, 'x'),
+    );
+    t.assert(!(await t.ws(entries)), 'generated directories bypassed tree limit');
+    t.assert(getActiveTab() === previous && workspaceFiles.has('old.txt'), 'workspace was discarded');
+  },
+  performance_profile: async () => {
+    const frames = () => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    const longTasks = [];
+    const observer = new PerformanceObserver((list) => {
+      longTasks.push(...list.getEntries().map((entry) => entry.duration));
+    });
+    observer.observe({ type: 'longtask', buffered: false });
+    const measure = async (name, action) => {
+      const start = performance.now();
+      await action();
+      await frames();
+      console.log(`LFV_PERF operation=${name} elapsed=${(performance.now() - start).toFixed(1)}ms`);
+    };
+    try {
+      const markdown = '# Heading\n\nParagraph **bold** [link](a.txt)\n\n'.repeat(1000);
+      const csv = Array(600).fill(Array(100).fill('value').join(',')).join('\n');
+      await measure('markdown-render', () =>
+        t.ws([t.entry('a.md', markdown), t.entry('b.csv', csv), t.entry('a.txt', 'sample')]),
+      );
+      await measure('csv-render', () => openFile('b.csv'));
+      await measure('multi-tab-switch', () => openFile('a.md'));
+      const tab = getActiveTab();
+      await measure('edit-input', () => t.edit(tab, markdown + '\nnew'));
+      await t.until(() => tab.previewText === tab.draftText);
+      await measure('edit-exit', () => exitEditMode(tab));
+      await measure('close-all', () => {
+        closeAllTabsInternal();
+        syncWorkspaceChrome();
+      });
+      t.assert(
+        tabPanelsEl.children.length === 0 && availablePreviewElements(null) === MAX_PREVIEW_ELEMENTS,
+        'closed previews retained',
+      );
+      console.log(
+        `LFV_PERF longtasks=${longTasks.length} max=${Math.max(0, ...longTasks).toFixed(1)}ms`,
+      );
+    } finally {
+      observer.disconnect();
+    }
+  },
   image_pixel_budget: async () => {
     const png = new Uint8Array(24);
     png.set([0x89, 0x50, 0x4e, 0x47], 0);

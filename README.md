@@ -87,6 +87,7 @@ LinuxのCIでは `npx playwright install --with-deps chromium` を使用する�
 | `npm run typecheck` | JavaScriptのcheckJs |
 | `npm run test:unit` | Node.js標準の単体テスト |
 | `npm run test:e2e` | Playwrightの回帰・操作テスト |
+| `npm run test:perf` | 1ワーカーで大規模ツリー・プレビューの処理時間、Long Task、JSヒープ・DOMノード数を記録 |
 | `npm run test` | 全自動テスト |
 | `npm run build` | 正式配布物の生成 |
 | `npm run audit:runtime` | 実行時依存関係の監査 |

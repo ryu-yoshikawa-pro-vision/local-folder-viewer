@@ -109,6 +109,8 @@ let workspaceWritable = false;
 let workspaceFiles = new Map();
 let expandedDirs = new Set();
 let workspaceTree = null;
+let workspaceSearchPaths = [];
+let treeRevision = 0;
 
 // Multi-tab state: each open tab owns its mounted <article class="tab-panel">, blob URLs, scrollTop, and headings
 /** @type {TabRecord[]} */
@@ -293,19 +295,17 @@ function resolveWorkspacePath(baseFilePath, rawHref) {
 
 /** @type {Map<TabRecord, Map<string, number>>} */
 const imagePixelReservations = new Map();
+let totalReservedImagePixels = 0;
 
 function reserveImagePixels(tab, path, pixels) {
   if (!Number.isSafeInteger(pixels) || pixels <= 0 || pixels > MAX_IMAGE_PIXELS)
     throw new Error('画像の画素数が上限を超えています。');
-  let total = pixels;
-  for (const [owner, images] of imagePixelReservations) {
-    for (const [key, count] of images) {
-      if (owner !== tab || key !== path) total += count;
-    }
-  }
+  const previous = imagePixelReservations.get(tab)?.get(path) || 0;
+  const total = totalReservedImagePixels - previous + pixels;
   if (total > MAX_TOTAL_IMAGE_PIXELS) throw new Error('全タブの画像の画素数が上限を超えています。');
   if (!imagePixelReservations.has(tab)) imagePixelReservations.set(tab, new Map());
   imagePixelReservations.get(tab).set(path, pixels);
+  totalReservedImagePixels = total;
 }
 
 function getTabBlobUrl(tab, keyPath, bytes, mimeType, ext) {
@@ -337,6 +337,7 @@ function attachTabImage(tab, img, path, url) {
         URL.revokeObjectURL(url);
         tab.blobUrls.delete(path);
         const reservations = imagePixelReservations.get(tab);
+        totalReservedImagePixels -= reservations?.get(path) || 0;
         reservations?.delete(path);
         if (reservations?.size === 0) imagePixelReservations.delete(tab);
       }
@@ -348,6 +349,7 @@ function attachTabImage(tab, img, path, url) {
 }
 
 function releaseTabImages(tab) {
+  for (const count of imagePixelReservations.get(tab)?.values() || []) totalReservedImagePixels -= count;
   imagePixelReservations.delete(tab);
   for (const url of tab.blobUrls.values()) URL.revokeObjectURL(url);
   tab.blobUrls.clear();
@@ -599,20 +601,12 @@ async function applyWorkspaceEntries(rawEntries, fallbackTitle, options = {}) {
     showNotice('重複するファイルパスがあるため読み込みを中止しました。');
     return false;
   }
-  workspaceEpoch++;
-  closeAllTabsInternal();
-
   // Detect if all files share a single top-level directory (e.g. "W01/...")
   const firstSegs = new Set(validItems.map((it) => (it.segs.length >= 2 ? it.segs[0] : '')));
   const hasSingleRoot = firstSegs.size === 1 && !firstSegs.has('');
 
-  if (hasSingleRoot) {
-    strippedRootPrefix = [...firstSegs][0];
-    workspaceTitle = strippedRootPrefix;
-  } else {
-    strippedRootPrefix = '';
-    workspaceTitle = fallbackTitle || 'フォルダ';
-  }
+  const nextRootPrefix = hasSingleRoot ? [...firstSegs][0] : '';
+  const nextTitle = nextRootPrefix || fallbackTitle || 'フォルダ';
 
   const nextMap = new Map();
   let anyWritableHandle = false;
@@ -632,6 +626,18 @@ async function applyWorkspaceEntries(rawEntries, fallbackTitle, options = {}) {
     });
   }
 
+  let tree;
+  try {
+    tree = buildTreeModel([...nextMap.keys()], nextMap);
+  } catch (err) {
+    showNotice(err.message);
+    return false;
+  }
+
+  workspaceEpoch++;
+  closeAllTabsInternal();
+  strippedRootPrefix = nextRootPrefix;
+  workspaceTitle = nextTitle;
   workspaceDirHandle = dirHandle;
   workspaceRefreshUnavailable = fromZip
     ? 'ZIPは再選択してください。'
@@ -639,7 +645,9 @@ async function applyWorkspaceEntries(rawEntries, fallbackTitle, options = {}) {
   syncWorkspaceRefreshButton();
   workspaceWritable = Boolean(writable && anyWritableHandle);
   workspaceFiles = nextMap;
+  workspaceSearchPaths = [...nextMap.keys()].map((path) => ({ path, lower: path.toLowerCase() }));
   expandedDirs = new Set();
+  treeRevision++;
   filterQuery = '';
   filterInputEl.value = '';
   filterBoxEl.classList.remove('hidden');
@@ -649,7 +657,6 @@ async function applyWorkspaceEntries(rawEntries, fallbackTitle, options = {}) {
   workspaceRootBarEl.classList.remove('hidden');
 
   // Expand top-level directories by default
-  const tree = buildTreeModel(Array.from(workspaceFiles.keys()));
   workspaceTree = tree;
   for (const dir of tree.dirs.values()) {
     expandedDirs.add(dir.key);
@@ -670,20 +677,23 @@ async function applyWorkspaceEntries(rawEntries, fallbackTitle, options = {}) {
   return true;
 }
 
-function buildTreeModel(paths) {
+function buildTreeModel(paths, files = workspaceFiles) {
   const root = { dirs: new Map(), files: [] };
+  let entries = paths.length;
   for (const p of paths) {
     const parts = p.split('/');
     let curr = root;
+    let dirKey = '';
     for (let i = 0; i < parts.length - 1; i++) {
       const dirName = parts[i];
-      const dirKey = parts.slice(0, i + 1).join('/');
+      dirKey = dirKey ? `${dirKey}/${dirName}` : dirName;
       if (!curr.dirs.has(dirName)) {
+        if (++entries > MAX_TREE_ENTRIES) throw new Error('ファイルツリーの項目数が上限を超えています。');
         curr.dirs.set(dirName, { name: dirName, key: dirKey, dirs: new Map(), files: [] });
       }
       curr = curr.dirs.get(dirName);
     }
-    curr.files.push(workspaceFiles.get(p));
+    curr.files.push(files.get(p));
   }
   const sortNode = (node) => {
     node.dirs = new Map([...node.dirs].sort(([, a], [, b]) => jaCollator.compare(a.name, b.name)));
@@ -703,7 +713,12 @@ function flattenTree(node, out = []) {
 function expandParentDirs(relPath) {
   const parts = relPath.split('/');
   for (let i = 1; i < parts.length; i++) {
-    expandedDirs.add(parts.slice(0, i).join('/'));
+    const key = parts.slice(0, i).join('/');
+    if (expandedDirs.has(key)) continue;
+    expandedDirs.add(key);
+    treeRevision++;
+    const button = treeDirButtons.get(key);
+    if (button && !filterQuery.trim()) updateTreeDirectory(button);
   }
 }
 
@@ -747,6 +762,8 @@ function updateTreeFileState(btn, activePath, openTabByPath) {
 
 /** @type {Map<string, HTMLButtonElement>} */
 const treeFileButtons = new Map();
+/** @type {Map<string, HTMLButtonElement>} */
+const treeDirButtons = new Map();
 let previousTreePaths = new Set();
 
 function buildTreeDom(
@@ -770,6 +787,7 @@ function buildTreeDom(
     btn.style.paddingLeft = `${14 + depth * 14}px`;
     btn.innerHTML = `${isOpen ? ICON_CHEVRON_D : ICON_CHEVRON_R}${iconSvg(isOpen ? 'folder' : 'folderClosed', 'tree-icon')}<span class="tree-name"></span>`;
     btn.querySelector('.tree-name').textContent = dir.name;
+    treeDirButtons.set(dir.key, btn);
     group.appendChild(btn);
 
     if (isOpen) {
@@ -800,7 +818,7 @@ let renderedTreeKey = '';
 
 function renderTree() {
   const q = filterQuery.trim().toLowerCase();
-  const key = JSON.stringify([q, q ? [] : [...expandedDirs].sort()]);
+  const key = JSON.stringify([q, q ? 0 : treeRevision]);
   const activePath = getActiveTab()?.path;
   const byPath = new Map(openTabs.map((tab) => [tab.path, tab]));
   const nextPaths = new Set(byPath.keys());
@@ -814,6 +832,7 @@ function renderTree() {
   }
   previousTreePaths = nextPaths;
   treeFileButtons.clear();
+  treeDirButtons.clear();
   const focused = document.activeElement;
   const focusedButton = focused instanceof HTMLElement && fileTreeEl.contains(focused) ? focused : null;
   const focusedPath = focusedButton?.dataset.filePath;
@@ -831,8 +850,8 @@ function renderTree() {
 
   const matched = [];
   if (q) {
-    for (const p of workspaceFiles.keys()) {
-      if (p.toLowerCase().includes(q)) matched.push(p);
+    for (const { path, lower } of workspaceSearchPaths) {
+      if (lower.includes(q)) matched.push(path);
     }
   }
 
@@ -847,11 +866,7 @@ function renderTree() {
   const tree = q ? buildTreeModel(matched) : workspaceTree;
   fileTreeEl.appendChild(buildTreeDom(tree, 0, q.length > 0, activePath, byPath));
   if (focusedPath || focusedDir) {
-    const replacement = focusedPath
-      ? treeFileButtons.get(focusedPath)
-      : /** @type {HTMLElement | null} */ (
-          fileTreeEl.querySelector(`[data-dir-key="${cssEscape(focusedDir)}"]`)
-        );
+    const replacement = focusedPath ? treeFileButtons.get(focusedPath) : treeDirButtons.get(focusedDir);
     replacement?.focus({ preventScroll: true });
   }
 }
@@ -872,15 +887,17 @@ function updateTreeDirectory(btn) {
   }
   const group = btn.parentElement;
   const isOpen = expandedDirs.has(key);
-  for (const child of group.querySelectorAll('.tree-file-btn')) {
-    treeFileButtons.delete(child.getAttribute('data-file-path'));
+  for (const child of group.querySelectorAll('.tree-file-btn, .tree-dir-btn')) {
+    if (child === btn) continue;
+    if (child.hasAttribute('data-file-path')) treeFileButtons.delete(child.getAttribute('data-file-path'));
+    else treeDirButtons.delete(child.getAttribute('data-dir-key'));
   }
   while (group.lastElementChild && group.lastElementChild !== btn) group.lastElementChild.remove();
   btn.setAttribute('aria-expanded', String(isOpen));
   btn.innerHTML = `${isOpen ? ICON_CHEVRON_D : ICON_CHEVRON_R}${iconSvg(isOpen ? 'folder' : 'folderClosed', 'tree-icon')}<span class="tree-name"></span>`;
   btn.querySelector('.tree-name').textContent = node.name;
   if (isOpen) group.appendChild(buildTreeDom(node, parts.length, false));
-  renderedTreeKey = JSON.stringify(['', [...expandedDirs].sort()]);
+  renderedTreeKey = JSON.stringify(['', treeRevision]);
 }
 
 /**
@@ -1439,31 +1456,49 @@ function buildTocAndScrollSpy(tab) {
   };
 
   let scrollFrame = 0;
+  let positions = null;
   const onScroll = () => {
     if (scrollFrame) return;
     scrollFrame = requestAnimationFrame(() => {
       scrollFrame = 0;
-      if (mainScrollEl.scrollTop < 24) {
-        setActiveId(headings[0].id);
+      const scrollTop = mainScrollEl.scrollTop;
+      if (!positions) {
+        const scrollerTop = mainScrollEl.getBoundingClientRect().top;
+        positions = headings
+          .filter((h) => h.getClientRects().length > 0)
+          .map((h) => ({ id: h.id, top: h.getBoundingClientRect().top - scrollerTop + scrollTop }))
+          .sort((a, b) => a.top - b.top);
+      }
+      if (scrollTop < 24 || !positions.length) {
+        setActiveId(positions[0]?.id || headings[0].id);
         return;
       }
-      const scrollerTop = mainScrollEl.getBoundingClientRect().top;
-      let activeId = headings[0].id;
-      for (const h of headings) {
-        if (h.getBoundingClientRect().top - scrollerTop <= 96) {
-          activeId = h.id;
-        } else {
-          break;
-        }
+      let low = 0;
+      let high = positions.length;
+      while (low < high) {
+        const mid = (low + high) >>> 1;
+        if (positions[mid].top <= scrollTop + 96) low = mid + 1;
+        else high = mid;
       }
-      setActiveId(activeId);
+      setActiveId(positions[Math.max(0, low - 1)].id);
     });
   };
-
+  const invalidate = () => {
+    positions = null;
+    onScroll();
+  };
+  const resizeObserver = new ResizeObserver(invalidate);
+  resizeObserver.observe(mainScrollEl);
+  resizeObserver.observe(tab.panelEl);
+  tab.panelEl.addEventListener('load', invalidate, true);
+  tab.panelEl.addEventListener('toggle', invalidate, true);
   mainScrollEl.addEventListener('scroll', onScroll, { passive: true });
   onScroll();
 
   cleanupScrollSpy = () => {
+    resizeObserver.disconnect();
+    tab.panelEl.removeEventListener('load', invalidate, true);
+    tab.panelEl.removeEventListener('toggle', invalidate, true);
     mainScrollEl.removeEventListener('scroll', onScroll);
     cancelAnimationFrame(scrollFrame);
   };
@@ -3072,6 +3107,7 @@ fileTreeEl.addEventListener('click', (e) => {
     const key = dirBtn.dataset.dirKey;
     if (expandedDirs.has(key)) expandedDirs.delete(key);
     else expandedDirs.add(key);
+    treeRevision++;
     updateTreeDirectory(dirBtn);
     return;
   }
