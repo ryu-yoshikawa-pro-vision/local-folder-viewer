@@ -24,17 +24,6 @@ jobs:
           node-version-file: .node-version
           cache: npm
       - run: npm ci
-      # Temporary preparation; never satisfy required verification with uncommitted formatting.
-      - name: Prepare updater formatting
-        if: github.event_name == 'pull_request' && github.head_ref == 'feat/node-security-updates'
-        run: |
-          npm run format
-          echo LFV_FORMAT_BEGIN
-          git diff --no-color --no-ext-diff --unified=0 -- scripts/node-security-update.mjs tests/node-security-update.test.js
-          echo LFV_FORMAT_END
-          npm run lint
-          node --test tests/node-security-update.test.js
-          exit 1
       - run: npx playwright install --with-deps chromium
       - run: npm audit --audit-level=high
       - run: npm run audit:runtime

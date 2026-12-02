@@ -201,7 +201,11 @@ export function checkForUpdate({ api, writeApi, releases, repo, owner, dryRun = 
   const results = [];
   const errors = [];
   try {
-    results.push(target ? createOrUpdatePull({ api, writeApi, repo, owner, base, contents, target }) : 'No newer Node.js 26 LTS security release');
+    results.push(
+      target
+        ? createOrUpdatePull({ api, writeApi, repo, owner, base, contents, target })
+        : 'No newer Node.js 26 LTS security release',
+    );
   } catch (err) {
     errors.push(new Error('Security update PR: ' + err.message, { cause: err }));
   }

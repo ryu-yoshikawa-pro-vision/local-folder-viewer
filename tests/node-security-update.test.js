@@ -375,44 +375,80 @@ for (const mode of [
   });
 }
 
-
 test('previous main CI exhaustion does not block retrying a newer security PR', async () => {
   const ctx = fixture('ci_retry');
   const api = (path, method, body) => {
     if (path.includes(encodeURIComponent(owner + ':automation/node-security/' + current))) {
-      return [{ merged_at: '2026-12-01', merge_commit_sha: 'base', user: { login: owner }, base: { ref: 'main' }, head: { repo: { full_name: repo } } }];
+      return [
+        {
+          merged_at: '2026-12-01',
+          merge_commit_sha: 'base',
+          user: { login: owner },
+          base: { ref: 'main' },
+          head: { repo: { full_name: repo } },
+        },
+      ];
     }
     if (path.startsWith('actions/workflows/ci.yml/runs?') && path.includes('branch=main')) {
       const response = ctx.api(path);
-      return { total_count: 1, workflow_runs: [{ ...response.workflow_runs[0], id: 20, run_attempt: 3, conclusion: 'failure' }] };
+      return {
+        total_count: 1,
+        workflow_runs: [{ ...response.workflow_runs[0], id: 20, run_attempt: 3, conclusion: 'failure' }],
+      };
     }
     return ctx.api(path, method, body);
   };
-  await assert.rejects(() => recoverUpdates({ ...ctx, api, dispatch: () => assert.fail('unexpected dispatch') }), (err) => {
-    assert.match(err.message, /Main CI recovery:.*attempts: 3/);
-    assert.match(err.message, /PR #7: requested CI retry 2\/3/);
-    return true;
-  });
-  assert.deepEqual(ctx.writes.map((entry) => entry.path), ['actions/runs/10/rerun']);
+  await assert.rejects(
+    () => recoverUpdates({ ...ctx, api, dispatch: () => assert.fail('unexpected dispatch') }),
+    (err) => {
+      assert.match(err.message, /Main CI recovery:.*attempts: 3/);
+      assert.match(err.message, /PR #7: requested CI retry 2\/3/);
+      return true;
+    },
+  );
+  assert.deepEqual(
+    ctx.writes.map((entry) => entry.path),
+    ['actions/runs/10/rerun'],
+  );
 });
 
 test('pending main CI does not block merging a newer verified security PR', async () => {
   const ctx = fixture();
   const api = (path, method, body) => {
     if (path.includes(encodeURIComponent(owner + ':automation/node-security/' + current))) {
-      return [{ merged_at: '2026-12-01', merge_commit_sha: 'base', user: { login: owner }, base: { ref: 'main' }, head: { repo: { full_name: repo } } }];
+      return [
+        {
+          merged_at: '2026-12-01',
+          merge_commit_sha: 'base',
+          user: { login: owner },
+          base: { ref: 'main' },
+          head: { repo: { full_name: repo } },
+        },
+      ];
     }
     if (path.startsWith('actions/workflows/ci.yml/runs?') && path.includes('branch=main')) {
       const response = ctx.api(path);
-      return { total_count: 1, workflow_runs: [{ ...response.workflow_runs[0], status: 'in_progress', conclusion: null }] };
+      return {
+        total_count: 1,
+        workflow_runs: [{ ...response.workflow_runs[0], status: 'in_progress', conclusion: null }],
+      };
     }
     return ctx.api(path, method, body);
   };
   let dispatched = 0;
-  const result = await recoverUpdates({ ...ctx, api, dispatch: () => { dispatched++; } });
+  const result = await recoverUpdates({
+    ...ctx,
+    api,
+    dispatch: () => {
+      dispatched++;
+    },
+  });
   assert.match(result, /Main: CI already pending or running/);
   assert.match(result, /Merged update PR #7/);
-  assert.deepEqual(ctx.writes.map((entry) => entry.path), ['pulls/7/merge']);
+  assert.deepEqual(
+    ctx.writes.map((entry) => entry.path),
+    ['pulls/7/merge'],
+  );
   assert.equal(dispatched, 1);
 });
 
@@ -421,7 +457,16 @@ for (const mode of ['comment_read', 'comment_write', 'comment_limit']) {
     const ctx = fixture('new');
     const api = (path, method = 'GET', body) => {
       if (path === 'pulls?state=open&base=main&per_page=100') {
-        return [{ number: 6, state: 'open', draft: false, user: { login: owner }, base: { ref: 'main' }, head: { ref: 'automation/node-security/26.15.1', repo: { full_name: repo } } }];
+        return [
+          {
+            number: 6,
+            state: 'open',
+            draft: false,
+            user: { login: owner },
+            base: { ref: 'main' },
+            head: { ref: 'automation/node-security/26.15.1', repo: { full_name: repo } },
+          },
+        ];
       }
       if (path === 'issues/6/comments?per_page=100') {
         if (mode === 'comment_read') throw new Error('read unavailable');
@@ -430,12 +475,18 @@ for (const mode of ['comment_read', 'comment_write', 'comment_limit']) {
       if (path === 'issues/6/comments' && mode === 'comment_write') throw new Error('write unavailable');
       return ctx.api(path, method, body);
     };
-    assert.throws(() => checkForUpdate({ ...ctx, api, writeApi: api }), (err) => {
-      assert.match(err.message, /Created update PR #7/);
-      assert.match(err.message, /Obsolete PR notification:/);
-      return true;
-    });
-    assert.deepEqual(ctx.writes.map((entry) => entry.path), ['git/trees', 'git/commits', 'git/refs', 'pulls']);
+    assert.throws(
+      () => checkForUpdate({ ...ctx, api, writeApi: api }),
+      (err) => {
+        assert.match(err.message, /Created update PR #7/);
+        assert.match(err.message, /Obsolete PR notification:/);
+        return true;
+      },
+    );
+    assert.deepEqual(
+      ctx.writes.map((entry) => entry.path),
+      ['git/trees', 'git/commits', 'git/refs', 'pulls'],
+    );
   });
 }
 
@@ -445,12 +496,21 @@ test('fork CI does not count toward retry limits or become a retry target', asyn
     const response = ctx.api(path, method, body);
     if (path.startsWith('actions/workflows/ci.yml/runs?')) {
       const local = response.workflow_runs[0];
-      return { total_count: 2, workflow_runs: [local, { ...local, id: 99, run_number: 99, run_attempt: 3, head_repository: { full_name: 'fork/repo' } }] };
+      return {
+        total_count: 2,
+        workflow_runs: [
+          local,
+          { ...local, id: 99, run_number: 99, run_attempt: 3, head_repository: { full_name: 'fork/repo' } },
+        ],
+      };
     }
     return response;
   };
   await recoverUpdates({ ...ctx, api, dispatch: () => assert.fail('unexpected dispatch') });
-  assert.deepEqual(ctx.writes.map((entry) => entry.path), ['actions/runs/10/rerun']);
+  assert.deepEqual(
+    ctx.writes.map((entry) => entry.path),
+    ['actions/runs/10/rerun'],
+  );
 });
 
 test('fork-only CI cannot be retried or merged', async () => {
@@ -458,11 +518,17 @@ test('fork-only CI cannot be retried or merged', async () => {
   const api = (path, method, body) => {
     const response = ctx.api(path, method, body);
     if (path.startsWith('actions/workflows/ci.yml/runs?')) {
-      return { total_count: 1, workflow_runs: [{ ...response.workflow_runs[0], head_repository: { full_name: 'fork/repo' } }] };
+      return {
+        total_count: 1,
+        workflow_runs: [{ ...response.workflow_runs[0], head_repository: { full_name: 'fork/repo' } }],
+      };
     }
     return response;
   };
-  await assert.rejects(() => recoverUpdates({ ...ctx, api, dispatch: () => assert.fail('unexpected dispatch') }), /no CI run found/);
+  await assert.rejects(
+    () => recoverUpdates({ ...ctx, api, dispatch: () => assert.fail('unexpected dispatch') }),
+    /no CI run found/,
+  );
   assert.deepEqual(ctx.writes, []);
 });
 
@@ -473,6 +539,9 @@ test('manually closed update PR requires intervention without recreation', () =>
     if (path.startsWith('pulls?state=all')) return response.map((pr) => ({ ...pr, state: 'closed' }));
     return response;
   };
-  assert.throws(() => checkForUpdate({ ...ctx, api, writeApi: api }), /closed previously; manual review required/);
+  assert.throws(
+    () => checkForUpdate({ ...ctx, api, writeApi: api }),
+    /closed previously; manual review required/,
+  );
   assert.deepEqual(ctx.writes, []);
 });
