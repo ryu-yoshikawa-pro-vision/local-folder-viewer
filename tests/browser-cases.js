@@ -165,18 +165,36 @@ const regressionCases = {
           await g.promise;
         },
       });
-    await t.ws([f.entry], { writable: true });
+    const dir = {
+      name: 'root',
+      async *entries() {
+        yield [f.h.name, f.h];
+      },
+    };
+    await loadDirectory(dir, ++workspaceRequest);
     const a = getActiveTab();
     t.edit(a, 'first');
-    const saving = saveTabToDisk(a);
+    a.headerEl.querySelector('.btn-save').click();
     await ready.promise;
+    const reload = a.headerEl.querySelector('[aria-label="再読み込み"]');
+    t.assert(
+      refreshWorkspaceBtn.disabled &&
+        reload.disabled &&
+        reload.parentElement.tabIndex === 0 &&
+        reload.dataset.tooltip.includes('保存中'),
+      'reload available during save',
+    );
     t.edit(a, 'second');
     await closeTab(a.id);
     await closeAllTabs();
     await revertTabDraft(a);
     t.assert(!a.disposed && a.isSaving && a.draftText === 'second', 'saving draft discarded');
     g.resolve();
-    await saving;
+    await t.until(() => !a.isSaving);
+    t.assert(
+      !refreshWorkspaceBtn.disabled && !a.headerEl.querySelector('[aria-label="再読み込み"]').disabled,
+      'reload disabled after save',
+    );
     t.assert(
       t.text(f.state.bytes) === 'first' &&
         a.savedText === 'first' &&
@@ -1000,6 +1018,13 @@ const regressionCases = {
     const pathOf = (element) => element.querySelector('svg.tree-icon path').getAttribute('d');
     const folder = fileTreeEl.querySelector('[data-dir-key="sub"]');
     t.assert(folder.querySelectorAll('svg').length === 2, 'folder icon missing');
+    const folderPath = () =>
+      fileTreeEl.querySelector('[data-dir-key="sub"] svg:last-of-type path').getAttribute('d');
+    t.assert(folderPath() === expected('folder'), 'open folder icon wrong');
+    folder.click();
+    t.assert(folderPath() === expected('folderClosed'), 'closed folder icon wrong');
+    fileTreeEl.querySelector('[data-dir-key="sub"]').click();
+    t.assert(folderPath() === expected('folder'), 'reopened folder icon wrong');
     for (const [name, , icon] of cases) {
       const treeFile = fileTreeEl.querySelector('[data-file-path="' + name + '"]');
       t.assert(pathOf(treeFile) === expected(icon), 'wrong tree icon: ' + name);
@@ -1089,8 +1114,48 @@ const regressionCases = {
       const svg = '<svg xmlns="http://www.w3.org/2000/svg"/>';
       await t.ws([t.entry('README.md', '# Sample\n\n```js\nlet x = 1;\n```'), t.entry('icon.svg', svg)]);
       const md = getActiveTab();
-      md.renderedWrapEl.querySelector('.md-pre-copy').click();
+      const codeCopy = md.renderedWrapEl.querySelector('.md-pre-copy');
+      const fileCopy = md.headerEl.querySelector('[aria-label="コピー"]');
+      codeCopy.click();
       await t.until(() => copiedText.trim() === 'let x = 1;');
+      const older = t.gate();
+      const newer = t.gate();
+      Object.defineProperty(navigator, 'clipboard', {
+        configurable: true,
+        value: { writeText: (text) => (text === 'older' ? older.promise : newer.promise) },
+      });
+      const oldCopy = copyText('older', codeCopy);
+      t.assert(!codeCopy.classList.contains('is-copied'), 'previous success not cleared');
+      const newCopy = copyText('newer', fileCopy);
+      newer.resolve();
+      await newCopy;
+      older.resolve();
+      await oldCopy;
+      t.assert(
+        fileCopy.classList.contains('is-copied') && !codeCopy.classList.contains('is-copied'),
+        'stale copy completion shown',
+      );
+      Object.defineProperty(navigator, 'clipboard', {
+        configurable: true,
+        value: {
+          writeText: async () => {
+            throw Error('denied');
+          },
+        },
+      });
+      await copyText('failed', codeCopy);
+      t.assert(
+        !fileCopy.classList.contains('is-copied') && !codeCopy.classList.contains('is-copied'),
+        'previous button success retained',
+      );
+      Object.defineProperty(navigator, 'clipboard', {
+        configurable: true,
+        value: {
+          writeText: async (text) => {
+            copiedText = text;
+          },
+        },
+      });
       t.edit(md, 'new draft');
       md.headerEl.querySelector('[aria-label="コピー"]').click();
       await t.until(() => copiedText === 'new draft');

@@ -123,6 +123,10 @@ button {
   pointer-events: none;
 }
 
+.reload-tooltip[tabindex='0'] {
+  border-radius: 4px;
+}
+
 .action-tooltip {
   position: fixed;
   z-index: 100;
@@ -1784,6 +1788,7 @@ button {
 @media (hover: none), (pointer: coarse) {
   :root {
     --tab-bar-h: 48px;
+    --mobile-bar-h: 56px;
   }
 
   .icon-button:not(.icon-with-label) .action-label {

@@ -54,8 +54,12 @@ test('published bundle and ZIP editing @public', async ({ page }, testInfo) => {
   await expect(tooltip).toBeHidden();
   const refresh = page.locator('#btn-refresh-workspace');
   await expect(refresh).toBeDisabled();
-  await refresh.locator('..').hover();
+  const disabledWrapper = refresh.locator('..');
+  await disabledWrapper.hover();
   await expect(tooltip).toContainText('先にフォルダを開いて');
+  await disabledWrapper.focus();
+  await expect(disabledWrapper).toBeFocused();
+  await expect(tooltip).toBeVisible();
   await page.locator('#btn-sidebar-zip').focus();
   await expect(tooltip).toHaveText('ZIPを開く');
   expect(
@@ -144,10 +148,53 @@ test.describe('touch controls', () => {
     await expect(page.locator('#btn-sidebar-open .action-label')).toBeVisible();
     await expect(page.locator('#btn-sidebar-zip .action-label')).toBeVisible();
     await expect(page.locator('#btn-refresh-workspace .action-label')).toBeVisible();
-    await page.locator('#btn-refresh-workspace').locator('..').tap();
-    await expect(page.locator('#action-tooltip')).toContainText('先にフォルダを開いて');
-    await expect(page.locator('#sidebar')).toHaveClass(/is-open/);
+    const disabled = page.locator('#btn-refresh-workspace').locator('..');
+    await disabled.tap();
+    const tooltip = page.locator('#action-tooltip');
+    await expect(tooltip).toBeVisible();
+    await expect(tooltip).toContainText('先にフォルダを開いて');
     const actions = page.locator('.sidebar-actions');
     expect(await actions.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
+    expect(
+      await actions.evaluate((el) => {
+        const tip = document.getElementById('action-tooltip').getBoundingClientRect();
+        return [...el.querySelectorAll('button, a')].every((button) => {
+          const rect = button.getBoundingClientRect();
+          return (
+            !rect.width ||
+            tip.right <= rect.left ||
+            tip.left >= rect.right ||
+            tip.bottom <= rect.top ||
+            tip.top >= rect.bottom
+          );
+        });
+      }),
+    ).toBe(true);
+    await page.keyboard.press('Escape');
+    await expect(tooltip).toBeHidden();
+    await expect(page.locator('#sidebar')).toHaveClass(/is-open/);
+    await page.keyboard.press('Escape');
+    await expect(page.locator('#sidebar')).not.toHaveClass(/is-open/);
+    const zip = new JSZip();
+    zip.file('demo/README.md', '# Sample');
+    zip.file('demo/data.csv', 'h\n1');
+    await page.locator('#zip-input').setInputFiles({
+      name: 'demo.zip',
+      mimeType: 'application/zip',
+      buffer: await zip.generateAsync({ type: 'nodebuffer' }),
+    });
+    await expect(page.locator('.md-body h1')).toHaveText('Sample');
+    await page.locator('#btn-mobile-menu').tap();
+    await page.getByRole('button', { name: 'data.csv', exact: true }).tap();
+    const header = page.locator('.tab-panel:not(.is-inactive) .file-header');
+    await header.getByRole('button', { name: '編集', exact: true }).tap();
+    await page.locator('textarea.editor-textarea:visible').fill('h\n2');
+    await expect(header.locator('.dirty-pill')).toHaveText('未保存');
+    await expect(header.getByRole('button', { name: '保存', exact: true })).toBeDisabled();
+    const download = page.waitForEvent('download');
+    await header.getByRole('button', { name: 'ダウンロード', exact: true }).tap();
+    expect(readFileSync(await (await download).path(), 'utf8')).toBe('h\n2');
+    await header.getByRole('button', { name: '閲覧に戻る', exact: true }).tap();
+    await expect(header.getByRole('button', { name: '編集', exact: true })).toBeVisible();
   });
 });

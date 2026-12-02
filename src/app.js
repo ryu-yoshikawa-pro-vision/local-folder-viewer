@@ -358,20 +358,24 @@ function hideNotice() {
   noticeBannerEl.classList.remove('is-info');
 }
 
-const copyFeedback = new WeakMap();
 const copyStatusEl = document.getElementById('copy-status');
 let latestCopyRequest = 0;
+let copyFeedbackButton = null;
+let copyFeedbackTimer = 0;
+
+function resetCopyFeedback() {
+  clearTimeout(copyFeedbackTimer);
+  if (copyFeedbackButton) {
+    setActionIcon(copyFeedbackButton, 'copy', 'コピー');
+    copyFeedbackButton.classList.remove('is-copied');
+    copyFeedbackButton = null;
+  }
+  copyStatusEl.textContent = '';
+}
 
 async function copyText(text, btnEl) {
   const request = ++latestCopyRequest;
-  const feedback = { timer: 0 };
-  if (btnEl) {
-    clearTimeout(copyFeedback.get(btnEl)?.timer);
-    copyFeedback.set(btnEl, feedback);
-    setActionIcon(btnEl, 'copy', 'コピー');
-    btnEl.classList.remove('is-copied');
-  }
-  copyStatusEl.textContent = '';
+  resetCopyFeedback();
   let copied = false;
   if (navigator.clipboard?.writeText) {
     try {
@@ -401,24 +405,21 @@ async function copyText(text, btnEl) {
         previousFocus.focus({ preventScroll: true });
     }
   }
-  if (btnEl && copyFeedback.get(btnEl) !== feedback) return;
+  if (request !== latestCopyRequest) return;
   if (!copied) {
-    if (request === latestCopyRequest) showNotice('クリップボードへのコピーを実行できませんでした。');
+    showNotice('クリップボードへのコピーを実行できませんでした。');
     return;
   }
-  if (request === latestCopyRequest) {
-    if (noticeTextEl.textContent === 'クリップボードへのコピーを実行できませんでした。') hideNotice();
-    copyStatusEl.textContent = 'コピー済み';
-  }
-  if (btnEl) {
+  if (noticeTextEl.textContent === 'クリップボードへのコピーを実行できませんでした。') hideNotice();
+  copyStatusEl.textContent = 'コピー済み';
+  if (btnEl?.isConnected) {
+    copyFeedbackButton = btnEl;
     setActionIcon(btnEl, 'copied', 'コピー', 'コピー済み');
     btnEl.classList.add('is-copied');
-    feedback.timer = window.setTimeout(() => {
-      setActionIcon(btnEl, 'copy', 'コピー');
-      btnEl.classList.remove('is-copied');
-      if (request === latestCopyRequest) copyStatusEl.textContent = '';
-    }, 1600);
   }
+  copyFeedbackTimer = window.setTimeout(() => {
+    if (request === latestCopyRequest) resetCopyFeedback();
+  }, 1600);
 }
 
 function createFrontmatterElement(fields, baseFilePath) {
@@ -488,7 +489,7 @@ function createFrontmatterElement(fields, baseFilePath) {
  * 4. Workspace Registration & Tree Construction
  * =========================================================================
  */
-/** @param {{preferredRelPath?: string | null, dirHandle?: FolderHandle | null, writable?: boolean, request?: number}} options */
+/** @param {{preferredRelPath?: string | null, dirHandle?: FolderHandle | null, writable?: boolean, fromZip?: boolean, request?: number}} options */
 async function applyWorkspaceEntries(rawEntries, fallbackTitle, options = {}) {
   const {
     preferredRelPath = null,
@@ -2219,7 +2220,7 @@ async function reloadTab(tab) {
   const entry = workspaceFiles.get(tab.path);
   if (!entry?.fileHandle || tab.disposed || tab.isSaving || tab.isReloading) return;
   tab.isReloading = true;
-  renderEditableTabHeader(tab);
+  syncReloadHeader(tab);
   const generation = openGeneration;
   const selection = selectionGeneration;
   try {
@@ -2267,7 +2268,7 @@ async function reloadTab(tab) {
     showNotice(`再読み込みに失敗しました: ${err.message}`);
   } finally {
     tab.isReloading = false;
-    if (!tab.disposed) renderEditableTabHeader(tab);
+    if (!tab.disposed) syncReloadHeader(tab);
   }
 }
 
@@ -2310,17 +2311,20 @@ async function setupEditableTextPanel(tab, entry, bytes) {
   renderEditableTabHeader(tab);
 }
 
-function appendReloadButton(container, tab, entry) {
-  if (!entry?.fileHandle) return;
-  const reload = document.createElement('button');
-  reload.type = 'button';
-  reload.className = 'btn-action';
-  setActionIcon(reload, 'reload', '再読み込み');
+function syncReloadHeader(tab) {
+  if (tab.editable) {
+    renderEditableTabHeader(tab);
+    return;
+  }
+  const reload = tab.bodyEl.querySelector('.reload-tooltip > button');
+  if (reload instanceof HTMLButtonElement) {
+    syncFileReloadButton(reload, tab);
+    setPanelKeyboardFocusEnabled(tab.bodyEl, tab.id === activeTabId);
+  }
+}
+
+function syncFileReloadButton(reload, tab) {
   reload.disabled = tab.isSaving || Boolean(tab.isReloading);
-  reload.addEventListener('click', () => reloadTab(tab));
-  const tooltip = document.createElement('span');
-  tooltip.className = 'reload-tooltip';
-  tooltip.appendChild(reload);
   setIconTooltip(
     reload,
     tab.isSaving
@@ -2329,6 +2333,19 @@ function appendReloadButton(container, tab, entry) {
         ? '再読み込み中...'
         : '再読み込み：ディスク上のファイルを読み直す。',
   );
+}
+
+function appendReloadButton(container, tab, entry) {
+  if (!entry?.fileHandle) return;
+  const reload = document.createElement('button');
+  reload.type = 'button';
+  reload.className = 'btn-action';
+  setActionIcon(reload, 'reload', '再読み込み');
+  reload.addEventListener('click', () => reloadTab(tab));
+  const tooltip = document.createElement('span');
+  tooltip.className = 'reload-tooltip';
+  tooltip.appendChild(reload);
+  syncFileReloadButton(reload, tab);
   container.appendChild(tooltip);
 }
 

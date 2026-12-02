@@ -50,7 +50,20 @@ export function setActionIcon(control, icon, label, tooltip = label, showLabel =
 export function setIconTooltip(control, tooltip) {
   control.dataset.tooltip = tooltip;
   const wrapper = control.parentElement;
-  if (wrapper?.classList.contains('reload-tooltip')) wrapper.dataset.tooltip = tooltip;
+  if (wrapper?.classList.contains('reload-tooltip')) {
+    wrapper.dataset.tooltip = tooltip;
+    if (control.matches(':disabled')) {
+      wrapper.setAttribute('role', 'group');
+      wrapper.setAttribute('aria-label', tooltip);
+      if (!wrapper.hasAttribute('data-saved-tabindex')) wrapper.tabIndex = 0;
+      else wrapper.dataset.savedTabindex = '0';
+    } else {
+      wrapper.removeAttribute('role');
+      wrapper.removeAttribute('aria-label');
+      wrapper.removeAttribute('tabindex');
+      wrapper.removeAttribute('data-saved-tabindex');
+    }
+  }
 }
 
 export function initActionTooltips() {
@@ -73,6 +86,7 @@ export function initActionTooltips() {
     owner?.removeAttribute('aria-describedby');
     owner = null;
     tooltip.classList.add('hidden');
+    tooltip.textContent = '';
   }
 
   function position() {
@@ -97,10 +111,40 @@ export function initActionTooltips() {
     }
     const width = tooltip.offsetWidth;
     const height = tooltip.offsetHeight;
-    const left = Math.max(4, Math.min(rect.left + (rect.width - width) / 2, innerWidth - width - 4));
-    const top = rect.bottom + height + 4 <= innerHeight ? rect.bottom + 4 : rect.top - height - 4;
-    tooltip.style.left = `${left}px`;
-    tooltip.style.top = `${Math.max(4, top)}px`;
+    const group = owner.closest(
+      '.sidebar-header, .file-header, .md-pre-bar, .tab-bar, .mobile-bar, .notice-banner',
+    );
+    const bounds = group?.getBoundingClientRect() || rect;
+    const obstacles = [rect];
+    for (const control of group?.querySelectorAll('button, a, input, [tabindex="0"]') || []) {
+      if (control.getClientRects().length) obstacles.push(control.getBoundingClientRect());
+    }
+    const centerX = rect.left + (rect.width - width) / 2;
+    const centerY = rect.top + (rect.height - height) / 2;
+    const candidates = [
+      [centerX, rect.bottom + 4],
+      [centerX, rect.top - height - 4],
+      [rect.right + 4, centerY],
+      [rect.left - width - 4, centerY],
+      [centerX, bounds.bottom + 4],
+      [centerX, bounds.top - height - 4],
+    ];
+    let best = null;
+    for (const [x, y] of candidates) {
+      const left = Math.max(4, Math.min(x, innerWidth - width - 4));
+      const top = Math.max(4, Math.min(y, innerHeight - height - 4));
+      const overlap = obstacles.reduce(
+        (sum, obstacle) =>
+          sum +
+          Math.max(0, Math.min(left + width, obstacle.right) - Math.max(left, obstacle.left)) *
+            Math.max(0, Math.min(top + height, obstacle.bottom) - Math.max(top, obstacle.top)),
+        0,
+      );
+      if (!best || overlap < best.overlap) best = { left, top, overlap };
+      if (!overlap) break;
+    }
+    tooltip.style.left = `${best.left}px`;
+    tooltip.style.top = `${best.top}px`;
   }
 
   function show(control) {
@@ -156,9 +200,16 @@ export function initActionTooltips() {
     },
     true,
   );
-  document.addEventListener('keydown', (event) => {
-    if (event.key === 'Escape') hide();
-  });
+  document.addEventListener(
+    'keydown',
+    (event) => {
+      if (event.key !== 'Escape' || event.isComposing || !owner) return;
+      hide();
+      event.preventDefault();
+      event.stopPropagation();
+    },
+    true,
+  );
   document.addEventListener('scroll', hide, true);
   app.addEventListener('transitionend', () => {
     if (owner) position();
