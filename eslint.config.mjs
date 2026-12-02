@@ -24,7 +24,10 @@ export default [
   {
     files: ['scripts/*.mjs', 'playwright.config.js', 'tests/*.spec.js', 'tests/*.test.js'],
     ...js.configs.recommended,
-    languageOptions: { ecmaVersion: 2022, globals: {...globals.node, ...globals.browser} },
-    rules: { 'no-unused-vars': ['error', { caughtErrors: 'none' }], 'no-empty': ['error', { allowEmptyCatch: true }] },
+    languageOptions: { ecmaVersion: 2022, globals: { ...globals.node, ...globals.browser } },
+    rules: {
+      'no-unused-vars': ['error', { caughtErrors: 'none' }],
+      'no-empty': ['error', { allowEmptyCatch: true }],
+    },
   },
 ];

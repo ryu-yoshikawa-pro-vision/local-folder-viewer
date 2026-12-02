@@ -1,8 +1,50 @@
 import { buildSourceCodeBlock, renderTabularBodyInto, renderSourceBodyInto } from './renderers.js';
-import { MARKDOWN_EXTS, TABULAR_EXTS, IMAGE_MIMES, BINARY_EXTS, EXT_TO_HLJS, MD_CODE_HIGHLIGHT_LIMIT, MAX_TREE_ENTRIES, MAX_MARKDOWN_NODES, MAX_PATH_DEPTH, MAX_TAB_BYTES, MAX_PENDING_LOADS, MAX_TABS, MAX_ZIP_BYTES, MAX_TABLE_BYTES, MAX_MARKDOWN_BYTES, MAX_TEXT_BYTES, MAX_FILE_BYTES, MAX_FILES } from "./constants.js";
-import { formatBytes, getExt, isIgnoredDirName, isIgnoredFileName, normalizePathSegments, shouldSkipPathSegments, assertSize, readFileBytes, bytesEqual, hasNullByte, decodeTextMetadata, decodeTextBytes, encodeTextForDisk, inspectZip, readZipEntry } from "./file-system.js";
-import { escapeHtml, formatBreadcrumbHtml, slugifyBase, slugifyScopedHeading, countLines, computeByteLength } from "./utils.js";
-import { parseFrontmatter } from "./parsers.js";
+import {
+  MARKDOWN_EXTS,
+  TABULAR_EXTS,
+  IMAGE_MIMES,
+  BINARY_EXTS,
+  EXT_TO_HLJS,
+  MD_CODE_HIGHLIGHT_LIMIT,
+  MAX_TREE_ENTRIES,
+  MAX_MARKDOWN_NODES,
+  MAX_PATH_DEPTH,
+  MAX_TAB_BYTES,
+  MAX_PENDING_LOADS,
+  MAX_TABS,
+  MAX_ZIP_BYTES,
+  MAX_TABLE_BYTES,
+  MAX_MARKDOWN_BYTES,
+  MAX_TEXT_BYTES,
+  MAX_FILE_BYTES,
+  MAX_FILES,
+} from './constants.js';
+import {
+  formatBytes,
+  getExt,
+  isIgnoredDirName,
+  isIgnoredFileName,
+  normalizePathSegments,
+  shouldSkipPathSegments,
+  assertSize,
+  readFileBytes,
+  bytesEqual,
+  hasNullByte,
+  decodeTextMetadata,
+  decodeTextBytes,
+  encodeTextForDisk,
+  inspectZip,
+  readZipEntry,
+} from './file-system.js';
+import {
+  escapeHtml,
+  formatBreadcrumbHtml,
+  slugifyBase,
+  slugifyScopedHeading,
+  countLines,
+  computeByteLength,
+} from './utils.js';
+import { parseFrontmatter } from './parsers.js';
 
 /**
  * =========================================================================
@@ -20,7 +62,9 @@ const cssEscape =
  * 2. Multi-Tab & Single-Tab Workspace State
  * =========================================================================
  */
-const MODE_STORAGE_KEY = 'local-folder-viewer:tab-mode:' + location.pathname.replace(/(?:index\.html|local-folder-viewer\.html)$/, '');
+const MODE_STORAGE_KEY =
+  'local-folder-viewer:tab-mode:' +
+  location.pathname.replace(/(?:index\.html|local-folder-viewer\.html)$/, '');
 
 function loadSavedTabMode() {
   try {
@@ -74,8 +118,10 @@ function dirtySnapshot(tabs) {
 
 function sameDirtySnapshot(before, tabs) {
   const after = dirtySnapshot(tabs);
-  return before.length === after.length && before.every(([id, text], index) =>
-    id === after[index][0] && text === after[index][1]);
+  return (
+    before.length === after.length &&
+    before.every(([id, text], index) => id === after[index][0] && text === after[index][1])
+  );
 }
 
 async function confirmDiscard(tabs, message, label, valid = () => true) {
@@ -177,7 +223,11 @@ function resolveWorkspacePath(baseFilePath, rawHref) {
   const hash = hashIdx >= 0 ? trimmed.slice(hashIdx + 1) : '';
   const pathPart = (hashIdx >= 0 ? trimmed.slice(0, hashIdx) : trimmed).split('?')[0];
   let decoded;
-  try { decoded = decodeURIComponent(pathPart); } catch (_) { return null; }
+  try {
+    decoded = decodeURIComponent(pathPart);
+  } catch (_) {
+    return null;
+  }
   if (!decoded) return hash && baseFilePath ? { path: baseFilePath, hash } : null;
   if (/^(?:[a-z][a-z0-9+.-]*:|\/\/)/i.test(decoded) || decoded.includes('\\')) return null;
   const rooted = decoded.startsWith('/');
@@ -193,7 +243,11 @@ function resolveWorkspacePath(baseFilePath, rawHref) {
   if (workspaceFiles.has(candidate)) return { path: candidate, hash };
   // Compatibility for an explicitly named workspace root; never reinterpret arbitrary missing relative paths.
   const explicit = decoded.replace(/^\//, '');
-  if (strippedRootPrefix && explicit.startsWith(`${strippedRootPrefix}/`) && !explicit.split('/').includes('..')) {
+  if (
+    strippedRootPrefix &&
+    explicit.startsWith(`${strippedRootPrefix}/`) &&
+    !explicit.split('/').includes('..')
+  ) {
     const stripped = normalizePathSegments(explicit.slice(strippedRootPrefix.length + 1)).join('/');
     if (workspaceFiles.has(stripped)) return { path: stripped, hash };
   }
@@ -268,7 +322,12 @@ function hideNotice() {
 async function copyText(text, btnEl) {
   let copied = false;
   if (navigator.clipboard?.writeText) {
-    try { await navigator.clipboard.writeText(text); copied = true; } catch (_) { /* fallback */ }
+    try {
+      await navigator.clipboard.writeText(text);
+      copied = true;
+    } catch (_) {
+      /* fallback */
+    }
   }
   if (!copied) {
     const ta = document.createElement('textarea');
@@ -280,10 +339,16 @@ async function copyText(text, btnEl) {
       document.body.appendChild(ta);
       ta.select();
       copied = document.execCommand('copy');
-    } catch (_) { /* report failure */ }
-    finally { ta.remove(); }
+    } catch (_) {
+      /* report failure */
+    } finally {
+      ta.remove();
+    }
   }
-  if (!copied) { showNotice('クリップボードへのコピーを実行できませんでした。'); return; }
+  if (!copied) {
+    showNotice('クリップボードへのコピーを実行できませんでした。');
+    return;
+  }
   if (btnEl) {
     const orig = btnEl.dataset.label || btnEl.textContent;
     btnEl.dataset.label = orig;
@@ -365,14 +430,29 @@ function createFrontmatterElement(fields, baseFilePath) {
  * =========================================================================
  */
 async function applyWorkspaceEntries(rawEntries, fallbackTitle, options = {}) {
-  const { preferredRelPath = null, dirHandle = null, writable = false, request = ++workspaceRequest } = options;
+  const {
+    preferredRelPath = null,
+    dirHandle = null,
+    writable = false,
+    request = ++workspaceRequest,
+  } = options;
   if (request !== workspaceRequest) return false;
   const includeDeveloperFiles = developerFilesEl.checked;
   hideNotice();
 
   const previousTabs = [...openTabs];
-  if (!(await confirmDiscard(previousTabs, '未保存の編集内容があります。破棄して新しいフォルダを開きますか？', '破棄して開く',
-    () => request === workspaceRequest && previousTabs.length === openTabs.length && previousTabs.every((tab, i) => tab === openTabs[i])))) return false;
+  if (
+    !(await confirmDiscard(
+      previousTabs,
+      '未保存の編集内容があります。破棄して新しいフォルダを開きますか？',
+      '破棄して開く',
+      () =>
+        request === workspaceRequest &&
+        previousTabs.length === openTabs.length &&
+        previousTabs.every((tab, i) => tab === openTabs[i]),
+    ))
+  )
+    return false;
   if (request !== workspaceRequest || hasSavingTabs()) return false;
   if (rawEntries.length > MAX_FILES) {
     showNotice(`ファイル数が上限（${MAX_FILES}件）を超えています。`);
@@ -409,9 +489,7 @@ async function applyWorkspaceEntries(rawEntries, fallbackTitle, options = {}) {
   closeAllTabsInternal();
 
   // Detect if all files share a single top-level directory (e.g. "W01/...")
-  const firstSegs = new Set(
-    validItems.map((it) => (it.segs.length >= 2 ? it.segs[0] : ''))
-  );
+  const firstSegs = new Set(validItems.map((it) => (it.segs.length >= 2 ? it.segs[0] : '')));
   const hasSingleRoot = firstSegs.size === 1 && !firstSegs.has('');
 
   if (hasSingleRoot) {
@@ -506,11 +584,16 @@ function expandParentDirs(relPath) {
   }
 }
 
-const ICON_CHEVRON_R = '<svg class="tree-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M6 4l4 4-4 4" stroke-linecap="round" stroke-linejoin="round"/></svg>';
-const ICON_CHEVRON_D = '<svg class="tree-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M4 6l4 4 4-4" stroke-linecap="round" stroke-linejoin="round"/></svg>';
-const ICON_DOC = '<svg class="tree-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><path d="M4 2.5h5.5L12.5 5.5v8a1 1 0 01-1 1h-7.5a1 1 0 01-1-1v-10a1 1 0 011-1z"/><path d="M9.5 2.5v3h3"/></svg>';
-const ICON_TABLE = '<svg class="tree-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><rect x="2.5" y="3" width="11" height="10" rx="1"/><path d="M2.5 6.5h11M6.5 6.5V13"/></svg>';
-const ICON_CODE = '<svg class="tree-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><path d="M5.5 5.5L3 8l2.5 2.5M10.5 5.5L13 8l-2.5 2.5M8.8 4.2l-1.6 7.6" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+const ICON_CHEVRON_R =
+  '<svg class="tree-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M6 4l4 4-4 4" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+const ICON_CHEVRON_D =
+  '<svg class="tree-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M4 6l4 4 4-4" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+const ICON_DOC =
+  '<svg class="tree-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><path d="M4 2.5h5.5L12.5 5.5v8a1 1 0 01-1 1h-7.5a1 1 0 01-1-1v-10a1 1 0 011-1z"/><path d="M9.5 2.5v3h3"/></svg>';
+const ICON_TABLE =
+  '<svg class="tree-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><rect x="2.5" y="3" width="11" height="10" rx="1"/><path d="M2.5 6.5h11M6.5 6.5V13"/></svg>';
+const ICON_CODE =
+  '<svg class="tree-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><path d="M5.5 5.5L3 8l2.5 2.5M10.5 5.5L13 8l-2.5 2.5M8.8 4.2l-1.6 7.6" stroke-linecap="round" stroke-linejoin="round"/></svg>';
 
 function getFileIconSvg(ext) {
   if (MARKDOWN_EXTS.has(ext)) return ICON_DOC;
@@ -616,7 +699,8 @@ function renderTree() {
  * 5. Multi-Tab & Single-Tab Management + Gemini-Compatible DOM Retention
  * =========================================================================
  */
-const FOCUSABLE_SELECTOR = 'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), summary, [tabindex]';
+const FOCUSABLE_SELECTOR =
+  'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), summary, [tabindex]';
 
 /**
  * Prevent keyboard Tab focus from entering visually-clipped inactive tabs
@@ -828,8 +912,20 @@ async function setTabMode(nextMode) {
   const previousTabs = [...openTabs];
   if (nextMode === 'single') {
     const discarded = previousTabs.filter((tab) => tab !== keep);
-    if (!(await confirmDiscard(discarded, '別タブに未保存の変更があります。破棄してシングルモードに切り替えますか？', '破棄して切替',
-      () => epoch === workspaceEpoch && tabMode === previousMode && getActiveTab() === keep && previousTabs.length === openTabs.length && previousTabs.every((tab, i) => tab === openTabs[i])))) return;
+    if (
+      !(await confirmDiscard(
+        discarded,
+        '別タブに未保存の変更があります。破棄してシングルモードに切り替えますか？',
+        '破棄して切替',
+        () =>
+          epoch === workspaceEpoch &&
+          tabMode === previousMode &&
+          getActiveTab() === keep &&
+          previousTabs.length === openTabs.length &&
+          previousTabs.every((tab, i) => tab === openTabs[i]),
+      ))
+    )
+      return;
     if (discarded.some((tab) => tab.isSaving)) return;
     for (const tab of discarded) revokeTabResources(tab);
     openTabs = keep ? [keep] : [];
@@ -883,7 +979,15 @@ async function closeTab(tabId) {
   if (idx === -1) return;
 
   const closingTab = openTabs[idx];
-  if (!(await confirmDiscard([closingTab], `「${closingTab.name}」には未保存の変更があります。保存せずに閉じますか？`, '保存せず閉じる', () => !closingTab.disposed))) return;
+  if (
+    !(await confirmDiscard(
+      [closingTab],
+      `「${closingTab.name}」には未保存の変更があります。保存せずに閉じますか？`,
+      '保存せず閉じる',
+      () => !closingTab.disposed,
+    ))
+  )
+    return;
   if (closingTab.isSaving || closingTab.disposed) return;
 
   const currentIdx = openTabs.findIndex((t) => t.id === tabId);
@@ -931,8 +1035,18 @@ async function closeTab(tabId) {
 async function closeAllTabs() {
   const previousTabs = [...openTabs];
   const generation = openGeneration;
-  if (!(await confirmDiscard(previousTabs, '未保存の変更があるタブが含まれています。すべてのタブを閉じますか？', 'すべて閉じる',
-    () => generation === openGeneration && previousTabs.length === openTabs.length && previousTabs.every((tab, i) => tab === openTabs[i])))) return;
+  if (
+    !(await confirmDiscard(
+      previousTabs,
+      '未保存の変更があるタブが含まれています。すべてのタブを閉じますか？',
+      'すべて閉じる',
+      () =>
+        generation === openGeneration &&
+        previousTabs.length === openTabs.length &&
+        previousTabs.every((tab, i) => tab === openTabs[i]),
+    ))
+  )
+    return;
   if (hasSavingTabs()) return;
   closeAllTabsInternal();
   hideNotice();
@@ -1118,11 +1232,11 @@ async function renderMarkdownBodyInto(tab, entry, text, container) {
 
   const { fields, body, error } = parseFrontmatter(text);
   if (error) {
-    const note = document.createElement("p");
-    note.className = "subtle-note";
-    note.textContent = "YAMLメタデータを解析できないため原文を表示します。";
-    const pre = document.createElement("pre");
-    pre.className = "plain-fallback";
+    const note = document.createElement('p');
+    note.className = 'subtle-note';
+    note.textContent = 'YAMLメタデータを解析できないため原文を表示します。';
+    const pre = document.createElement('pre');
+    pre.className = 'plain-fallback';
     pre.textContent = error;
     frag.append(note, pre);
   }
@@ -1131,8 +1245,7 @@ async function renderMarkdownBodyInto(tab, entry, text, container) {
   }
 
   const canSanitizeAndParse =
-    typeof window.marked?.parse === 'function' &&
-    typeof window.DOMPurify?.sanitize === 'function';
+    typeof window.marked?.parse === 'function' && typeof window.DOMPurify?.sanitize === 'function';
 
   if (!canSanitizeAndParse) {
     const note = document.createElement('p');
@@ -1151,8 +1264,58 @@ async function renderMarkdownBodyInto(tab, entry, text, container) {
 
   const rawHtml = window.marked.parse(body, { gfm: true, breaks: false });
   const cleanHtml = window.DOMPurify.sanitize(rawHtml, {
-    ALLOWED_TAGS: ['h1','h2','h3','h4','h5','h6','p','a','img','ul','ol','li','blockquote','pre','code','em','strong','del','s','hr','br','table','thead','tbody','tr','th','td','input','details','summary','div','span','sup','sub','kbd'],
-    ALLOWED_ATTR: ['href','src','alt','title','class','type','checked','disabled','start','colspan','rowspan','align','open'],
+    ALLOWED_TAGS: [
+      'h1',
+      'h2',
+      'h3',
+      'h4',
+      'h5',
+      'h6',
+      'p',
+      'a',
+      'img',
+      'ul',
+      'ol',
+      'li',
+      'blockquote',
+      'pre',
+      'code',
+      'em',
+      'strong',
+      'del',
+      's',
+      'hr',
+      'br',
+      'table',
+      'thead',
+      'tbody',
+      'tr',
+      'th',
+      'td',
+      'input',
+      'details',
+      'summary',
+      'div',
+      'span',
+      'sup',
+      'sub',
+      'kbd',
+    ],
+    ALLOWED_ATTR: [
+      'href',
+      'src',
+      'alt',
+      'title',
+      'class',
+      'type',
+      'checked',
+      'disabled',
+      'start',
+      'colspan',
+      'rowspan',
+      'align',
+      'open',
+    ],
     ALLOW_DATA_ATTR: false,
     ALLOW_ARIA_ATTR: false,
     SANITIZE_NAMED_PROPS: true,
@@ -1171,7 +1334,10 @@ async function renderMarkdownBodyInto(tab, entry, text, container) {
   }
   const imageSources = new Map();
   for (const el of cleanHtml.querySelectorAll('*')) {
-    const language = el.localName === 'code' ? (el.getAttribute('class') || '').match(/(?:^|\s)language-[\w+-]+(?=\s|$)/)?.[0].trim() : null;
+    const language =
+      el.localName === 'code'
+        ? (el.getAttribute('class') || '').match(/(?:^|\s)language-[\w+-]+(?=\s|$)/)?.[0].trim()
+        : null;
     el.removeAttribute('class');
     if (language) el.className = language;
     if (el.localName === 'img') {
@@ -1201,7 +1367,9 @@ async function renderMarkdownBodyInto(tab, entry, text, container) {
   }
 
   // 3. Assign tab-scoped duplicate-safe IDs to H1–H4 so open tabs never collide
-  const headings = Array.from(/** @type {NodeListOf<HTMLElement>} */ (article.querySelectorAll('h1, h2, h3, h4')));
+  const headings = Array.from(
+    /** @type {NodeListOf<HTMLElement>} */ (article.querySelectorAll('h1, h2, h3, h4')),
+  );
   const usedIds = new Set();
   headings.forEach((h, idx) => {
     const { id, rawSlug } = slugifyScopedHeading(tab.id, h.textContent, idx, usedIds);
@@ -1257,13 +1425,20 @@ async function renderMarkdownBodyInto(tab, entry, text, container) {
   }
 
   // 5. Intercept links (external -> _blank, #hash -> scoped smooth scroll, relative -> openFile)
-  for (const a of Array.from(/** @type {NodeListOf<HTMLAnchorElement>} */ (article.querySelectorAll('a[href]')))) {
+  for (const a of Array.from(
+    /** @type {NodeListOf<HTMLAnchorElement>} */ (article.querySelectorAll('a[href]')),
+  )) {
     const href = a.getAttribute('href');
     if (!href) continue;
     a.removeAttribute('href');
     a.setAttribute('role', 'link');
     a.tabIndex = 0;
-    a.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !a.hasAttribute('href')) { e.preventDefault(); a.click(); } });
+    a.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' && !a.hasAttribute('href')) {
+        e.preventDefault();
+        a.click();
+      }
+    });
 
     if (href.startsWith('#')) {
       a.addEventListener('click', (e) => {
@@ -1305,10 +1480,16 @@ async function renderMarkdownBodyInto(tab, entry, text, container) {
       continue;
     }
     const resolved = resolveWorkspacePath(entry.path, src);
-    if (!resolved) { img.replaceWith(document.createTextNode(`[画像が見つかりません: ${img.alt || src}]`)); continue; }
+    if (!resolved) {
+      img.replaceWith(document.createTextNode(`[画像が見つかりません: ${img.alt || src}]`));
+      continue;
+    }
     const imgEntry = workspaceFiles.get(resolved.path);
     const mime = imgEntry && IMAGE_MIMES[imgEntry.ext];
-    if (!imgEntry || !mime) { img.replaceWith(document.createTextNode(`[非対応の画像: ${img.alt || src}]`)); continue; }
+    if (!imgEntry || !mime) {
+      img.replaceWith(document.createTextNode(`[非対応の画像: ${img.alt || src}]`));
+      continue;
+    }
     try {
       if (imgEntry.size != null) assertSize(imgEntry.size, MAX_FILE_BYTES, '画像サイズ');
       if (tab.blobUrls.has(imgEntry.path)) {
@@ -1319,12 +1500,20 @@ async function renderMarkdownBodyInto(tab, entry, text, container) {
       assertSize(imgBytes.byteLength, MAX_FILE_BYTES, '画像サイズ');
       const previous = tab.imageBytes || 0;
       assertSize(previous + imgBytes.byteLength, MAX_FILE_BYTES, 'タブ内画像合計');
-      const retained = openTabs.filter((t) => t !== tab).reduce((sum,t) => sum + t.currentByteLength + (t.imageBytes || 0), 0);
-      assertSize(retained + tab.currentByteLength + previous + imgBytes.byteLength, MAX_TAB_BYTES, 'タブ合計サイズ');
+      const retained = openTabs
+        .filter((t) => t !== tab)
+        .reduce((sum, t) => sum + t.currentByteLength + (t.imageBytes || 0), 0);
+      assertSize(
+        retained + tab.currentByteLength + previous + imgBytes.byteLength,
+        MAX_TAB_BYTES,
+        'タブ合計サイズ',
+      );
       tab.imageBytes = previous + imgBytes.byteLength;
       if (tab.disposed || renderSeq !== tab.renderSeq || tab.epoch !== workspaceEpoch) return;
       img.src = getTabBlobUrl(tab, imgEntry.path, imgBytes, mime);
-    } catch (_) { img.replaceWith(document.createTextNode(`[画像を表示できません: ${img.alt || src}]`)); }
+    } catch (_) {
+      img.replaceWith(document.createTextNode(`[画像を表示できません: ${img.alt || src}]`));
+    }
   }
 }
 
@@ -1334,7 +1523,8 @@ async function renderEditableTabView(tab) {
   const text = tab.draftText;
   const byteLen = computeByteLength(text, tab.eol, tab.hadBom);
   tab.currentByteLength = byteLen;
-  const limit = tab.kind === 'markdown' ? MAX_MARKDOWN_BYTES : tab.kind === 'tabular' ? MAX_TABLE_BYTES : MAX_TEXT_BYTES;
+  const limit =
+    tab.kind === 'markdown' ? MAX_MARKDOWN_BYTES : tab.kind === 'tabular' ? MAX_TABLE_BYTES : MAX_TEXT_BYTES;
   if (byteLen > limit) {
     tab.renderedWrapEl.textContent = '表示上限を超えています。編集内容は保持されています。';
     tab.headings = [];
@@ -1359,8 +1549,13 @@ function syncPanelWidthClasses(tab) {
 
 function downloadDraft(tab) {
   if (!tab?.editable || tab.disposed) return;
-  const bytes = tab.canSave ? encodeTextForDisk(tab.draftText, tab.eol, tab.hadBom) : new TextEncoder().encode(tab.draftText);
-  if (new TextDecoder('utf-8', { ignoreBOM: true }).decode(new TextEncoder().encode(tab.draftText)) !== tab.draftText) {
+  const bytes = tab.canSave
+    ? encodeTextForDisk(tab.draftText, tab.eol, tab.hadBom)
+    : new TextEncoder().encode(tab.draftText);
+  if (
+    new TextDecoder('utf-8', { ignoreBOM: true }).decode(new TextEncoder().encode(tab.draftText)) !==
+    tab.draftText
+  ) {
     showNotice('UTF-8に正確に変換できない文字があるためダウンロードを中止しました。');
     return;
   }
@@ -1529,8 +1724,14 @@ function attachTextareaEditorShortcuts(textarea, ext, onModified) {
   let leaveOnTab = false;
   textarea.addEventListener('keydown', (e) => {
     if (e.isComposing) return;
-    if (e.key === 'Escape') { leaveOnTab = true; return; }
-    if (leaveOnTab) { leaveOnTab = false; if (e.key === 'Tab') return; }
+    if (e.key === 'Escape') {
+      leaveOnTab = true;
+      return;
+    }
+    if (leaveOnTab) {
+      leaveOnTab = false;
+      if (e.key === 'Tab') return;
+    }
 
     if (e.key === 'Tab') {
       e.preventDefault();
@@ -1693,7 +1894,11 @@ async function exitEditMode(tab) {
   tab.renderedWrapEl.removeAttribute('aria-hidden');
   setPanelKeyboardFocusEnabled(tab.renderedWrapEl, tab.id === activeTabId);
 
-  try { await renderEditableTabView(tab); } catch (err) { showNotice(`プレビュー更新に失敗しました: ${err.message}`); }
+  try {
+    await renderEditableTabView(tab);
+  } catch (err) {
+    showNotice(`プレビュー更新に失敗しました: ${err.message}`);
+  }
   if (tab.disposed) return;
   syncPanelWidthClasses(tab);
   renderEditableTabHeader(tab);
@@ -1708,7 +1913,7 @@ async function revertTabDraft(tab) {
   const before = tab.draftText;
   const ok = await requestInlineConfirm(
     `「${tab.name}」の未保存の変更を破棄して元の内容に戻しますか？`,
-    '変更を破棄'
+    '変更を破棄',
   );
   if (!ok || tab.disposed || tab.isSaving || tab.draftText !== before) return;
 
@@ -1723,7 +1928,11 @@ async function revertTabDraft(tab) {
     tab.textareaEl.value = tab.savedText;
   }
 
-  try { await renderEditableTabView(tab); } catch (err) { showNotice(`プレビュー更新に失敗しました: ${err.message}`); }
+  try {
+    await renderEditableTabView(tab);
+  } catch (err) {
+    showNotice(`プレビュー更新に失敗しました: ${err.message}`);
+  }
   if (tab.disposed) return;
   setPanelKeyboardFocusEnabled(tab.panelEl, tab.id === activeTabId);
   if (tab.isEditing) setPanelKeyboardFocusEnabled(tab.renderedWrapEl, false);
@@ -1740,28 +1949,44 @@ async function saveTabToDisk(tab) {
   if (!tab || tab.disposed || !tab.editable || tab.isSaving || !tab.isDirty) return;
   const entry = workspaceFiles.get(tab.path);
   if (!entry?.fileHandle || !tab.canSave) {
-    showNotice('元の文字コード・改行を安全に維持できないか、書き込み権限のないファイルです。上書きできません。');
+    showNotice(
+      '元の文字コード・改行を安全に維持できないか、書き込み権限のないファイルです。上書きできません。',
+    );
     return;
   }
   const textToSave = tab.draftText;
   const outBytes = encodeTextForDisk(textToSave, tab.eol, tab.hadBom);
   const epoch = workspaceEpoch;
-  if (decodeTextMetadata(outBytes).text !== textToSave) { showNotice('UTF-8に正確に変換できない文字があるため保存を中止しました。'); return; }
+  if (decodeTextMetadata(outBytes).text !== textToSave) {
+    showNotice('UTF-8に正確に変換できない文字があるため保存を中止しました。');
+    return;
+  }
   let writable = null;
   tab.isSaving = true;
   renderEditableTabHeader(tab);
   try {
-    assertSize(outBytes.byteLength, tab.kind === 'markdown' ? MAX_MARKDOWN_BYTES : tab.kind === 'tabular' ? MAX_TABLE_BYTES : MAX_TEXT_BYTES, '保存サイズ');
+    assertSize(
+      outBytes.byteLength,
+      tab.kind === 'markdown'
+        ? MAX_MARKDOWN_BYTES
+        : tab.kind === 'tabular'
+          ? MAX_TABLE_BYTES
+          : MAX_TEXT_BYTES,
+      '保存サイズ',
+    );
     if (typeof entry.fileHandle.queryPermission === 'function') {
       // Invoke requestPermission directly from the save gesture, before file I/O.
-      const perm = typeof entry.fileHandle.requestPermission === 'function'
-        ? await entry.fileHandle.requestPermission({ mode: 'readwrite' })
-        : await entry.fileHandle.queryPermission({ mode: 'readwrite' });
+      const perm =
+        typeof entry.fileHandle.requestPermission === 'function'
+          ? await entry.fileHandle.requestPermission({ mode: 'readwrite' })
+          : await entry.fileHandle.queryPermission({ mode: 'readwrite' });
       if (perm !== 'granted') throw new Error('書き込み権限が許可されませんでした。');
     }
     const current = await readFileBytes(await entry.fileHandle.getFile());
     if (!bytesEqual(current, tab.savedBytes)) {
-      showNotice('外部でファイルが変更されています。上書きせずに中止しました。別アプリで変更を確認し、必要に応じて編集内容をコピーしてから再読み込みしてください。');
+      showNotice(
+        '外部でファイルが変更されています。上書きせずに中止しました。別アプリで変更を確認し、必要に応じて編集内容をコピーしてから再読み込みしてください。',
+      );
       return;
     }
     if (tab.disposed || epoch !== workspaceEpoch) return;
@@ -1793,9 +2018,14 @@ async function saveTabToDisk(tab) {
     }, 2000);
   } catch (err) {
     if (writable) {
-      try { await writable.abort(); } catch (_) { /* already closed or aborted */ }
+      try {
+        await writable.abort();
+      } catch (_) {
+        /* already closed or aborted */
+      }
     }
-    if (!tab.disposed && epoch === workspaceEpoch) showNotice(`「${tab.name}」の保存を完了できませんでした: ${err.message || err.name}`);
+    if (!tab.disposed && epoch === workspaceEpoch)
+      showNotice(`「${tab.name}」の保存を完了できませんでした: ${err.message || err.name}`);
   } finally {
     tab.isSaving = false;
     if (!tab.disposed && epoch === workspaceEpoch) renderEditableTabHeader(tab);
@@ -1812,19 +2042,37 @@ async function reloadTab(tab) {
   try {
     const replacement = await createTab(entry);
     if (!replacement) return;
-    const valid = () => epoch === workspaceEpoch && generation === openGeneration && selection === selectionGeneration && !tab.disposed && !tab.isSaving;
-    if (!valid() || !(await confirmDiscard([tab], '未保存の編集を破棄してディスクから再読み込みしますか？', '破棄して再読み込み', valid))) {
+    const valid = () =>
+      epoch === workspaceEpoch &&
+      generation === openGeneration &&
+      selection === selectionGeneration &&
+      !tab.disposed &&
+      !tab.isSaving;
+    if (
+      !valid() ||
+      !(await confirmDiscard(
+        [tab],
+        '未保存の編集を破棄してディスクから再読み込みしますか？',
+        '破棄して再読み込み',
+        valid,
+      ))
+    ) {
       revokeTabResources(replacement);
       return;
     }
-    const otherBytes = openTabs.filter((t) => t !== tab).reduce((sum,t) => sum + t.currentByteLength + (t.imageBytes || 0), 0);
+    const otherBytes = openTabs
+      .filter((t) => t !== tab)
+      .reduce((sum, t) => sum + t.currentByteLength + (t.imageBytes || 0), 0);
     if (otherBytes + replacement.currentByteLength + (replacement.imageBytes || 0) > MAX_TAB_BYTES) {
       revokeTabResources(replacement);
       showNotice('タブ合計サイズが上限を超えます。');
       return;
     }
     const index = openTabs.indexOf(tab);
-    if (index < 0) { revokeTabResources(replacement); return; }
+    if (index < 0) {
+      revokeTabResources(replacement);
+      return;
+    }
     const wasActive = activeTabId === tab.id;
     tab.panelEl.replaceWith(replacement.panelEl);
     openTabs[index] = replacement;
@@ -1833,7 +2081,9 @@ async function reloadTab(tab) {
     else syncWorkspaceChrome();
   } catch (err) {
     showNotice(`再読み込みに失敗しました: ${err.message}`);
-  } finally { tab.isReloading = false; }
+  } finally {
+    tab.isReloading = false;
+  }
 }
 
 async function setupEditableTextPanel(tab, entry, bytes) {
@@ -1843,11 +2093,7 @@ async function setupEditableTextPanel(tab, entry, bytes) {
   tab.canSave = canSave;
   tab.savedBytes = bytes;
   tab.editable = true;
-  tab.kind = MARKDOWN_EXTS.has(entry.ext)
-    ? 'markdown'
-    : TABULAR_EXTS.has(entry.ext)
-      ? 'tabular'
-      : 'source';
+  tab.kind = MARKDOWN_EXTS.has(entry.ext) ? 'markdown' : TABULAR_EXTS.has(entry.ext) ? 'tabular' : 'source';
   tab.savedText = text;
   tab.draftText = text;
   tab.eol = eol;
@@ -1964,7 +2210,9 @@ async function createTab(entry) {
   activeLoads++;
   try {
     return await loadTab(entry);
-  } finally { activeLoads--; }
+  } finally {
+    activeLoads--;
+  }
 }
 
 async function loadTab(entry) {
@@ -2028,13 +2276,26 @@ async function loadTab(entry) {
 
   if (Object.prototype.hasOwnProperty.call(IMAGE_MIMES, entry.ext)) {
     populateImagePanel(tab, entry, bytes);
-  } else if (BINARY_EXTS.has(entry.ext) || (hasNullByte(bytes) && !(bytes[0] === 0xff && bytes[1] === 0xfe) && !(bytes[0] === 0xfe && bytes[1] === 0xff))) {
+  } else if (
+    BINARY_EXTS.has(entry.ext) ||
+    (hasNullByte(bytes) &&
+      !(bytes[0] === 0xff && bytes[1] === 0xfe) &&
+      !(bytes[0] === 0xfe && bytes[1] === 0xff))
+  ) {
     populateBinaryPanel(tab, entry, bytes.byteLength);
   } else {
-    const limit = MARKDOWN_EXTS.has(entry.ext) ? MAX_MARKDOWN_BYTES : TABULAR_EXTS.has(entry.ext) ? MAX_TABLE_BYTES : MAX_TEXT_BYTES;
+    const limit = MARKDOWN_EXTS.has(entry.ext)
+      ? MAX_MARKDOWN_BYTES
+      : TABULAR_EXTS.has(entry.ext)
+        ? MAX_TABLE_BYTES
+        : MAX_TEXT_BYTES;
     assertSize(bytes.byteLength, limit, 'テキストプレビューサイズ');
-    try { await setupEditableTextPanel(tab, entry, bytes); }
-    catch (err) { revokeTabResources(tab); throw err; }
+    try {
+      await setupEditableTextPanel(tab, entry, bytes);
+    } catch (err) {
+      revokeTabResources(tab);
+      throw err;
+    }
     if (epochAtStart !== workspaceEpoch || tab.disposed) {
       revokeTabResources(tab);
       return null;
@@ -2059,7 +2320,8 @@ async function openFile(relPath, targetHash = '') {
   }
   if (mode === 'multi' && pendingOpenPromises.has(relPath)) {
     const inflight = await pendingOpenPromises.get(relPath);
-    if (valid() && selection === selectionGeneration && inflight && !inflight.disposed) activateTab(inflight.id, { targetHash });
+    if (valid() && selection === selectionGeneration && inflight && !inflight.disposed)
+      activateTab(inflight.id, { targetHash });
     return;
   }
   if (mode === 'multi' && openTabs.length + pendingOpenPromises.size >= MAX_TABS) {
@@ -2072,41 +2334,67 @@ async function openFile(relPath, targetHash = '') {
       tab = await createTab(entry);
       if (!tab) return null;
       if (!valid() || (mode === 'single' && selection !== selectionGeneration)) {
-        revokeTabResources(tab); return null;
+        revokeTabResources(tab);
+        return null;
       }
       if (mode === 'single') {
         const previous = [...openTabs];
-        const stillValid = () => valid() && selection === selectionGeneration && previous.length === openTabs.length && previous.every((t,i) => t === openTabs[i]);
-        if (!(await confirmDiscard(previous, '現在のファイルに未保存の変更があります。破棄して別のファイルを開きますか？', '破棄して開く', stillValid)) || !stillValid()) {
-          revokeTabResources(tab); return null;
+        const stillValid = () =>
+          valid() &&
+          selection === selectionGeneration &&
+          previous.length === openTabs.length &&
+          previous.every((t, i) => t === openTabs[i]);
+        if (
+          !(await confirmDiscard(
+            previous,
+            '現在のファイルに未保存の変更があります。破棄して別のファイルを開きますか？',
+            '破棄して開く',
+            stillValid,
+          )) ||
+          !stillValid()
+        ) {
+          revokeTabResources(tab);
+          return null;
         }
-        if (hasSavingTabs()) { revokeTabResources(tab); return null; }
+        if (hasSavingTabs()) {
+          revokeTabResources(tab);
+          return null;
+        }
         for (const old of openTabs) revokeTabResources(old);
         openTabs = [];
         activeTabId = null;
         clearToc();
       }
-      const total = openTabs.reduce((sum,t) => sum + t.currentByteLength + (t.imageBytes || 0), 0) + tab.currentByteLength + (tab.imageBytes || 0);
+      const total =
+        openTabs.reduce((sum, t) => sum + t.currentByteLength + (t.imageBytes || 0), 0) +
+        tab.currentByteLength +
+        (tab.imageBytes || 0);
       assertSize(total, MAX_TAB_BYTES, '開いているタブの合計サイズ');
       tabPanelsEl.appendChild(tab.panelEl);
       openTabs.push(tab);
-      if (selection === selectionGeneration || !getActiveTab()) activateTab(tab.id, { targetHash, preserveScroll: false });
+      if (selection === selectionGeneration || !getActiveTab())
+        activateTab(tab.id, { targetHash, preserveScroll: false });
       else syncWorkspaceChrome();
       return tab;
     } catch (err) {
       if (tab && !openTabs.includes(tab)) revokeTabResources(tab);
-      if (valid() && selection === selectionGeneration) showNotice(`「${entry.name}」を読み込めません: ${err.message}`);
+      if (valid() && selection === selectionGeneration)
+        showNotice(`「${entry.name}」を読み込めません: ${err.message}`);
       return null;
     }
   })();
   pendingOpenPromises.set(relPath, loadPromise);
-  try { await loadPromise; }
-  finally { if (pendingOpenPromises.get(relPath) === loadPromise) pendingOpenPromises.delete(relPath); }
+  try {
+    await loadPromise;
+  } finally {
+    if (pendingOpenPromises.get(relPath) === loadPromise) pendingOpenPromises.delete(relPath);
+  }
 }
 
 // File System Access API, fallback folder, drag and drop, ZIP
 function checkCollection(out, depth, state) {
-  if (++state.visited > MAX_TREE_ENTRIES || out.length >= MAX_FILES || depth > MAX_PATH_DEPTH) throw new Error('フォルダの項目数または階層が上限を超えています。');
+  if (++state.visited > MAX_TREE_ENTRIES || out.length >= MAX_FILES || depth > MAX_PATH_DEPTH)
+    throw new Error('フォルダの項目数または階層が上限を超えています。');
 }
 
 async function collectFromFsHandle(handle, parentPath, out, state = { visited: 0 }, depth = 0) {
@@ -2116,10 +2404,14 @@ async function collectFromFsHandle(handle, parentPath, out, state = { visited: 0
     if (isIgnoredDirName(handle.name, true)) return;
     const prefix = parentPath ? `${parentPath}/${handle.name}` : handle.name;
     // Enumeration failure aborts instead of replacing the workspace with incomplete data.
-    for await (const [, child] of handle.entries()) await collectFromFsHandle(child, prefix, out, state, depth + 1);
+    for await (const [, child] of handle.entries())
+      await collectFromFsHandle(child, prefix, out, state, depth + 1);
   } else if (handle.kind === 'file' && !isIgnoredFileName(handle.name, true)) {
-    out.push({ rawPath: parentPath ? `${parentPath}/${handle.name}` : handle.name, fileHandle: handle,
-      loadBytes: async () => readFileBytes(await handle.getFile()) });
+    out.push({
+      rawPath: parentPath ? `${parentPath}/${handle.name}` : handle.name,
+      fileHandle: handle,
+      loadBytes: async () => readFileBytes(await handle.getFile()),
+    });
   }
 }
 
@@ -2132,8 +2424,15 @@ async function loadDirectory(dirHandle, request, preferredRelPath = null) {
         if (request !== workspaceRequest) return;
         await collectFromFsHandle(child, dirHandle.name, collected, state);
       }
-      await applyWorkspaceEntries(collected, dirHandle.name, { dirHandle, writable: true, request, preferredRelPath });
-    } catch (err) { if (request === workspaceRequest) showNotice(`フォルダを読み込めません: ${err.message}`); }
+      await applyWorkspaceEntries(collected, dirHandle.name, {
+        dirHandle,
+        writable: true,
+        request,
+        preferredRelPath,
+      });
+    } catch (err) {
+      if (request === workspaceRequest) showNotice(`フォルダを読み込めません: ${err.message}`);
+    }
   });
 }
 
@@ -2141,8 +2440,9 @@ async function openFolderDialog() {
   const request = ++workspaceRequest;
   if (window.self === window.top && typeof window.showDirectoryPicker === 'function') {
     let dirHandle;
-    try { dirHandle = await window.showDirectoryPicker({ mode: 'read' }); }
-    catch (err) {
+    try {
+      dirHandle = await window.showDirectoryPicker({ mode: 'read' });
+    } catch (err) {
       if (err.name === 'AbortError' || request !== workspaceRequest) return;
       folderInputEl.click();
       return;
@@ -2153,35 +2453,50 @@ async function openFolderDialog() {
 
 async function ingestFileList(fileList, request = ++workspaceRequest) {
   if (!fileList?.length) return;
-  if (fileList.length === 1 && fileList[0].name.toLowerCase().endsWith('.zip')) return ingestZipFile(fileList[0], request);
-  if (fileList.length > MAX_FILES) { showNotice('ファイル数が上限を超えています。'); return; }
-  const entries = Array.from(fileList, (file) => ({ rawPath: file.webkitRelativePath || file.name, size: file.size, loadBytes: () => readFileBytes(file) }));
+  if (fileList.length === 1 && fileList[0].name.toLowerCase().endsWith('.zip'))
+    return ingestZipFile(fileList[0], request);
+  if (fileList.length > MAX_FILES) {
+    showNotice('ファイル数が上限を超えています。');
+    return;
+  }
+  const entries = Array.from(fileList, (file) => ({
+    rawPath: file.webkitRelativePath || file.name,
+    size: file.size,
+    loadBytes: () => readFileBytes(file),
+  }));
   await withLoadingBar(() => applyWorkspaceEntries(entries, 'ローカルフォルダ', { request }));
 }
 
 // Read the standard ZIP central directory before JSZip parses or expands it.
 // ZIP64, multi-volume and ambiguous layouts are refused by design.
 
-
 async function ingestZipFile(zipFile, request = ++workspaceRequest) {
-  if (!window.JSZip) { showNotice('ZIP展開ライブラリが同梱されていません。正式版をビルドしてください。'); return; }
+  if (!window.JSZip) {
+    showNotice('ZIP展開ライブラリが同梱されていません。正式版をビルドしてください。');
+    return;
+  }
   await withLoadingBar(async () => {
     try {
       assertSize(zipFile.size, MAX_ZIP_BYTES, 'ZIPサイズ');
       const bytes = new Uint8Array(await zipFile.arrayBuffer());
       const count = inspectZip(bytes);
       const zip = await window.JSZip.loadAsync(bytes, { createFolders: false });
-      if (Object.keys(zip.files).length !== count) throw new Error('ZIP内の重複または正規化されたファイル名を検出しました。');
+      if (Object.keys(zip.files).length !== count)
+        throw new Error('ZIP内の重複または正規化されたファイル名を検出しました。');
       const entries = [];
       for (const zipObj of Object.values(zip.files)) {
         if (zipObj.dir) continue;
-        if (zipObj.unsafeOriginalName && zipObj.unsafeOriginalName !== zipObj.name) throw new Error('ZIP内に不正な相対パスがあります。');
-        if (zipObj.name.startsWith('/') || zipObj.name.includes('\\') || /^[a-z]:/i.test(zipObj.name)) throw new Error('ZIP内に不正なパスがあります。');
+        if (zipObj.unsafeOriginalName && zipObj.unsafeOriginalName !== zipObj.name)
+          throw new Error('ZIP内に不正な相対パスがあります。');
+        if (zipObj.name.startsWith('/') || zipObj.name.includes('\\') || /^[a-z]:/i.test(zipObj.name))
+          throw new Error('ZIP内に不正なパスがあります。');
         // Per-entry streaming cap; central-directory aggregate was checked before parsing.
         entries.push({ rawPath: zipObj.name, loadBytes: () => readZipEntry(zipObj) });
       }
       await applyWorkspaceEntries(entries, zipFile.name.replace(/\.zip$/i, ''), { request });
-    } catch (err) { if (request === workspaceRequest) showNotice(`ZIPを読み込めません: ${err.message}`); }
+    } catch (err) {
+      if (request === workspaceRequest) showNotice(`ZIPを読み込めません: ${err.message}`);
+    }
   });
 }
 
@@ -2203,10 +2518,15 @@ async function collectFromFsEntry(entry, parentPath, out, state, depth = 0) {
   if (entry.isDirectory) {
     if (isIgnoredDirName(entry.name, true)) return;
     const prefix = parentPath ? `${parentPath}/${entry.name}` : entry.name;
-    for (const child of await readAllDirEntries(entry)) await collectFromFsEntry(child, prefix, out, state, depth + 1);
+    for (const child of await readAllDirEntries(entry))
+      await collectFromFsEntry(child, prefix, out, state, depth + 1);
   } else if (entry.isFile && !isIgnoredFileName(entry.name, true)) {
     const file = await new Promise((resolve, reject) => entry.file(resolve, reject));
-    out.push({ rawPath: parentPath ? `${parentPath}/${entry.name}` : entry.name, size: file.size, loadBytes: () => readFileBytes(file) });
+    out.push({
+      rawPath: parentPath ? `${parentPath}/${entry.name}` : entry.name,
+      size: file.size,
+      loadBytes: () => readFileBytes(file),
+    });
   }
 }
 
@@ -2214,15 +2534,26 @@ async function handleDroppedData(dataTransfer) {
   const request = ++workspaceRequest;
   const files = Array.from(dataTransfer.files || []);
   const items = Array.from(dataTransfer.items || []).filter((item) => item.kind === 'file');
-  const handlePromises = items.map((item) => typeof item.getAsFileSystemHandle === 'function' ? item.getAsFileSystemHandle().catch(() => null) : Promise.resolve(null));
+  const handlePromises = items.map((item) =>
+    typeof item.getAsFileSystemHandle === 'function'
+      ? item.getAsFileSystemHandle().catch(() => null)
+      : Promise.resolve(null),
+  );
   const legacyEntries = items.map((item) => item.webkitGetAsEntry?.()).filter(Boolean);
   try {
-    if (files.length === 1 && files[0].name.toLowerCase().endsWith('.zip')) return await ingestZipFile(files[0], request);
+    if (files.length === 1 && files[0].name.toLowerCase().endsWith('.zip'))
+      return await ingestZipFile(files[0], request);
     const handles = await Promise.all(handlePromises);
     if (request !== workspaceRequest) return;
     if (handles.length && handles.every(Boolean)) {
-      if (handles.length === 1 && handles[0].kind === 'directory') return await loadDirectory(handles[0], request);
-      if (handles.length === 1 && handles[0].kind === 'file' && handles[0].name.toLowerCase().endsWith('.zip')) return await ingestZipFile(await handles[0].getFile(), request);
+      if (handles.length === 1 && handles[0].kind === 'directory')
+        return await loadDirectory(handles[0], request);
+      if (
+        handles.length === 1 &&
+        handles[0].kind === 'file' &&
+        handles[0].name.toLowerCase().endsWith('.zip')
+      )
+        return await ingestZipFile(await handles[0].getFile(), request);
       const out = [];
       const state = { visited: 0 };
       await withLoadingBar(async () => {
@@ -2237,19 +2568,21 @@ async function handleDroppedData(dataTransfer) {
         await applyWorkspaceEntries(out, 'ドロップフォルダ', { request });
       });
     } else if (files.length) await ingestFileList(files, request);
-  } catch (err) { if (request === workspaceRequest) showNotice(`ドロップしたファイルを読み込めません: ${err.message}`); }
+  } catch (err) {
+    if (request === workspaceRequest) showNotice(`ドロップしたファイルを読み込めません: ${err.message}`);
+  }
 }
 
 renderModeSwitch();
-if (location.protocol === "https:" || location.protocol === "http:") {
-  document.getElementById("btn-download-app").classList.remove("hidden");
+if (location.protocol === 'https:' || location.protocol === 'http:') {
+  document.getElementById('btn-download-app').classList.remove('hidden');
 }
 
-const mobileQuery = window.matchMedia("(max-width: 819px)");
+const mobileQuery = window.matchMedia('(max-width: 819px)');
 function syncDrawerFocus() {
-  sidebarEl.inert = mobileQuery.matches && !sidebarEl.classList.contains("is-open");
+  sidebarEl.inert = mobileQuery.matches && !sidebarEl.classList.contains('is-open');
 }
-mobileQuery.addEventListener("change", syncDrawerFocus);
+mobileQuery.addEventListener('change', syncDrawerFocus);
 syncDrawerFocus();
 
 function openDrawer() {
@@ -2297,7 +2630,7 @@ tabStripEl.addEventListener(
       e.preventDefault();
     }
   },
-  { passive: false }
+  { passive: false },
 );
 
 folderInputEl.addEventListener('change', () => {

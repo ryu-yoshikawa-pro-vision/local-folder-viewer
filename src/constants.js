@@ -1,8 +1,31 @@
 export const IGNORED_DIRS = new Set([
-  '.git', 'node_modules', '__MACOSX', '.next', 'dist', 'build', 'coverage', '.Spotlight-V100', '.Trashes'
+  '.git',
+  'node_modules',
+  '__MACOSX',
+  '.next',
+  'dist',
+  'build',
+  'coverage',
+  '.Spotlight-V100',
+  '.Trashes',
 ]);
 export const IGNORED_FILES = new Set(['.DS_Store', 'Thumbs.db', 'desktop.ini']);
-export const ALLOWED_DOTFILES = new Set(['.gitignore', '.env.example', '.editorconfig', '.gitattributes', '.prettierignore', '.prettierrc', '.prettierrc.json', '.prettierrc.yaml', '.prettierrc.yml', '.markdownlint.json', '.markdownlint.yaml', '.markdownlint.yml', '.stylelintrc.json', '.htmlvalidate.json']);
+export const ALLOWED_DOTFILES = new Set([
+  '.gitignore',
+  '.env.example',
+  '.editorconfig',
+  '.gitattributes',
+  '.prettierignore',
+  '.prettierrc',
+  '.prettierrc.json',
+  '.prettierrc.yaml',
+  '.prettierrc.yml',
+  '.markdownlint.json',
+  '.markdownlint.yaml',
+  '.markdownlint.yml',
+  '.stylelintrc.json',
+  '.htmlvalidate.json',
+]);
 export const ALLOWED_DOTDIRS = new Set(['.github', '.agents', '.claude']);
 
 export const MARKDOWN_EXTS = new Set(['md', 'markdown', 'mdx']);
@@ -23,12 +46,48 @@ export const IMAGE_MIMES = {
 };
 
 export const BINARY_EXTS = new Set([
-  'pdf', 'zip', 'tar', 'gz', 'tgz', '7z', 'rar', 'bz2', 'xz',
-  'doc', 'docx', 'xls', 'xlsx', 'ppt', 'pptx',
-  'exe', 'dll', 'so', 'dylib', 'wasm', 'bin', 'dmg', 'iso',
-  'woff', 'woff2', 'ttf', 'otf', 'eot',
-  'mp3', 'wav', 'ogg', 'flac', 'm4a', 'mp4', 'webm', 'mov', 'avi', 'mkv',
-  'sqlite', 'db', 'pyc', 'class',
+  'pdf',
+  'zip',
+  'tar',
+  'gz',
+  'tgz',
+  '7z',
+  'rar',
+  'bz2',
+  'xz',
+  'doc',
+  'docx',
+  'xls',
+  'xlsx',
+  'ppt',
+  'pptx',
+  'exe',
+  'dll',
+  'so',
+  'dylib',
+  'wasm',
+  'bin',
+  'dmg',
+  'iso',
+  'woff',
+  'woff2',
+  'ttf',
+  'otf',
+  'eot',
+  'mp3',
+  'wav',
+  'ogg',
+  'flac',
+  'm4a',
+  'mp4',
+  'webm',
+  'mov',
+  'avi',
+  'mkv',
+  'sqlite',
+  'db',
+  'pyc',
+  'class',
 ]);
 
 // Explicit extension -> Highlight.js language map (never call highlightAuto)

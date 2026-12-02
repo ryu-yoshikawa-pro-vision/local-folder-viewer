@@ -1,4 +1,11 @@
-import { EXT_TO_HLJS, LARGE_CODE_BYTES, LARGE_CODE_LINES, CSV_INITIAL_ROWS, CSV_BATCH_ROWS, MAX_TABLE_CELLS } from './constants.js';
+import {
+  EXT_TO_HLJS,
+  LARGE_CODE_BYTES,
+  LARGE_CODE_LINES,
+  CSV_INITIAL_ROWS,
+  CSV_BATCH_ROWS,
+  MAX_TABLE_CELLS,
+} from './constants.js';
 import { countLines } from './utils.js';
 import { parseDelimitedTable } from './delimited.js';
 
@@ -45,9 +52,11 @@ export function renderTabularBodyInto(tab, entry, text, byteLength, container) {
 
   const delimiter = entry.ext === 'tsv' ? '\t' : ',';
   let rows;
-  try { rows = parseDelimitedTable(text, delimiter); } catch (err) {
+  try {
+    rows = parseDelimitedTable(text, delimiter);
+  } catch (err) {
     tab.tabularStats = null;
-    const note = document.createElement("p");
+    const note = document.createElement('p');
     note.textContent = `区切りデータを解析できないためソースを表示します: ${err.message}`;
     container.append(note, buildSourceCodeBlock(text, byteLength, entry.ext).frag);
     return;
@@ -105,7 +114,11 @@ export function renderTabularBodyInto(tab, entry, text, byteLength, container) {
   let renderedRows = 0;
 
   const appendBatch = (limit) => {
-    const end = Math.min(renderedRows + limit, dataRows.length, Math.max(0, Math.floor(MAX_TABLE_CELLS / colCount) - 1));
+    const end = Math.min(
+      renderedRows + limit,
+      dataRows.length,
+      Math.max(0, Math.floor(MAX_TABLE_CELLS / colCount) - 1),
+    );
     const frag = document.createDocumentFragment();
     for (let r = renderedRows; r < end; r++) {
       const tr = document.createElement('tr');

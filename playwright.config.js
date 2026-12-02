@@ -10,5 +10,11 @@ export default defineConfig({
   timeout: 30000,
   reporter: [['list'], ['html', { open: 'never' }]],
   use: { baseURL: publicUrl || 'http://127.0.0.1:4173', browserName: 'chromium', trace: 'retain-on-failure' },
-  webServer: publicUrl ? undefined : { command: 'node scripts/serve.mjs --test', url: 'http://127.0.0.1:4173/local-folder-viewer/', reuseExistingServer: false },
+  webServer: publicUrl
+    ? undefined
+    : {
+        command: 'node scripts/serve.mjs --test',
+        url: 'http://127.0.0.1:4173/local-folder-viewer/',
+        reuseExistingServer: false,
+      },
 });

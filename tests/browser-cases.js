@@ -1,66 +1,803 @@
-import { parseDelimitedTable } from "./delimited.js";
-import { MAX_TABLE_CELLS } from "./constants.js";
+import { parseDelimitedTable } from './delimited.js';
+import { MAX_TABLE_CELLS } from './constants.js';
 // Test-only source appended to the application entry by build.mjs --test.
 // Never import or include this file in the production bundle.
 
 const t = {
-    assert(v,m){if(!v)throw Error(m)},
-    bytes(s){return new TextEncoder().encode(s)},
-    text(b){return new TextDecoder().decode(b)},
-    gate(){let resolve;const promise=new Promise(r=>resolve=r);return {promise,resolve}},
-    async until(p){for(let i=0;i<500;i++){if(p())return;await new Promise(r=>setTimeout(r,5))}throw Error('timeout')},
-    entry(name,content,delay){return {rawPath:'root/'+name,loadBytes:async()=>{if(delay)await delay;return t.bytes(content)}}},
-    file(initial,options={}){
-      const state={bytes:typeof initial==='string'?t.bytes(initial):initial.slice(),reads:0,opened:0,writes:0,closes:0,aborts:0};
-      const h={kind:'file',name:options.name||'a.txt',queryPermission:async()=>options.permission||'granted',requestPermission:async()=>options.permission||'granted',getFile:async()=>{state.reads++;return new File([state.bytes.slice()],h.name)},createWritable:async()=>{state.opened++;let staged;return {write:async b=>{state.writes++;staged=b.slice();if(options.onWrite)await options.onWrite(state);if(options.writeError)throw Error('write failed')},close:async()=>{if(options.closeError)throw Error('close failed');state.closes++;state.bytes=staged},abort:async()=>{state.aborts++}}}};
-      return {state,h,options,entry:{rawPath:'root/'+h.name,fileHandle:h,loadBytes:async()=>readFileBytes(await h.getFile())}};
-    },
-    async ws(entries,opts={}){return applyWorkspaceEntries(entries,'root',opts)},
-    edit(tab,value){enterEditMode(tab);tab.textareaEl.value=value;tab.textareaEl.dispatchEvent(new Event('input'))},
-    async confirm(value){await t.until(()=>!confirmBarEl.classList.contains('hidden'));resolveInlineConfirm(value)},
-    notice(){return noticeTextEl.textContent},
-  };
+  assert(v, m) {
+    if (!v) throw Error(m);
+  },
+  bytes(s) {
+    return new TextEncoder().encode(s);
+  },
+  text(b) {
+    return new TextDecoder().decode(b);
+  },
+  gate() {
+    let resolve;
+    const promise = new Promise((r) => (resolve = r));
+    return { promise, resolve };
+  },
+  async until(p) {
+    for (let i = 0; i < 500; i++) {
+      if (p()) return;
+      await new Promise((r) => setTimeout(r, 5));
+    }
+    throw Error('timeout');
+  },
+  entry(name, content, delay) {
+    return {
+      rawPath: 'root/' + name,
+      loadBytes: async () => {
+        if (delay) await delay;
+        return t.bytes(content);
+      },
+    };
+  },
+  file(initial, options = {}) {
+    const state = {
+      bytes: typeof initial === 'string' ? t.bytes(initial) : initial.slice(),
+      reads: 0,
+      opened: 0,
+      writes: 0,
+      closes: 0,
+      aborts: 0,
+    };
+    const h = {
+      kind: 'file',
+      name: options.name || 'a.txt',
+      queryPermission: async () => options.permission || 'granted',
+      requestPermission: async () => options.permission || 'granted',
+      getFile: async () => {
+        state.reads++;
+        return new File([state.bytes.slice()], h.name);
+      },
+      createWritable: async () => {
+        state.opened++;
+        let staged;
+        return {
+          write: async (b) => {
+            state.writes++;
+            staged = b.slice();
+            if (options.onWrite) await options.onWrite(state);
+            if (options.writeError) throw Error('write failed');
+          },
+          close: async () => {
+            if (options.closeError) throw Error('close failed');
+            state.closes++;
+            state.bytes = staged;
+          },
+          abort: async () => {
+            state.aborts++;
+          },
+        };
+      },
+    };
+    return {
+      state,
+      h,
+      options,
+      entry: {
+        rawPath: 'root/' + h.name,
+        fileHandle: h,
+        loadBytes: async () => readFileBytes(await h.getFile()),
+      },
+    };
+  },
+  async ws(entries, opts = {}) {
+    return applyWorkspaceEntries(entries, 'root', opts);
+  },
+  edit(tab, value) {
+    enterEditMode(tab);
+    tab.textareaEl.value = value;
+    tab.textareaEl.dispatchEvent(new Event('input'));
+  },
+  async confirm(value) {
+    await t.until(() => !confirmBarEl.classList.contains('hidden'));
+    resolveInlineConfirm(value);
+  },
+  notice() {
+    return noticeTextEl.textContent;
+  },
+};
 
 const regressionCases = {
-"startup_csp": async()=>{t.assert(typeof openFile==='function'&&typeof window.JSZip==='function','scripts missing');t.assert(!document.querySelector('script[src],link[href]'),'external dependency');const csp=document.querySelector('meta[http-equiv="Content-Security-Policy"]').content;t.assert(csp.includes("connect-src 'none'")&&csp.includes('img-src blob:'),'CSP absent');let denied=false;try{await fetch('https://example.invalid/blocked')}catch(_){denied=true}t.assert(denied,'fetch allowed');const s=document.createElement('script');s.textContent='window.bad=1';document.body.append(s);t.assert(!window.bad,'untrusted script ran')},
-"encoding_roundtrip": ()=>{for(const b of [t.bytes('a\nb\n'),t.bytes('a\r\nb\r\n'),new Uint8Array([239,187,191,...t.bytes('a\r\nb')]),new Uint8Array([239,187,191,239,187,191,65]),new Uint8Array([])]){const m=decodeTextMetadata(b);t.assert(m.canSave&&bytesEqual(b,encodeTextForDisk(m.text,m.eol,m.hadBom)),'UTF8 roundtrip failed')}for(const b of [new Uint8Array([0x82,0xa0]),t.bytes('a\rb'),t.bytes('a\r\nb\n'),new Uint8Array([255,254,65,0]),new Uint8Array([255,255]),new Uint8Array([65,1,66])])t.assert(!decodeTextMetadata(b).canSave,'unsafe encoding writable');t.assert(decodeTextMetadata(new Uint8Array([0x82,0xa0])).text==='あ','SJIS decode failed')},
-"unchanged_save": async()=>{const f=t.file('old');await t.ws([f.entry],{writable:true});const tab=getActiveTab(),n=f.state.reads;f.state.bytes=t.bytes('external');await saveTabToDisk(tab);t.assert(f.state.writes===0&&f.state.reads===n&&t.text(f.state.bytes)==='external','no-op save altered data')},
-"save_snapshot_and_close_protection": async()=>{const g=t.gate(),ready=t.gate(),f=t.file('old',{onWrite:async()=>{ready.resolve();await g.promise}});await t.ws([f.entry],{writable:true});const a=getActiveTab();t.edit(a,'first');const saving=saveTabToDisk(a);await ready.promise;t.edit(a,'second');await closeTab(a.id);await closeAllTabs();await revertTabDraft(a);t.assert(!a.disposed&&a.isSaving&&a.draftText==='second','saving draft discarded');g.resolve();await saving;t.assert(t.text(f.state.bytes)==='first'&&a.savedText==='first'&&a.draftText==='second'&&a.isDirty&&!a.justSaved,'save snapshot wrong');const close=closeTab(a.id);await t.confirm(false);await close;t.assert(!a.disposed,'cancel failed')},
-"external_change_before_save": async()=>{const f=t.file('old');await t.ws([f.entry],{writable:true});const a=getActiveTab();t.edit(a,'mine');f.state.bytes=t.bytes('external');await saveTabToDisk(a);t.assert(f.state.opened===0&&a.isDirty&&t.text(f.state.bytes)==='external'&&t.notice().includes('外部'),'external file overwritten')},
-"external_change_during_write": async()=>{const f=t.file('old',{onWrite:async s=>{s.bytes=t.bytes('external')}});await t.ws([f.entry],{writable:true});const a=getActiveTab();t.edit(a,'mine');await saveTabToDisk(a);t.assert(f.state.aborts===1&&f.state.closes===0&&a.isDirty&&t.text(f.state.bytes)==='external','mid-write conflict not aborted')},
-"write_close_failure_retry": async()=>{const f=t.file('old',{writeError:true});await t.ws([f.entry],{writable:true});const a=getActiveTab();t.edit(a,'changed');await saveTabToDisk(a);t.assert(f.state.aborts===1&&a.isDirty&&!a.isSaving&&t.text(f.state.bytes)==='old','write error lost data');f.options.writeError=false;f.options.closeError=true;await saveTabToDisk(a);t.assert(f.state.aborts===2&&a.isDirty&&t.text(f.state.bytes)==='old','close error lost data');f.options.closeError=false;await saveTabToDisk(a);t.assert(!a.isDirty&&t.text(f.state.bytes)==='changed','retry failed')},
-"permission_denied": async()=>{const f=t.file('old',{permission:'denied'});await t.ws([f.entry],{writable:true});const a=getActiveTab();t.edit(a,'new');await saveTabToDisk(a);t.assert(f.state.opened===0&&a.isDirty&&!a.isSaving,'permission failure lost draft')},
-"bom_crlf_preserved": async()=>{const f=t.file(new Uint8Array([239,187,191,...t.bytes('one\r\ntwo\r\n')]));await t.ws([f.entry],{writable:true});const a=getActiveTab();t.edit(a,'one\nthree\n');await saveTabToDisk(a);t.assert(bytesEqual(f.state.bytes,new Uint8Array([239,187,191,...t.bytes('one\r\nthree\r\n')]))&&!a.isDirty,'BOM/CRLF changed')},
-"unsafe_encoding_write_blocked": async()=>{const f=t.file(new Uint8Array([0x82,0xa0]));await t.ws([f.entry],{writable:true});const a=getActiveTab();t.assert(!a.canSave&&a.savedText==='あ','encoding detection');t.edit(a,'い');await saveTabToDisk(a);t.assert(f.state.opened===0&&a.isDirty&&a.headerEl.querySelector('.btn-save').disabled,'unsafe save allowed')},
-"single_late_dirty": async()=>{const g=t.gate();await t.ws([t.entry('a.txt','a'),t.entry('b.txt','b',g.promise)]);await setTabMode('single');const a=getActiveTab(),opening=openFile('b.txt');t.edit(a,'new a');g.resolve();await t.confirm(false);await opening;t.assert(getActiveTab()===a&&a.isDirty&&!a.disposed,'late edit lost');const again=openFile('b.txt');await t.confirm(true);await again;t.assert(getActiveTab().path==='b.txt'&&a.disposed,'confirmed switch failed')},
-"confirmation_snapshot": async()=>{await t.ws([t.entry('a.txt','a'),t.entry('b.txt','b')]);await setTabMode('single');const a=getActiveTab();t.edit(a,'first');const opening=openFile('b.txt');await t.until(()=>!confirmBarEl.classList.contains('hidden'));t.edit(a,'second');resolveInlineConfirm(true);await opening;t.assert(getActiveTab()===a&&a.draftText==='second'&&a.isDirty,'stale confirmation lost draft')},
-"single_latest_intent": async()=>{const b=t.gate(),c=t.gate();await t.ws([t.entry('a.txt','a'),t.entry('b.txt','b',b.promise),t.entry('c.txt','c',c.promise)]);await setTabMode('single');const first=openFile('b.txt'),last=openFile('c.txt');c.resolve();await last;b.resolve();await first;t.assert(openTabs.length===1&&getActiveTab().path==='c.txt','stale single request mounted')},
-"multi_deduplicate_latest": async()=>{const b=t.gate(),c=t.gate();await t.ws([t.entry('a.txt','a'),t.entry('b.txt','b',b.promise),t.entry('c.txt','c',c.promise)]);const first=openFile('b.txt'),same=openFile('b.txt'),last=openFile('c.txt');c.resolve();await last;b.resolve();await Promise.all([first,same]);t.assert(openTabs.length===3&&getActiveTab().path==='c.txt'&&openTabs.filter(x=>x.path==='b.txt').length===1,'duplicate or stale multi request')},
-"close_all_pending": async()=>{const g=t.gate();await t.ws([t.entry('a.txt','a'),t.entry('b.txt','b',g.promise)]);const p=openFile('b.txt');await closeAllTabs();g.resolve();await p;t.assert(openTabs.length===0&&tabPanelsEl.children.length===0&&pendingOpenPromises.size===0,'closed tabs revived')},
-"mode_change_pending": async()=>{const g=t.gate();await t.ws([t.entry('a.txt','a'),t.entry('b.txt','b',g.promise)]);const p=openFile('b.txt');await setTabMode('single');g.resolve();await p;t.assert(openTabs.length===1&&getActiveTab().path==='a.txt','old mode result mounted')},
-"workspace_generation": async()=>{const old=t.gate(),next=t.gate();await t.ws([t.entry('a.txt','a'),t.entry('b.txt','old b',old.promise)]);const p=openFile('b.txt');await t.ws([t.entry('a.txt','new a'),t.entry('b.txt','new b',next.promise)]);const q=openFile('b.txt');old.resolve();await p;t.assert(pendingOpenPromises.has('b.txt'),'old cleanup deleted new promise');next.resolve();await q;t.assert(getActiveTab().draftText==='new b'&&openTabs.length===2,'stale workspace');const stale=++workspaceRequest,latest=++workspaceRequest;await t.ws([t.entry('c.txt','latest')],{request:latest});await t.ws([t.entry('x.txt','stale')],{request:stale});t.assert(workspaceFiles.has('c.txt')&&!workspaceFiles.has('x.txt'),'older workspace won')},
-"loading_overlap": async()=>{const a=t.gate(),b=t.gate();const p=withLoadingBar(()=>a.promise),q=withLoadingBar(()=>b.promise);await t.until(()=>loadingBarEl.classList.contains('is-active'));a.resolve();await p;t.assert(loadingBarEl.classList.contains('is-active'),'loading hidden early');b.resolve();await q;t.assert(!loadingBarEl.classList.contains('is-active')&&loadingCount===0,'loading stuck')},
-"reload_and_dirty_protection": async()=>{const f=t.file('old');await t.ws([f.entry],{writable:true});let a=getActiveTab();f.state.bytes=t.bytes('external');await reloadTab(a);t.assert(a.disposed&&getActiveTab().savedText==='external','reload failed');a=getActiveTab();t.edit(a,'my draft');f.state.bytes=t.bytes('new external');let p=reloadTab(a);await t.confirm(false);await p;t.assert(getActiveTab()===a&&a.isDirty,'cancelled reload lost draft');p=reloadTab(a);await t.confirm(true);await p;t.assert(getActiveTab().savedText==='new external'&&a.disposed,'confirmed reload failed')},
-"workspace_refresh_and_empty": async()=>{const a=t.file('a',{name:'a.txt'}),b=t.file('b',{name:'b.txt'});let children=[a.h,b.h];const dir={kind:'directory',name:'root',async *entries(){for(const h of children)yield [h.name,h]}};await loadDirectory(dir,++workspaceRequest);await openFile('b.txt');const c=t.file('c',{name:'c.txt'});children=[b.h,c.h];await loadDirectory(dir,++workspaceRequest,'b.txt');t.assert(!workspaceFiles.has('a.txt')&&workspaceFiles.has('c.txt')&&getActiveTab().path==='b.txt','refresh failed');children=[];await loadDirectory(dir,++workspaceRequest);t.assert(workspaceFiles.size===0&&openTabs.length===0,'empty refresh stale')},
-"workspace_refresh_cancel": async()=>{const a=t.file('a');let children=[a.h];const dir={kind:'directory',name:'root',async *entries(){for(const h of children)yield[h.name,h]}};await loadDirectory(dir,++workspaceRequest);const tab=getActiveTab();t.edit(tab,'draft');children=[];const p=loadDirectory(dir,++workspaceRequest);await t.confirm(false);await p;t.assert(getActiveTab()===tab&&tab.isDirty&&workspaceFiles.has('a.txt'),'refresh cancel lost draft')},
-"enumeration_failure": async()=>{await t.ws([t.entry('a.txt','a')]);const a=getActiveTab();const dir={kind:'directory',name:'broken',async *entries(){throw Error('denied')}};await loadDirectory(dir,++workspaceRequest);t.assert(getActiveTab()===a&&workspaceFiles.has('a.txt')&&t.notice().includes('denied'),'failed enumeration replaced workspace')},
-"oversize_before_read": async()=>{let read=false;await t.ws([{rawPath:'root/big.txt',size:MAX_FILE_BYTES+1,loadBytes:async()=>{read=true;return t.bytes('x')}}]);t.assert(!read&&openTabs.length===0&&t.notice().includes('上限'),'oversize loaded');let called=false;try{await readFileBytes({size:MAX_FILE_BYTES+1,arrayBuffer:async()=>{called=true}})}catch(_){}t.assert(!called,'oversize buffer allocated')},
-"tab_count_limit": async()=>{const entries=Array.from({length:MAX_TABS+1},(_,i)=>t.entry(`${String(i).padStart(2,'0')}.txt`,String(i)));await t.ws(entries);for(let i=1;i<entries.length;i++)await openFile(`${String(i).padStart(2,'0')}.txt`);t.assert(openTabs.length===MAX_TABS&&t.notice().includes('上限'),'tab count unbounded')},
-"csv_cell_cap_full_source": async()=>{const row=Array(100).fill('x').join(','),text=Array(2001).fill(row).join('\n');await t.ws([t.entry('data.csv',text)]);const a=getActiveTab();t.assert(a.renderedWrapEl.querySelectorAll('td,th').length<=MAX_TABLE_CELLS&&a.tabularStats.rowCount===2001,'cell cap wrong');t.assert(a.renderedWrapEl.querySelector('.csv-more-bar button').disabled,'cap not communicated');a.headerEl.querySelector('.btn-action').click();t.assert(a.renderedWrapEl.querySelector('pre').textContent===text,'full source unavailable')},
-"zip_valid_archive": async()=>{const z=new window.JSZip();z.file('root/README.txt','zip hello');z.file('root/sub/b.txt','zip b');const b=await z.generateAsync({type:'uint8array',compression:'DEFLATE'});t.assert(inspectZip(b)>=2,'valid ZIP rejected');await ingestZipFile(new File([b],'test.zip'));await openFile('README.txt');t.assert(getActiveTab()?.draftText==='zip hello','ZIP read failed: '+t.notice());await closeAllTabs();await openFile('README.txt');t.assert(getActiveTab().draftText==='zip hello','ZIP reopen failed')},
-"zip_metadata_traversal": async()=>{const z=new window.JSZip();z.file('a.txt','small');const b=await z.generateAsync({type:'uint8array'}),v=new DataView(b.buffer),c=v.getUint32(b.length-22+16,true);v.setUint32(c+24,MAX_FILE_BYTES+1,true);let denied=false;try{inspectZip(b)}catch(_){denied=true}t.assert(denied,'oversize ZIP accepted');const m=new window.JSZip();m.file('../bad.txt','bad');const bad=await m.generateAsync({type:'uint8array'});denied=false;try{inspectZip(bad)}catch(_){denied=true}t.assert(denied,'traversal allowed')},
-"zip_actual_expansion_limit": async()=>{let paused=false;const c={};const stream={on(n,cb){c[n]=cb;return this},pause(){paused=true;return this},resume(){c.data(new Uint8Array(MAX_FILE_BYTES));c.data(new Uint8Array(1));return this}};let denied=false;try{await readZipEntry({internalStream:()=>stream})}catch(_){denied=true}t.assert(denied&&paused,'expansion cap failed')},
-"dom_retention_focus": async()=>{await t.ws([t.entry('a.txt','SENTINEL_A_123'),t.entry('b.txt','SENTINEL_B_456')]);const a=getActiveTab();await openFile('b.txt');t.assert(document.body.innerText.includes('SENTINEL_A_123')&&document.body.innerText.includes('SENTINEL_B_456'),'background missing');t.assert(a.panelEl.classList.contains('is-inactive')&&!a.panelEl.hasAttribute('aria-hidden')&&!a.panelEl.hasAttribute('inert'),'DOM retention changed');t.assert([...a.panelEl.querySelectorAll('button')].every(el=>el.tabIndex===-1),'inactive focusable');await closeTab(a.id);t.assert(!document.body.innerText.includes('SENTINEL_A_123'),'closed content retained')},
-"readonly_draft": async()=>{await t.ws([t.entry('a.txt','a')]);const a=getActiveTab();t.edit(a,'draft');await saveTabToDisk(a);await exitEditMode(a);t.assert(a.isDirty&&a.savedText==='a'&&a.renderedWrapEl.textContent==='draft','readonly draft lost')},
-"markdown_sanitization_and_local_image": async()=>{const md='# Heading\n\n**bold**\n\n[local](a.txt)\n\n![remote](https://example.invalid/img.png)\n\n![local](pixel.png)\n\n<div class="hidden" style="position:fixed;inset:0" id="app" data-file-path="a.txt">untrusted UI</div>\n\n<img src="x" onerror="window.bad=1" srcset="https://example.invalid/a.png">\n\n<script>window.bad=1</script>\n\n<a href="javascript:window.bad=1">bad</a>\n\n```js\nconst value = 1;\n```';const b=Uint8Array.from(atob('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+Wk3sAAAAASUVORK5CYII='),c=>c.charCodeAt(0));await t.ws([t.entry('README.md',md),t.entry('a.txt','a'),{rawPath:'root/pixel.png',loadBytes:async()=>b}]);const body=getActiveTab().renderedWrapEl;t.assert(body.querySelector('h1')?.textContent==='Heading'&&body.querySelector('strong')?.textContent==='bold','Markdown failed');t.assert(!body.querySelector('[style],[onerror],[srcset],[id="app"],[data-file-path],.hidden,script')&&!window.bad,'unsafe DOM retained');t.assert(body.textContent.includes('外部画像は読み込みません'),'external image allowed');t.assert([...body.querySelectorAll('img')].every(i=>!i.getAttribute('src')||i.src.startsWith('blob:'))&&body.querySelector('img[src^="blob:"]'),'local image broken');t.assert(![...body.querySelectorAll('a')].some(a=>a.getAttribute('href')?.startsWith('javascript:')),'javascript URL');t.assert(body.querySelector('.md-pre-copy'),'code copy missing');body.querySelector('a').click();await t.until(()=>getActiveTab().path==='a.txt')},
-"markdown_edit_mirror_focus": async()=>{await t.ws([t.entry('README.md','# Header\n\n[example](https://example.invalid)\n\n```js\nx\n```'),t.entry('a.txt','a')]);const a=getActiveTab();t.edit(a,'# Updated\n\n[example](https://example.invalid)\n\nNEW_SENTINEL');await openFile('a.txt');await t.until(()=>a.renderedWrapEl.textContent.includes('NEW_SENTINEL'));t.assert(document.body.innerText.includes('NEW_SENTINEL'),'live mirror absent');t.assert([...a.panelEl.querySelectorAll('button,a,[tabindex],textarea')].every(e=>e.disabled||e.tabIndex===-1),'inactive rerender focusable');await openFile('README.md');t.assert([...a.renderedWrapEl.querySelectorAll('button,a,[tabindex]')].every(e=>e.tabIndex===-1),'editing mirror focusable');await exitEditMode(a);t.assert(a.renderedWrapEl.querySelector('a').tabIndex>=0,'focus not restored')},
-"csv_empty_and_malformed": async()=>{t.assert(JSON.stringify(parseDelimitedTable('h\n""',','))==='[["h"],[""]]','empty quoted row lost');t.assert(JSON.stringify(parseDelimitedTable('h\n\n',','))==='[["h"],[""]]','empty record lost');await t.ws([t.entry('bad.csv','h\n"abc')]);t.assert(getActiveTab().renderedWrapEl.textContent.includes('解析できない')&&getActiveTab().renderedWrapEl.querySelector('pre').textContent==='h\n"abc','malformed CSV did not fall back')},
-"yaml_frontmatter": ()=>{const f=parseFrontmatter('---\ntags: ["a,b", c]\n日本語: |\n  multi\n  line\n---\n# Body');t.assert(f.fields[0].value[0]==='a,b'&&f.fields[1].key==='日本語'&&f.body==='# Body','YAML value corrupted');const bad=parseFrontmatter('---\na: &x [1]\nb: *x\n---\n# Body');t.assert(bad.error&&bad.body==='# Body','YAML alias allowed')},
-"read_permission_picker": async()=>{let mode;window.showDirectoryPicker=async opts=>{mode=opts.mode;return {name:'root',async *entries(){const f=t.file('hello');yield [f.h.name,f.h]}}};document.getElementById('btn-sidebar-open').click();await t.until(()=>getActiveTab()?.draftText==='hello');t.assert(mode==='read','unnecessary write permission')},
-"public_repo_paths": async()=>{const entries=[t.entry('.github/workflows/ci.yml','name: test'),t.entry('.agents/skills/example/SKILL.md','# Skill'),t.entry('.env','secret'),t.entry('.prettierrc.json','{}'),t.entry('README.txt','readme')];await t.ws(entries);t.assert(!workspaceFiles.has('.github/workflows/ci.yml')&&!workspaceFiles.has('.prettierrc.json'),'developer files visible without opt-in');developerFilesEl.checked=true;await t.ws(entries);t.assert(workspaceFiles.has('.github/workflows/ci.yml')&&workspaceFiles.has('.agents/skills/example/SKILL.md')&&workspaceFiles.has('.prettierrc.json')&&!workspaceFiles.has('.env'),'developer paths not available or secret included')},
-"relative_link_scope": async()=>{await t.ws([t.entry('sub/README.md','# Readme'),t.entry('file.txt','root target'),t.entry('sub/local.txt','local')]);t.assert(resolveWorkspacePath('sub/README.md','file.txt')===null,'ambiguous root fallback');t.assert(resolveWorkspacePath('sub/README.md','../file.txt').path==='file.txt','relative parent broken');t.assert(resolveWorkspacePath('sub/README.md','/file.txt').path==='file.txt','root link broken');t.assert(resolveWorkspacePath('sub/README.md','/../file.txt')===null,'root traversal accepted')},
-"mobile_drawer_focus": async()=>{if(!window.matchMedia('(max-width: 819px)').matches)return;const sidebar=document.getElementById('sidebar');t.assert(sidebar.inert,'closed drawer focusable');document.getElementById('btn-mobile-menu').click();t.assert(!sidebar.inert&&sidebar.contains(document.activeElement),'drawer focus not moved');document.getElementById('drawer-backdrop').click();t.assert(sidebar.inert&&document.activeElement.id==='btn-mobile-menu','drawer focus not restored')},
-"download_draft": async()=>{await t.ws([t.entry('a.txt','old')]);const a=getActiveTab();t.edit(a,'new');let blob,name;const originalUrl=URL.createObjectURL,originalClick=HTMLAnchorElement.prototype.click;try{URL.createObjectURL=b=>{blob=b;return 'blob:diagnostic'};HTMLAnchorElement.prototype.click=function(){name=this.download};downloadDraft(a);t.assert(name==='a.txt'&&await blob.text()==='new'&&a.isDirty&&a.savedText==='old','download changed disk state or bytes')}finally{URL.createObjectURL=originalUrl;HTMLAnchorElement.prototype.click=originalClick}},
-"clipboard_failure": async()=>{const desc=Object.getOwnPropertyDescriptor(navigator,'clipboard'), original=document.execCommand;try{Object.defineProperty(navigator,'clipboard',{configurable:true,value:{writeText:async()=>{throw Error('denied')}}});document.execCommand=()=>false;const btn=document.createElement('button');btn.textContent='コピー';await copyText('text',btn);t.assert(btn.textContent==='コピー'&&t.notice().includes('できません'),'copy failure reported as success')}finally{if(desc)Object.defineProperty(navigator,'clipboard',desc);else delete navigator.clipboard;document.execCommand=original}}
+  startup_csp: async () => {
+    t.assert(typeof openFile === 'function' && typeof window.JSZip === 'function', 'scripts missing');
+    t.assert(!document.querySelector('script[src],link[href]'), 'external dependency');
+    const csp = document.querySelector('meta[http-equiv="Content-Security-Policy"]').content;
+    t.assert(csp.includes("connect-src 'none'") && csp.includes('img-src blob:'), 'CSP absent');
+    let denied = false;
+    try {
+      await fetch('https://example.invalid/blocked');
+    } catch (_) {
+      denied = true;
+    }
+    t.assert(denied, 'fetch allowed');
+    const s = document.createElement('script');
+    s.textContent = 'window.bad=1';
+    document.body.append(s);
+    t.assert(!window.bad, 'untrusted script ran');
+  },
+  encoding_roundtrip: () => {
+    for (const b of [
+      t.bytes('a\nb\n'),
+      t.bytes('a\r\nb\r\n'),
+      new Uint8Array([239, 187, 191, ...t.bytes('a\r\nb')]),
+      new Uint8Array([239, 187, 191, 239, 187, 191, 65]),
+      new Uint8Array([]),
+    ]) {
+      const m = decodeTextMetadata(b);
+      t.assert(
+        m.canSave && bytesEqual(b, encodeTextForDisk(m.text, m.eol, m.hadBom)),
+        'UTF8 roundtrip failed',
+      );
+    }
+    for (const b of [
+      new Uint8Array([0x82, 0xa0]),
+      t.bytes('a\rb'),
+      t.bytes('a\r\nb\n'),
+      new Uint8Array([255, 254, 65, 0]),
+      new Uint8Array([255, 255]),
+      new Uint8Array([65, 1, 66]),
+    ])
+      t.assert(!decodeTextMetadata(b).canSave, 'unsafe encoding writable');
+    t.assert(decodeTextMetadata(new Uint8Array([0x82, 0xa0])).text === 'あ', 'SJIS decode failed');
+  },
+  unchanged_save: async () => {
+    const f = t.file('old');
+    await t.ws([f.entry], { writable: true });
+    const tab = getActiveTab(),
+      n = f.state.reads;
+    f.state.bytes = t.bytes('external');
+    await saveTabToDisk(tab);
+    t.assert(
+      f.state.writes === 0 && f.state.reads === n && t.text(f.state.bytes) === 'external',
+      'no-op save altered data',
+    );
+  },
+  save_snapshot_and_close_protection: async () => {
+    const g = t.gate(),
+      ready = t.gate(),
+      f = t.file('old', {
+        onWrite: async () => {
+          ready.resolve();
+          await g.promise;
+        },
+      });
+    await t.ws([f.entry], { writable: true });
+    const a = getActiveTab();
+    t.edit(a, 'first');
+    const saving = saveTabToDisk(a);
+    await ready.promise;
+    t.edit(a, 'second');
+    await closeTab(a.id);
+    await closeAllTabs();
+    await revertTabDraft(a);
+    t.assert(!a.disposed && a.isSaving && a.draftText === 'second', 'saving draft discarded');
+    g.resolve();
+    await saving;
+    t.assert(
+      t.text(f.state.bytes) === 'first' &&
+        a.savedText === 'first' &&
+        a.draftText === 'second' &&
+        a.isDirty &&
+        !a.justSaved,
+      'save snapshot wrong',
+    );
+    const close = closeTab(a.id);
+    await t.confirm(false);
+    await close;
+    t.assert(!a.disposed, 'cancel failed');
+  },
+  external_change_before_save: async () => {
+    const f = t.file('old');
+    await t.ws([f.entry], { writable: true });
+    const a = getActiveTab();
+    t.edit(a, 'mine');
+    f.state.bytes = t.bytes('external');
+    await saveTabToDisk(a);
+    t.assert(
+      f.state.opened === 0 &&
+        a.isDirty &&
+        t.text(f.state.bytes) === 'external' &&
+        t.notice().includes('外部'),
+      'external file overwritten',
+    );
+  },
+  external_change_during_write: async () => {
+    const f = t.file('old', {
+      onWrite: async (s) => {
+        s.bytes = t.bytes('external');
+      },
+    });
+    await t.ws([f.entry], { writable: true });
+    const a = getActiveTab();
+    t.edit(a, 'mine');
+    await saveTabToDisk(a);
+    t.assert(
+      f.state.aborts === 1 && f.state.closes === 0 && a.isDirty && t.text(f.state.bytes) === 'external',
+      'mid-write conflict not aborted',
+    );
+  },
+  write_close_failure_retry: async () => {
+    const f = t.file('old', { writeError: true });
+    await t.ws([f.entry], { writable: true });
+    const a = getActiveTab();
+    t.edit(a, 'changed');
+    await saveTabToDisk(a);
+    t.assert(
+      f.state.aborts === 1 && a.isDirty && !a.isSaving && t.text(f.state.bytes) === 'old',
+      'write error lost data',
+    );
+    f.options.writeError = false;
+    f.options.closeError = true;
+    await saveTabToDisk(a);
+    t.assert(f.state.aborts === 2 && a.isDirty && t.text(f.state.bytes) === 'old', 'close error lost data');
+    f.options.closeError = false;
+    await saveTabToDisk(a);
+    t.assert(!a.isDirty && t.text(f.state.bytes) === 'changed', 'retry failed');
+  },
+  permission_denied: async () => {
+    const f = t.file('old', { permission: 'denied' });
+    await t.ws([f.entry], { writable: true });
+    const a = getActiveTab();
+    t.edit(a, 'new');
+    await saveTabToDisk(a);
+    t.assert(f.state.opened === 0 && a.isDirty && !a.isSaving, 'permission failure lost draft');
+  },
+  bom_crlf_preserved: async () => {
+    const f = t.file(new Uint8Array([239, 187, 191, ...t.bytes('one\r\ntwo\r\n')]));
+    await t.ws([f.entry], { writable: true });
+    const a = getActiveTab();
+    t.edit(a, 'one\nthree\n');
+    await saveTabToDisk(a);
+    t.assert(
+      bytesEqual(f.state.bytes, new Uint8Array([239, 187, 191, ...t.bytes('one\r\nthree\r\n')])) &&
+        !a.isDirty,
+      'BOM/CRLF changed',
+    );
+  },
+  unsafe_encoding_write_blocked: async () => {
+    const f = t.file(new Uint8Array([0x82, 0xa0]));
+    await t.ws([f.entry], { writable: true });
+    const a = getActiveTab();
+    t.assert(!a.canSave && a.savedText === 'あ', 'encoding detection');
+    t.edit(a, 'い');
+    await saveTabToDisk(a);
+    t.assert(
+      f.state.opened === 0 && a.isDirty && a.headerEl.querySelector('.btn-save').disabled,
+      'unsafe save allowed',
+    );
+  },
+  single_late_dirty: async () => {
+    const g = t.gate();
+    await t.ws([t.entry('a.txt', 'a'), t.entry('b.txt', 'b', g.promise)]);
+    await setTabMode('single');
+    const a = getActiveTab(),
+      opening = openFile('b.txt');
+    t.edit(a, 'new a');
+    g.resolve();
+    await t.confirm(false);
+    await opening;
+    t.assert(getActiveTab() === a && a.isDirty && !a.disposed, 'late edit lost');
+    const again = openFile('b.txt');
+    await t.confirm(true);
+    await again;
+    t.assert(getActiveTab().path === 'b.txt' && a.disposed, 'confirmed switch failed');
+  },
+  confirmation_snapshot: async () => {
+    await t.ws([t.entry('a.txt', 'a'), t.entry('b.txt', 'b')]);
+    await setTabMode('single');
+    const a = getActiveTab();
+    t.edit(a, 'first');
+    const opening = openFile('b.txt');
+    await t.until(() => !confirmBarEl.classList.contains('hidden'));
+    t.edit(a, 'second');
+    resolveInlineConfirm(true);
+    await opening;
+    t.assert(getActiveTab() === a && a.draftText === 'second' && a.isDirty, 'stale confirmation lost draft');
+  },
+  single_latest_intent: async () => {
+    const b = t.gate(),
+      c = t.gate();
+    await t.ws([t.entry('a.txt', 'a'), t.entry('b.txt', 'b', b.promise), t.entry('c.txt', 'c', c.promise)]);
+    await setTabMode('single');
+    const first = openFile('b.txt'),
+      last = openFile('c.txt');
+    c.resolve();
+    await last;
+    b.resolve();
+    await first;
+    t.assert(openTabs.length === 1 && getActiveTab().path === 'c.txt', 'stale single request mounted');
+  },
+  multi_deduplicate_latest: async () => {
+    const b = t.gate(),
+      c = t.gate();
+    await t.ws([t.entry('a.txt', 'a'), t.entry('b.txt', 'b', b.promise), t.entry('c.txt', 'c', c.promise)]);
+    const first = openFile('b.txt'),
+      same = openFile('b.txt'),
+      last = openFile('c.txt');
+    c.resolve();
+    await last;
+    b.resolve();
+    await Promise.all([first, same]);
+    t.assert(
+      openTabs.length === 3 &&
+        getActiveTab().path === 'c.txt' &&
+        openTabs.filter((x) => x.path === 'b.txt').length === 1,
+      'duplicate or stale multi request',
+    );
+  },
+  close_all_pending: async () => {
+    const g = t.gate();
+    await t.ws([t.entry('a.txt', 'a'), t.entry('b.txt', 'b', g.promise)]);
+    const p = openFile('b.txt');
+    await closeAllTabs();
+    g.resolve();
+    await p;
+    t.assert(
+      openTabs.length === 0 && tabPanelsEl.children.length === 0 && pendingOpenPromises.size === 0,
+      'closed tabs revived',
+    );
+  },
+  mode_change_pending: async () => {
+    const g = t.gate();
+    await t.ws([t.entry('a.txt', 'a'), t.entry('b.txt', 'b', g.promise)]);
+    const p = openFile('b.txt');
+    await setTabMode('single');
+    g.resolve();
+    await p;
+    t.assert(openTabs.length === 1 && getActiveTab().path === 'a.txt', 'old mode result mounted');
+  },
+  workspace_generation: async () => {
+    const old = t.gate(),
+      next = t.gate();
+    await t.ws([t.entry('a.txt', 'a'), t.entry('b.txt', 'old b', old.promise)]);
+    const p = openFile('b.txt');
+    await t.ws([t.entry('a.txt', 'new a'), t.entry('b.txt', 'new b', next.promise)]);
+    const q = openFile('b.txt');
+    old.resolve();
+    await p;
+    t.assert(pendingOpenPromises.has('b.txt'), 'old cleanup deleted new promise');
+    next.resolve();
+    await q;
+    t.assert(getActiveTab().draftText === 'new b' && openTabs.length === 2, 'stale workspace');
+    const stale = ++workspaceRequest,
+      latest = ++workspaceRequest;
+    await t.ws([t.entry('c.txt', 'latest')], { request: latest });
+    await t.ws([t.entry('x.txt', 'stale')], { request: stale });
+    t.assert(workspaceFiles.has('c.txt') && !workspaceFiles.has('x.txt'), 'older workspace won');
+  },
+  loading_overlap: async () => {
+    const a = t.gate(),
+      b = t.gate();
+    const p = withLoadingBar(() => a.promise),
+      q = withLoadingBar(() => b.promise);
+    await t.until(() => loadingBarEl.classList.contains('is-active'));
+    a.resolve();
+    await p;
+    t.assert(loadingBarEl.classList.contains('is-active'), 'loading hidden early');
+    b.resolve();
+    await q;
+    t.assert(!loadingBarEl.classList.contains('is-active') && loadingCount === 0, 'loading stuck');
+  },
+  reload_and_dirty_protection: async () => {
+    const f = t.file('old');
+    await t.ws([f.entry], { writable: true });
+    let a = getActiveTab();
+    f.state.bytes = t.bytes('external');
+    await reloadTab(a);
+    t.assert(a.disposed && getActiveTab().savedText === 'external', 'reload failed');
+    a = getActiveTab();
+    t.edit(a, 'my draft');
+    f.state.bytes = t.bytes('new external');
+    let p = reloadTab(a);
+    await t.confirm(false);
+    await p;
+    t.assert(getActiveTab() === a && a.isDirty, 'cancelled reload lost draft');
+    p = reloadTab(a);
+    await t.confirm(true);
+    await p;
+    t.assert(getActiveTab().savedText === 'new external' && a.disposed, 'confirmed reload failed');
+  },
+  workspace_refresh_and_empty: async () => {
+    const a = t.file('a', { name: 'a.txt' }),
+      b = t.file('b', { name: 'b.txt' });
+    let children = [a.h, b.h];
+    const dir = {
+      kind: 'directory',
+      name: 'root',
+      async *entries() {
+        for (const h of children) yield [h.name, h];
+      },
+    };
+    await loadDirectory(dir, ++workspaceRequest);
+    await openFile('b.txt');
+    const c = t.file('c', { name: 'c.txt' });
+    children = [b.h, c.h];
+    await loadDirectory(dir, ++workspaceRequest, 'b.txt');
+    t.assert(
+      !workspaceFiles.has('a.txt') && workspaceFiles.has('c.txt') && getActiveTab().path === 'b.txt',
+      'refresh failed',
+    );
+    children = [];
+    await loadDirectory(dir, ++workspaceRequest);
+    t.assert(workspaceFiles.size === 0 && openTabs.length === 0, 'empty refresh stale');
+  },
+  workspace_refresh_cancel: async () => {
+    const a = t.file('a');
+    let children = [a.h];
+    const dir = {
+      kind: 'directory',
+      name: 'root',
+      async *entries() {
+        for (const h of children) yield [h.name, h];
+      },
+    };
+    await loadDirectory(dir, ++workspaceRequest);
+    const tab = getActiveTab();
+    t.edit(tab, 'draft');
+    children = [];
+    const p = loadDirectory(dir, ++workspaceRequest);
+    await t.confirm(false);
+    await p;
+    t.assert(
+      getActiveTab() === tab && tab.isDirty && workspaceFiles.has('a.txt'),
+      'refresh cancel lost draft',
+    );
+  },
+  enumeration_failure: async () => {
+    await t.ws([t.entry('a.txt', 'a')]);
+    const a = getActiveTab();
+    const dir = {
+      kind: 'directory',
+      name: 'broken',
+      async *entries() {
+        throw Error('denied');
+      },
+    };
+    await loadDirectory(dir, ++workspaceRequest);
+    t.assert(
+      getActiveTab() === a && workspaceFiles.has('a.txt') && t.notice().includes('denied'),
+      'failed enumeration replaced workspace',
+    );
+  },
+  oversize_before_read: async () => {
+    let read = false;
+    await t.ws([
+      {
+        rawPath: 'root/big.txt',
+        size: MAX_FILE_BYTES + 1,
+        loadBytes: async () => {
+          read = true;
+          return t.bytes('x');
+        },
+      },
+    ]);
+    t.assert(!read && openTabs.length === 0 && t.notice().includes('上限'), 'oversize loaded');
+    let called = false;
+    try {
+      await readFileBytes({
+        size: MAX_FILE_BYTES + 1,
+        arrayBuffer: async () => {
+          called = true;
+        },
+      });
+    } catch (_) {}
+    t.assert(!called, 'oversize buffer allocated');
+  },
+  tab_count_limit: async () => {
+    const entries = Array.from({ length: MAX_TABS + 1 }, (_, i) =>
+      t.entry(`${String(i).padStart(2, '0')}.txt`, String(i)),
+    );
+    await t.ws(entries);
+    for (let i = 1; i < entries.length; i++) await openFile(`${String(i).padStart(2, '0')}.txt`);
+    t.assert(openTabs.length === MAX_TABS && t.notice().includes('上限'), 'tab count unbounded');
+  },
+  csv_cell_cap_full_source: async () => {
+    const row = Array(100).fill('x').join(','),
+      text = Array(2001).fill(row).join('\n');
+    await t.ws([t.entry('data.csv', text)]);
+    const a = getActiveTab();
+    t.assert(
+      a.renderedWrapEl.querySelectorAll('td,th').length <= MAX_TABLE_CELLS &&
+        a.tabularStats.rowCount === 2001,
+      'cell cap wrong',
+    );
+    t.assert(a.renderedWrapEl.querySelector('.csv-more-bar button').disabled, 'cap not communicated');
+    a.headerEl.querySelector('.btn-action').click();
+    t.assert(a.renderedWrapEl.querySelector('pre').textContent === text, 'full source unavailable');
+  },
+  zip_valid_archive: async () => {
+    const z = new window.JSZip();
+    z.file('root/README.txt', 'zip hello');
+    z.file('root/sub/b.txt', 'zip b');
+    const b = await z.generateAsync({ type: 'uint8array', compression: 'DEFLATE' });
+    t.assert(inspectZip(b) >= 2, 'valid ZIP rejected');
+    await ingestZipFile(new File([b], 'test.zip'));
+    await openFile('README.txt');
+    t.assert(getActiveTab()?.draftText === 'zip hello', 'ZIP read failed: ' + t.notice());
+    await closeAllTabs();
+    await openFile('README.txt');
+    t.assert(getActiveTab().draftText === 'zip hello', 'ZIP reopen failed');
+  },
+  zip_metadata_traversal: async () => {
+    const z = new window.JSZip();
+    z.file('a.txt', 'small');
+    const b = await z.generateAsync({ type: 'uint8array' }),
+      v = new DataView(b.buffer),
+      c = v.getUint32(b.length - 22 + 16, true);
+    v.setUint32(c + 24, MAX_FILE_BYTES + 1, true);
+    let denied = false;
+    try {
+      inspectZip(b);
+    } catch (_) {
+      denied = true;
+    }
+    t.assert(denied, 'oversize ZIP accepted');
+    const m = new window.JSZip();
+    m.file('../bad.txt', 'bad');
+    const bad = await m.generateAsync({ type: 'uint8array' });
+    denied = false;
+    try {
+      inspectZip(bad);
+    } catch (_) {
+      denied = true;
+    }
+    t.assert(denied, 'traversal allowed');
+  },
+  zip_actual_expansion_limit: async () => {
+    let paused = false;
+    const c = {};
+    const stream = {
+      on(n, cb) {
+        c[n] = cb;
+        return this;
+      },
+      pause() {
+        paused = true;
+        return this;
+      },
+      resume() {
+        c.data(new Uint8Array(MAX_FILE_BYTES));
+        c.data(new Uint8Array(1));
+        return this;
+      },
+    };
+    let denied = false;
+    try {
+      await readZipEntry({ internalStream: () => stream });
+    } catch (_) {
+      denied = true;
+    }
+    t.assert(denied && paused, 'expansion cap failed');
+  },
+  dom_retention_focus: async () => {
+    await t.ws([t.entry('a.txt', 'SENTINEL_A_123'), t.entry('b.txt', 'SENTINEL_B_456')]);
+    const a = getActiveTab();
+    await openFile('b.txt');
+    t.assert(
+      document.body.innerText.includes('SENTINEL_A_123') &&
+        document.body.innerText.includes('SENTINEL_B_456'),
+      'background missing',
+    );
+    t.assert(
+      a.panelEl.classList.contains('is-inactive') &&
+        !a.panelEl.hasAttribute('aria-hidden') &&
+        !a.panelEl.hasAttribute('inert'),
+      'DOM retention changed',
+    );
+    t.assert(
+      [...a.panelEl.querySelectorAll('button')].every((el) => el.tabIndex === -1),
+      'inactive focusable',
+    );
+    await closeTab(a.id);
+    t.assert(!document.body.innerText.includes('SENTINEL_A_123'), 'closed content retained');
+  },
+  readonly_draft: async () => {
+    await t.ws([t.entry('a.txt', 'a')]);
+    const a = getActiveTab();
+    t.edit(a, 'draft');
+    await saveTabToDisk(a);
+    await exitEditMode(a);
+    t.assert(
+      a.isDirty && a.savedText === 'a' && a.renderedWrapEl.textContent === 'draft',
+      'readonly draft lost',
+    );
+  },
+  markdown_sanitization_and_local_image: async () => {
+    const md =
+      '# Heading\n\n**bold**\n\n[local](a.txt)\n\n![remote](https://example.invalid/img.png)\n\n![local](pixel.png)\n\n<div class="hidden" style="position:fixed;inset:0" id="app" data-file-path="a.txt">untrusted UI</div>\n\n<img src="x" onerror="window.bad=1" srcset="https://example.invalid/a.png">\n\n<script>window.bad=1</script>\n\n<a href="javascript:window.bad=1">bad</a>\n\n```js\nconst value = 1;\n```';
+    const b = Uint8Array.from(
+      atob('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+Wk3sAAAAASUVORK5CYII='),
+      (c) => c.charCodeAt(0),
+    );
+    await t.ws([
+      t.entry('README.md', md),
+      t.entry('a.txt', 'a'),
+      { rawPath: 'root/pixel.png', loadBytes: async () => b },
+    ]);
+    const body = getActiveTab().renderedWrapEl;
+    t.assert(
+      body.querySelector('h1')?.textContent === 'Heading' &&
+        body.querySelector('strong')?.textContent === 'bold',
+      'Markdown failed',
+    );
+    t.assert(
+      !body.querySelector('[style],[onerror],[srcset],[id="app"],[data-file-path],.hidden,script') &&
+        !window.bad,
+      'unsafe DOM retained',
+    );
+    t.assert(body.textContent.includes('外部画像は読み込みません'), 'external image allowed');
+    t.assert(
+      [...body.querySelectorAll('img')].every((i) => !i.getAttribute('src') || i.src.startsWith('blob:')) &&
+        body.querySelector('img[src^="blob:"]'),
+      'local image broken',
+    );
+    t.assert(
+      ![...body.querySelectorAll('a')].some((a) => a.getAttribute('href')?.startsWith('javascript:')),
+      'javascript URL',
+    );
+    t.assert(body.querySelector('.md-pre-copy'), 'code copy missing');
+    body.querySelector('a').click();
+    await t.until(() => getActiveTab().path === 'a.txt');
+  },
+  markdown_edit_mirror_focus: async () => {
+    await t.ws([
+      t.entry('README.md', '# Header\n\n[example](https://example.invalid)\n\n```js\nx\n```'),
+      t.entry('a.txt', 'a'),
+    ]);
+    const a = getActiveTab();
+    t.edit(a, '# Updated\n\n[example](https://example.invalid)\n\nNEW_SENTINEL');
+    await openFile('a.txt');
+    await t.until(() => a.renderedWrapEl.textContent.includes('NEW_SENTINEL'));
+    t.assert(document.body.innerText.includes('NEW_SENTINEL'), 'live mirror absent');
+    t.assert(
+      [...a.panelEl.querySelectorAll('button,a,[tabindex],textarea')].every(
+        (e) => e.disabled || e.tabIndex === -1,
+      ),
+      'inactive rerender focusable',
+    );
+    await openFile('README.md');
+    t.assert(
+      [...a.renderedWrapEl.querySelectorAll('button,a,[tabindex]')].every((e) => e.tabIndex === -1),
+      'editing mirror focusable',
+    );
+    await exitEditMode(a);
+    t.assert(a.renderedWrapEl.querySelector('a').tabIndex >= 0, 'focus not restored');
+  },
+  csv_empty_and_malformed: async () => {
+    t.assert(JSON.stringify(parseDelimitedTable('h\n""', ',')) === '[["h"],[""]]', 'empty quoted row lost');
+    t.assert(JSON.stringify(parseDelimitedTable('h\n\n', ',')) === '[["h"],[""]]', 'empty record lost');
+    await t.ws([t.entry('bad.csv', 'h\n"abc')]);
+    t.assert(
+      getActiveTab().renderedWrapEl.textContent.includes('解析できない') &&
+        getActiveTab().renderedWrapEl.querySelector('pre').textContent === 'h\n"abc',
+      'malformed CSV did not fall back',
+    );
+  },
+  yaml_frontmatter: () => {
+    const f = parseFrontmatter('---\ntags: ["a,b", c]\n日本語: |\n  multi\n  line\n---\n# Body');
+    t.assert(
+      f.fields[0].value[0] === 'a,b' && f.fields[1].key === '日本語' && f.body === '# Body',
+      'YAML value corrupted',
+    );
+    const bad = parseFrontmatter('---\na: &x [1]\nb: *x\n---\n# Body');
+    t.assert(bad.error && bad.body === '# Body', 'YAML alias allowed');
+  },
+  read_permission_picker: async () => {
+    let mode;
+    window.showDirectoryPicker = async (opts) => {
+      mode = opts.mode;
+      return {
+        name: 'root',
+        async *entries() {
+          const f = t.file('hello');
+          yield [f.h.name, f.h];
+        },
+      };
+    };
+    document.getElementById('btn-sidebar-open').click();
+    await t.until(() => getActiveTab()?.draftText === 'hello');
+    t.assert(mode === 'read', 'unnecessary write permission');
+  },
+  public_repo_paths: async () => {
+    const entries = [
+      t.entry('.github/workflows/ci.yml', 'name: test'),
+      t.entry('.agents/skills/example/SKILL.md', '# Skill'),
+      t.entry('.env', 'secret'),
+      t.entry('.prettierrc.json', '{}'),
+      t.entry('README.txt', 'readme'),
+    ];
+    await t.ws(entries);
+    t.assert(
+      !workspaceFiles.has('.github/workflows/ci.yml') && !workspaceFiles.has('.prettierrc.json'),
+      'developer files visible without opt-in',
+    );
+    developerFilesEl.checked = true;
+    await t.ws(entries);
+    t.assert(
+      workspaceFiles.has('.github/workflows/ci.yml') &&
+        workspaceFiles.has('.agents/skills/example/SKILL.md') &&
+        workspaceFiles.has('.prettierrc.json') &&
+        !workspaceFiles.has('.env'),
+      'developer paths not available or secret included',
+    );
+  },
+  relative_link_scope: async () => {
+    await t.ws([
+      t.entry('sub/README.md', '# Readme'),
+      t.entry('file.txt', 'root target'),
+      t.entry('sub/local.txt', 'local'),
+    ]);
+    t.assert(resolveWorkspacePath('sub/README.md', 'file.txt') === null, 'ambiguous root fallback');
+    t.assert(
+      resolveWorkspacePath('sub/README.md', '../file.txt').path === 'file.txt',
+      'relative parent broken',
+    );
+    t.assert(resolveWorkspacePath('sub/README.md', '/file.txt').path === 'file.txt', 'root link broken');
+    t.assert(resolveWorkspacePath('sub/README.md', '/../file.txt') === null, 'root traversal accepted');
+  },
+  mobile_drawer_focus: async () => {
+    if (!window.matchMedia('(max-width: 819px)').matches) return;
+    const sidebar = document.getElementById('sidebar');
+    t.assert(sidebar.inert, 'closed drawer focusable');
+    document.getElementById('btn-mobile-menu').click();
+    t.assert(!sidebar.inert && sidebar.contains(document.activeElement), 'drawer focus not moved');
+    document.getElementById('drawer-backdrop').click();
+    t.assert(sidebar.inert && document.activeElement.id === 'btn-mobile-menu', 'drawer focus not restored');
+  },
+  download_draft: async () => {
+    await t.ws([t.entry('a.txt', 'old')]);
+    const a = getActiveTab();
+    t.edit(a, 'new');
+    let blob, name;
+    const originalUrl = URL.createObjectURL,
+      originalClick = HTMLAnchorElement.prototype.click;
+    try {
+      URL.createObjectURL = (b) => {
+        blob = b;
+        return 'blob:diagnostic';
+      };
+      HTMLAnchorElement.prototype.click = function () {
+        name = this.download;
+      };
+      downloadDraft(a);
+      t.assert(
+        name === 'a.txt' && (await blob.text()) === 'new' && a.isDirty && a.savedText === 'old',
+        'download changed disk state or bytes',
+      );
+    } finally {
+      URL.createObjectURL = originalUrl;
+      HTMLAnchorElement.prototype.click = originalClick;
+    }
+  },
+  clipboard_failure: async () => {
+    const desc = Object.getOwnPropertyDescriptor(navigator, 'clipboard'),
+      original = document.execCommand;
+    try {
+      Object.defineProperty(navigator, 'clipboard', {
+        configurable: true,
+        value: {
+          writeText: async () => {
+            throw Error('denied');
+          },
+        },
+      });
+      document.execCommand = () => false;
+      const btn = document.createElement('button');
+      btn.textContent = 'コピー';
+      await copyText('text', btn);
+      t.assert(
+        btn.textContent === 'コピー' && t.notice().includes('できません'),
+        'copy failure reported as success',
+      );
+    } finally {
+      if (desc) Object.defineProperty(navigator, 'clipboard', desc);
+      else delete navigator.clipboard;
+      document.execCommand = original;
+    }
+  },
 };
-Object.defineProperty(window, "__lfvRegression", { value: Object.freeze(regressionCases) });
+Object.defineProperty(window, '__lfvRegression', { value: Object.freeze(regressionCases) });

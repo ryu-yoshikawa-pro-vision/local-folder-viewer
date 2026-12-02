@@ -3,7 +3,9 @@ import assert from 'node:assert/strict';
 import { parseFrontmatter } from '../src/parsers.js';
 
 test('YAML frontmatter supports quoted commas, Unicode and nesting', () => {
-  const result = parseFrontmatter('---\ntags: ["a,b", c]\n日本語: |\n  multi\n  line\nnested: {a: true}\n---\n# Body');
+  const result = parseFrontmatter(
+    '---\ntags: ["a,b", c]\n日本語: |\n  multi\n  line\nnested: {a: true}\n---\n# Body',
+  );
   assert.deepEqual(result.fields[0].value, ['a,b', 'c']);
   assert.equal(result.fields[1].value, 'multi\nline\n');
   assert.equal(result.fields[2].value, '{"a":true}');

@@ -33,15 +33,29 @@ for (const [name, entry, license] of specs) {
   if (entry) vendorHtml += `${addScript(await read(`node_modules/${name}/${entry}`), name)}\n`;
   let licenseText;
   for (const candidate of new Set([license, 'LICENSE', 'LICENSE.md', 'LICENSE.txt', 'LICENSE.markdown'])) {
-    try { licenseText = await read(`node_modules/${name}/${candidate}`); break; } catch (_) { /* next */ }
+    try {
+      licenseText = await read(`node_modules/${name}/${candidate}`);
+      break;
+    } catch (_) {
+      /* next */
+    }
   }
   if (!licenseText) throw new Error(`${name}: LICENSEが見つかりません。`);
   notices.push(`${name} ${pkg.version} (${pkg.license})\n${licenseText}`);
 }
 const source = await read('src/app.js');
 const bundled = await build({
-  stdin: { contents: testBuild ? `${source}\n${await read('tests/browser-cases.js')}` : source, resolveDir: resolve(root, 'src'), sourcefile: 'app.js' },
-  bundle: true, platform: 'browser', format: 'iife', target: 'es2022', write: false, legalComments: 'inline',
+  stdin: {
+    contents: testBuild ? `${source}\n${await read('tests/browser-cases.js')}` : source,
+    resolveDir: resolve(root, 'src'),
+    sourcefile: 'app.js',
+  },
+  bundle: true,
+  platform: 'browser',
+  format: 'iife',
+  target: 'es2022',
+  write: false,
+  legalComments: 'inline',
 });
 const appHtml = addScript(bundled.outputFiles[0].text, 'app.js');
 const css = await read('src/styles.css');
@@ -50,7 +64,10 @@ const hashes = scripts.map((text) => `'sha256-${createHash('sha256').update(text
 const csp = `default-src 'none'; script-src ${hashes.join(' ')}; style-src 'unsafe-inline'; img-src blob:; font-src 'none'; connect-src 'none'; object-src 'none'; frame-src 'none'; base-uri 'none'; form-action 'none'; worker-src 'none'`;
 let html = await read('src/index.html');
 for (const [marker, value] of [
-  ['<!-- BUILD_CSP -->', `<meta http-equiv="Content-Security-Policy" content="${csp}">\n  <meta name="referrer" content="no-referrer">`],
+  [
+    '<!-- BUILD_CSP -->',
+    `<meta http-equiv="Content-Security-Policy" content="${csp}">\n  <meta name="referrer" content="no-referrer">`,
+  ],
   ['<!-- BUILD_VENDOR -->', vendorHtml],
   ['<!-- BUILD_STYLE -->', `<style>${css}</style>`],
   ['<!-- BUILD_APP -->', appHtml],
@@ -65,7 +82,8 @@ await rm(out, { recursive: true, force: true });
 await mkdir(out, { recursive: true });
 await writeFile(resolve(out, 'index.html'), html);
 if (!testBuild) {
-  if (html.includes('__lfvRegression') || html.includes('data-test-build')) throw new Error('テスト専用コードが正式版に含まれています。');
+  if (html.includes('__lfvRegression') || html.includes('data-test-build'))
+    throw new Error('テスト専用コードが正式版に含まれています。');
   await writeFile(resolve(out, 'local-folder-viewer.html'), html);
   await writeFile(resolve(out, 'THIRD_PARTY_NOTICES.txt'), notices.join('\n\n'));
   await writeFile(resolve(out, 'LICENSE.txt'), await read('LICENSE'));

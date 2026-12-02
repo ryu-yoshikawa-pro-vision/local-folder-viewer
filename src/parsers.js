@@ -11,8 +11,15 @@ export function parseFrontmatter(rawText) {
     if (doc.errors.length || doc.warnings.length) throw new Error('非対応または不正なYAML');
     const data = doc.toJS({ maxAliasCount: 0, mapAsMap: true });
     if (!(data instanceof Map)) throw new Error('マッピングではありません');
-    const display = (value) => typeof value === 'string' ? value : JSON.stringify(value, (_key, item) => item instanceof Map ? Object.fromEntries(item) : item) ?? String(value);
-    const fields = Array.from(data, ([key, value]) => ({ key: display(key), value: Array.isArray(value) ? value.map(display) : display(value) }));
+    const display = (value) =>
+      typeof value === 'string'
+        ? value
+        : (JSON.stringify(value, (_key, item) => (item instanceof Map ? Object.fromEntries(item) : item)) ??
+          String(value));
+    const fields = Array.from(data, ([key, value]) => ({
+      key: display(key),
+      value: Array.isArray(value) ? value.map(display) : display(value),
+    }));
     return { fields, body: normalized.slice(match[0].length), error: null };
   } catch (_) {
     // Show the original metadata verbatim rather than silently dropping or misinterpreting it.

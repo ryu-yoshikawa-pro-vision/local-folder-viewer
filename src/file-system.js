@@ -1,4 +1,12 @@
-import { IGNORED_DIRS, IGNORED_FILES, ALLOWED_DOTFILES, ALLOWED_DOTDIRS, MAX_ZIP_EXPANDED_BYTES, MAX_FILE_BYTES, MAX_FILES } from "./constants.js";
+import {
+  IGNORED_DIRS,
+  IGNORED_FILES,
+  ALLOWED_DOTFILES,
+  ALLOWED_DOTDIRS,
+  MAX_ZIP_EXPANDED_BYTES,
+  MAX_FILE_BYTES,
+  MAX_FILES,
+} from './constants.js';
 
 export function formatBytes(bytes) {
   if (!Number.isFinite(bytes) || bytes < 0) return '0 B';
@@ -16,14 +24,21 @@ export function getExt(filename) {
 }
 
 export function isIgnoredDirName(name, includeDeveloperFiles = false) {
-  return !name || IGNORED_DIRS.has(name) || (name.startsWith('.') && !(includeDeveloperFiles && ALLOWED_DOTDIRS.has(name)));
+  return (
+    !name ||
+    IGNORED_DIRS.has(name) ||
+    (name.startsWith('.') && !(includeDeveloperFiles && ALLOWED_DOTDIRS.has(name)))
+  );
 }
 
 export function isIgnoredFileName(name, includeDeveloperFiles = false) {
   if (!name || IGNORED_FILES.has(name)) return true;
   if (name.startsWith('.')) {
     const lower = name.toLowerCase();
-    return !['.gitignore', '.env.example', '.editorconfig'].includes(lower) && !(includeDeveloperFiles && ALLOWED_DOTFILES.has(lower));
+    return (
+      !['.gitignore', '.env.example', '.editorconfig'].includes(lower) &&
+      !(includeDeveloperFiles && ALLOWED_DOTFILES.has(lower))
+    );
   }
   if (name === 'settings.local.json') return true;
   return false;
@@ -109,19 +124,19 @@ export function decodeTextMetadata(bytes) {
   // TextDecoder already strips a leading BOM. Never strip a second U+FEFF.
   const text = rawText.replace(/\r\n|\r/g, '\n');
   const hasControlBytes = /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/.test(text);
-  const canSave = safe && !mixedEol && !hasControlBytes && bytesEqual(bytes, encodeTextForDisk(text, eol, hadBom));
+  const canSave =
+    safe && !mixedEol && !hasControlBytes && bytesEqual(bytes, encodeTextForDisk(text, eol, hadBom));
   return { text, hadBom, eol, encoding, mixedEol, canSave };
 }
-
 
 export function encodeTextForDisk(normalizedText, eol, hadBom) {
   const targetText = eol === '\r\n' ? normalizedText.replace(/\n/g, '\r\n') : normalizedText;
   const bodyBytes = new TextEncoder().encode(targetText);
   if (!hadBom) return bodyBytes;
   const out = new Uint8Array(bodyBytes.length + 3);
-  out[0] = 0xEF;
-  out[1] = 0xBB;
-  out[2] = 0xBF;
+  out[0] = 0xef;
+  out[1] = 0xbb;
+  out[2] = 0xbf;
   out.set(bodyBytes, 3);
   return out;
 }
@@ -130,34 +145,62 @@ export function inspectZip(bytes) {
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   let end = -1;
   for (let i = bytes.length - 22; i >= Math.max(0, bytes.length - 65557); i--) {
-    if (view.getUint32(i, true) === 0x06054b50 && i + 22 + view.getUint16(i + 20, true) === bytes.length) { end = i; break; }
+    if (view.getUint32(i, true) === 0x06054b50 && i + 22 + view.getUint16(i + 20, true) === bytes.length) {
+      end = i;
+      break;
+    }
   }
   if (end < 0) throw new Error('ZIP中央ディレクトリが見つかりません。');
   const count = view.getUint16(end + 10, true);
   const size = view.getUint32(end + 12, true);
   const offset = view.getUint32(end + 16, true);
-  if (view.getUint16(end + 4, true) || view.getUint16(end + 6, true) || count !== view.getUint16(end + 8, true) || count === 65535 || count > MAX_FILES || offset + size !== end) throw new Error('非対応のZIP形式または項目数です。');
+  if (
+    view.getUint16(end + 4, true) ||
+    view.getUint16(end + 6, true) ||
+    count !== view.getUint16(end + 8, true) ||
+    count === 65535 ||
+    count > MAX_FILES ||
+    offset + size !== end
+  )
+    throw new Error('非対応のZIP形式または項目数です。');
   let pos = offset;
   let total = 0;
   const names = new Set();
   for (let i = 0; i < count; i++) {
-    if (pos + 46 > end || view.getUint32(pos, true) !== 0x02014b50) throw new Error('ZIP中央ディレクトリが不正です。');
+    if (pos + 46 > end || view.getUint32(pos, true) !== 0x02014b50)
+      throw new Error('ZIP中央ディレクトリが不正です。');
     const expanded = view.getUint32(pos + 24, true);
     const compressed = view.getUint32(pos + 20, true);
     const nameLength = view.getUint16(pos + 28, true);
     const extraLength = view.getUint16(pos + 30, true);
     const commentLength = view.getUint16(pos + 32, true);
     const localOffset = view.getUint32(pos + 42, true);
-    if (view.getUint16(pos + 8, true) & 1 || localOffset + 30 > offset || compressed > bytes.length || view.getUint32(localOffset, true) !== 0x04034b50) throw new Error('暗号化または不正なZIPです。');
-    if (pos + 46 + nameLength + extraLength + commentLength > end) throw new Error('ZIP中央ディレクトリが不正です。');
+    if (
+      view.getUint16(pos + 8, true) & 1 ||
+      localOffset + 30 > offset ||
+      compressed > bytes.length ||
+      view.getUint32(localOffset, true) !== 0x04034b50
+    )
+      throw new Error('暗号化または不正なZIPです。');
+    if (pos + 46 + nameLength + extraLength + commentLength > end)
+      throw new Error('ZIP中央ディレクトリが不正です。');
     const localNameLength = view.getUint16(localOffset + 26, true);
     const localExtraLength = view.getUint16(localOffset + 28, true);
     const dataOffset = localOffset + 30 + localNameLength + localExtraLength;
-    if (dataOffset + compressed > offset || localNameLength !== nameLength) throw new Error('ZIPローカルヘッダーが不正です。');
+    if (dataOffset + compressed > offset || localNameLength !== nameLength)
+      throw new Error('ZIPローカルヘッダーが不正です。');
     const centralName = bytes.subarray(pos + 46, pos + 46 + nameLength);
-    if (!bytesEqual(centralName, bytes.subarray(localOffset + 30, localOffset + 30 + localNameLength))) throw new Error('ZIPファイル名が一致しません。');
+    if (!bytesEqual(centralName, bytes.subarray(localOffset + 30, localOffset + 30 + localNameLength)))
+      throw new Error('ZIPファイル名が一致しません。');
     const nameKey = Array.from(centralName, (b) => String.fromCharCode(b)).join('');
-    if (names.has(nameKey) || nameKey.startsWith('/') || nameKey.includes('\\') || nameKey.split('/').includes('..') || /^[a-z]:/i.test(nameKey)) throw new Error('ZIP内に重複または不正なパスがあります。');
+    if (
+      names.has(nameKey) ||
+      nameKey.startsWith('/') ||
+      nameKey.includes('\\') ||
+      nameKey.split('/').includes('..') ||
+      /^[a-z]:/i.test(nameKey)
+    )
+      throw new Error('ZIP内に重複または不正なパスがあります。');
     names.add(nameKey);
     assertSize(expanded, MAX_FILE_BYTES, 'ZIP内ファイルの展開サイズ');
     total += expanded;
@@ -186,17 +229,27 @@ export function readZipEntry(zipObj) {
       }
       chunks.push(chunk);
     });
-    stream.on('error', (err) => { if (!done) { done = true; reject(err); } });
+    stream.on('error', (err) => {
+      if (!done) {
+        done = true;
+        reject(err);
+      }
+    });
     stream.on('end', () => {
       if (done) return;
       done = true;
       const bytes = new Uint8Array(size);
       let offset = 0;
-      for (const chunk of chunks) { bytes.set(chunk, offset); offset += chunk.byteLength; }
+      for (const chunk of chunks) {
+        bytes.set(chunk, offset);
+        offset += chunk.byteLength;
+      }
       resolve(bytes);
     });
     stream.resume();
   });
 }
 
-export function decodeTextBytes(bytes) { return decodeTextMetadata(bytes).text; }
+export function decodeTextBytes(bytes) {
+  return decodeTextMetadata(bytes).text;
+}

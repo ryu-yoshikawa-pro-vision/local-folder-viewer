@@ -2,20 +2,20 @@
 /* 1. Design Tokens — Mineral Paper & Deep Pine Ink                      */
 /* ===================================================================== */
 :root {
-  --bg-page: #FAFBFA;
-  --bg-sidebar: #F1F3F1;
-  --bg-surface: #FFFFFF;
-  --bg-code: #E7ECE9;
-  --ink: #18201E;
-  --ink-secondary: #52605C;
-  --ink-muted: #7A8783;
-  --accent: #155E59;
-  --accent-hover: #0F4A46;
+  --bg-page: #fafbfa;
+  --bg-sidebar: #f1f3f1;
+  --bg-surface: #ffffff;
+  --bg-code: #e7ece9;
+  --ink: #18201e;
+  --ink-secondary: #52605c;
+  --ink-muted: #7a8783;
+  --accent: #155e59;
+  --accent-hover: #0f4a46;
   --accent-soft: rgba(21, 94, 89, 0.08);
-  --border: #DCE2DF;
-  --border-strong: #C5CECA;
-  --danger: #9B2C2C;
-  --danger-bg: #FDF3F3;
+  --border: #dce2df;
+  --border-strong: #c5ceca;
+  --danger: #9b2c2c;
+  --danger-bg: #fdf3f3;
 
   --font-sans: 'IBM Plex Sans JP', 'Hiragino Sans', 'BIZ UDPGothic', 'Yu Gothic UI', 'Meiryo', sans-serif;
   --font-mono: 'IBM Plex Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
@@ -123,8 +123,12 @@ button {
 }
 
 @keyframes loadingSlide {
-  0% { transform: translateX(-100%); }
-  100% { transform: translateX(300%); }
+  0% {
+    transform: translateX(-100%);
+  }
+  100% {
+    transform: translateX(300%);
+  }
 }
 
 /* ===================================================================== */
@@ -168,7 +172,10 @@ button {
   background: var(--bg-surface);
   border: 1px solid var(--border-strong);
   border-radius: 4px;
-  transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease;
+  transition:
+    background-color 120ms ease,
+    border-color 120ms ease,
+    color 120ms ease;
 }
 
 .sidebar-header .btn-open-folder {
@@ -203,14 +210,16 @@ button {
   background: transparent;
   border-radius: 3px;
   line-height: 1.35;
-  transition: background-color 100ms ease, color 100ms ease;
+  transition:
+    background-color 100ms ease,
+    color 100ms ease;
 }
 
 .mode-switch-btn:hover {
   color: var(--ink);
 }
 
-.mode-switch-btn[aria-pressed="true"] {
+.mode-switch-btn[aria-pressed='true'] {
   background: var(--bg-page);
   color: var(--accent);
   font-weight: 600;
@@ -311,7 +320,9 @@ button {
   background: transparent;
   text-align: left;
   line-height: 1.4;
-  transition: background-color 100ms ease, color 100ms ease;
+  transition:
+    background-color 100ms ease,
+    color 100ms ease;
 }
 
 .tree-dir-btn {
@@ -335,7 +346,7 @@ button {
   background: rgba(21, 94, 89, 0.06);
 }
 
-.tree-file-btn[aria-current="page"] {
+.tree-file-btn[aria-current='page'] {
   background: var(--accent-soft);
   color: var(--accent);
   font-weight: 500;
@@ -349,7 +360,7 @@ button {
   color: var(--ink-muted);
 }
 
-.tree-file-btn[aria-current="page"] .tree-icon {
+.tree-file-btn[aria-current='page'] .tree-icon {
   color: var(--accent);
 }
 
@@ -380,7 +391,7 @@ button {
   height: 7px;
   flex: 0 0 7px;
   border-radius: 50%;
-  background: #B45309;
+  background: #b45309;
 }
 
 /* Mobile Top Bar (< 820px only) */
@@ -456,7 +467,9 @@ button {
   border-right: 1px solid var(--border);
   border-top: 2px solid transparent;
   color: var(--ink-secondary);
-  transition: background-color 100ms ease, color 100ms ease;
+  transition:
+    background-color 100ms ease,
+    color 100ms ease;
 }
 
 .tab-item:hover {
@@ -524,7 +537,7 @@ button {
   flex: 0 0 auto;
   font-size: 10px;
   line-height: 1;
-  color: #B45309;
+  color: #b45309;
   margin-left: 2px;
 }
 
@@ -543,7 +556,10 @@ button {
   font-size: 14px;
   line-height: 1;
   opacity: 0.65;
-  transition: background-color 100ms ease, color 100ms ease, opacity 100ms ease;
+  transition:
+    background-color 100ms ease,
+    color 100ms ease,
+    opacity 100ms ease;
 }
 
 .tab-item:hover .tab-close-btn,
@@ -584,7 +600,9 @@ button {
   font-weight: 500;
   color: var(--ink-secondary);
   white-space: nowrap;
-  transition: background-color 100ms ease, color 100ms ease;
+  transition:
+    background-color 100ms ease,
+    color 100ms ease;
 }
 
 .btn-close-all:hover {
@@ -606,7 +624,7 @@ button {
 .notice-banner {
   padding: 9px 20px;
   background: var(--danger-bg);
-  border-bottom: 1px solid #EBC8C8;
+  border-bottom: 1px solid #ebc8c8;
   color: var(--danger);
   font-size: 13.5px;
   display: flex;
@@ -616,8 +634,8 @@ button {
 }
 
 .notice-banner.is-info {
-  background: #EDF5F4;
-  border-bottom-color: #BBD4D1;
+  background: #edf5f4;
+  border-bottom-color: #bbd4d1;
   color: var(--accent);
 }
 
@@ -637,9 +655,9 @@ button {
 
 .confirm-bar {
   padding: 9px 20px;
-  background: #FEF8EE;
-  border-bottom: 1px solid #EBD5B3;
-  color: #7C3E0B;
+  background: #fef8ee;
+  border-bottom: 1px solid #ebd5b3;
+  color: #7c3e0b;
   font-size: 13.5px;
   display: flex;
   flex-wrap: wrap;
@@ -659,7 +677,7 @@ button {
   padding: 4px 11px;
   font-size: 12.5px;
   font-weight: 600;
-  color: #FFFFFF;
+  color: #ffffff;
   background: var(--danger);
   border: 1px solid var(--danger);
   border-radius: 4px;
@@ -814,7 +832,9 @@ button {
   line-height: 1.45;
   padding: 5px 0 5px 10px;
   word-break: break-word;
-  transition: color 100ms ease, border-color 100ms ease;
+  transition:
+    color 100ms ease,
+    border-color 100ms ease;
 }
 
 .toc-btn:hover {
@@ -889,11 +909,13 @@ button {
   padding: 8px 16px;
   font-size: 14px;
   font-weight: 500;
-  color: #FFFFFF;
+  color: #ffffff;
   background: var(--accent);
   border: 1px solid var(--accent);
   border-radius: 4px;
-  transition: background-color 120ms ease, border-color 120ms ease;
+  transition:
+    background-color 120ms ease,
+    border-color 120ms ease;
 }
 
 .btn-primary:hover {
@@ -909,7 +931,10 @@ button {
   background: var(--bg-surface);
   border: 1px solid var(--border-strong);
   border-radius: 4px;
-  transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease;
+  transition:
+    background-color 120ms ease,
+    border-color 120ms ease,
+    color 120ms ease;
 }
 
 .btn-secondary:hover {
@@ -981,9 +1006,9 @@ button {
   padding: 1px 6px;
   font-size: 11px;
   font-weight: 600;
-  color: #9A4409;
-  background: #FEF3E2;
-  border: 1px solid #EBD0A7;
+  color: #9a4409;
+  background: #fef3e2;
+  border: 1px solid #ebd0a7;
   border-radius: 3px;
   line-height: 1.4;
 }
@@ -1012,7 +1037,10 @@ button {
   background: var(--bg-surface);
   border: 1px solid var(--border-strong);
   border-radius: 4px;
-  transition: background-color 100ms ease, border-color 100ms ease, color 100ms ease;
+  transition:
+    background-color 100ms ease,
+    border-color 100ms ease,
+    color 100ms ease;
   user-select: none;
 }
 
@@ -1030,9 +1058,11 @@ button {
   font-weight: 500;
   color: var(--danger);
   background: var(--bg-surface);
-  border: 1px solid #DFB8B8;
+  border: 1px solid #dfb8b8;
   border-radius: 4px;
-  transition: background-color 100ms ease, border-color 100ms ease;
+  transition:
+    background-color 100ms ease,
+    border-color 100ms ease;
   user-select: none;
 }
 
@@ -1045,11 +1075,14 @@ button {
   padding: 4px 12px;
   font-size: 12px;
   font-weight: 600;
-  color: #FFFFFF;
+  color: #ffffff;
   background: var(--accent);
   border: 1px solid var(--accent);
   border-radius: 4px;
-  transition: background-color 100ms ease, border-color 100ms ease, opacity 100ms ease;
+  transition:
+    background-color 100ms ease,
+    border-color 100ms ease,
+    opacity 100ms ease;
   user-select: none;
 }
 
@@ -1153,7 +1186,9 @@ button {
   background: var(--bg-surface);
   border: 1px solid var(--accent);
   border-radius: 3px;
-  transition: background-color 100ms ease, color 100ms ease;
+  transition:
+    background-color 100ms ease,
+    color 100ms ease;
 }
 
 .fm-file-chip:hover {
@@ -1247,7 +1282,7 @@ button {
   margin-bottom: 6px;
 }
 
-.md-body li > input[type="checkbox"] {
+.md-body li > input[type='checkbox'] {
   margin-right: 7px;
   accent-color: var(--accent);
   vertical-align: middle;
@@ -1521,7 +1556,7 @@ button {
 }
 .hljs-comment,
 .hljs-quote {
-  color: #5D6D69;
+  color: #5d6d69;
   font-style: italic;
 }
 .hljs-keyword,
@@ -1529,20 +1564,20 @@ button {
 .hljs-built_in,
 .hljs-doctag,
 .hljs-meta .hljs-keyword {
-  color: #155E59;
+  color: #155e59;
   font-weight: 500;
 }
 .hljs-string,
 .hljs-regexp,
 .hljs-addition,
 .hljs-template-variable {
-  color: #8A2444;
+  color: #8a2444;
 }
 .hljs-title,
 .hljs-title.function_,
 .hljs-title.class_,
 .hljs-section {
-  color: #1B4978;
+  color: #1b4978;
 }
 .hljs-number,
 .hljs-literal,
@@ -1551,7 +1586,7 @@ button {
 .hljs-attribute,
 .hljs-symbol,
 .hljs-bullet {
-  color: #84450E;
+  color: #84450e;
 }
 .hljs-name,
 .hljs-tag,
@@ -1559,10 +1594,10 @@ button {
 .hljs-selector-class,
 .hljs-selector-id,
 .hljs-type {
-  color: #1D5651;
+  color: #1d5651;
 }
 .hljs-deletion {
-  color: #9B2C2C;
+  color: #9b2c2c;
 }
 .hljs-emphasis {
   font-style: italic;
@@ -1662,7 +1697,17 @@ button {
   }
 }
 
-#btn-download-app { text-decoration: none; text-align: center; }
+#btn-download-app {
+  text-decoration: none;
+  text-align: center;
+}
 
-.developer-files-label { font-size: 12px; display: flex; align-items: flex-start; gap: 4px; }
-.developer-files-label input { margin-top: 4px; }
+.developer-files-label {
+  font-size: 12px;
+  display: flex;
+  align-items: flex-start;
+  gap: 4px;
+}
+.developer-files-label input {
+  margin-top: 4px;
+}

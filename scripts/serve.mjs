@@ -21,10 +21,21 @@ const routes = new Map([
 if (testMode) routes.set('/__test/', 'test-build/index.html');
 createServer(async (req, res) => {
   const path = routes.get(new URL(req.url || '/', 'http://localhost').pathname);
-  if (!path || !['GET', 'HEAD'].includes(req.method)) { res.writeHead(404); res.end(); return; }
+  if (!path || !['GET', 'HEAD'].includes(req.method)) {
+    res.writeHead(404);
+    res.end();
+    return;
+  }
   try {
     const body = await readFile(resolve(root, path));
-    res.writeHead(200, { 'Content-Type': path.endsWith('.html') ? 'text/html; charset=utf-8' : 'text/plain; charset=utf-8', 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' });
+    res.writeHead(200, {
+      'Content-Type': path.endsWith('.html') ? 'text/html; charset=utf-8' : 'text/plain; charset=utf-8',
+      'Cache-Control': 'no-store',
+      'X-Content-Type-Options': 'nosniff',
+    });
     res.end(req.method === 'HEAD' ? undefined : body);
-  } catch (_) { res.writeHead(404); res.end('Build the application first.'); }
+  } catch (_) {
+    res.writeHead(404);
+    res.end('Build the application first.');
+  }
 }).listen(port, '127.0.0.1', () => console.log(`http://127.0.0.1:${port}/local-folder-viewer/`));

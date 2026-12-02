@@ -49,6 +49,6 @@ export function countLines(text) {
 }
 
 export function computeByteLength(text, eol, hadBom) {
-  const newlineExtra = eol === '\r\n' ? (countLines(text) - 1) : 0;
+  const newlineExtra = eol === '\r\n' ? countLines(text) - 1 : 0;
   return new TextEncoder().encode(text).byteLength + newlineExtra + (hadBom ? 3 : 0);
 }
