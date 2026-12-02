@@ -39,3 +39,8 @@ test('CSV record boundaries and escaped quotes', () => {
   assert.throws(() => parseDelimitedTable('a\n"b', ','));
   assert.throws(() => parseDelimitedTable('a\n"b"c', ','));
 });
+
+test('CSV parser rejects excessive rows and columns before retaining them', () => {
+  assert.throws(() => parseDelimitedTable('\n'.repeat(100001), ','), /上限/);
+  assert.throws(() => parseDelimitedTable(','.repeat(1000), ','), /上限/);
+});

@@ -38,5 +38,9 @@
   "relative_link_scope",
   "mobile_drawer_focus",
   "download_draft",
-  "clipboard_failure"
+  "clipboard_failure",
+  "zip_crc_mismatch",
+  "reload_blocks_save",
+  "markdown_image_cache_cleanup",
+  "csv_parse_limits"
 ]

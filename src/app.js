@@ -264,6 +264,16 @@ function getTabBlobUrl(tab, keyPath, bytes, mimeType) {
   return url;
 }
 
+function releaseTabImages(tab) {
+  for (const url of tab.blobUrls.values()) URL.revokeObjectURL(url);
+  tab.blobUrls.clear();
+  tab.imageBytes = 0;
+}
+
+function retainedTabBytes() {
+  return openTabs.reduce((sum, tab) => sum + tab.currentByteLength + (tab.imageBytes || 0), 0);
+}
+
 function revokeTabResources(tab) {
   if (!tab) return;
   tab.disposed = true;
@@ -272,12 +282,7 @@ function revokeTabResources(tab) {
     clearTimeout(tab.mirrorTimer);
     tab.mirrorTimer = null;
   }
-  for (const url of tab.blobUrls.values()) {
-    try {
-      URL.revokeObjectURL(url);
-    } catch (_) {}
-  }
-  tab.blobUrls.clear();
+  releaseTabImages(tab);
   if (tab.panelEl && tab.panelEl.parentNode) {
     tab.panelEl.parentNode.removeChild(tab.panelEl);
   }
@@ -1228,6 +1233,7 @@ function buildTocAndScrollSpy(tab) {
 
 async function renderMarkdownBodyInto(tab, entry, text, container) {
   const renderSeq = ++tab.renderSeq;
+  releaseTabImages(tab);
   const frag = document.createDocumentFragment();
 
   const { fields, body, error } = parseFrontmatter(text);
@@ -1497,6 +1503,7 @@ async function renderMarkdownBodyInto(tab, entry, text, container) {
         continue;
       }
       const imgBytes = await imgEntry.loadBytes();
+      if (tab.disposed || renderSeq !== tab.renderSeq || tab.epoch !== workspaceEpoch) return;
       assertSize(imgBytes.byteLength, MAX_FILE_BYTES, '画像サイズ');
       const previous = tab.imageBytes || 0;
       assertSize(previous + imgBytes.byteLength, MAX_FILE_BYTES, 'タブ内画像合計');
@@ -1509,7 +1516,6 @@ async function renderMarkdownBodyInto(tab, entry, text, container) {
         'タブ合計サイズ',
       );
       tab.imageBytes = previous + imgBytes.byteLength;
-      if (tab.disposed || renderSeq !== tab.renderSeq || tab.epoch !== workspaceEpoch) return;
       img.src = getTabBlobUrl(tab, imgEntry.path, imgBytes, mime);
     } catch (_) {
       img.replaceWith(document.createTextNode(`[画像を表示できません: ${img.alt || src}]`));
@@ -1525,7 +1531,9 @@ async function renderEditableTabView(tab) {
   tab.currentByteLength = byteLen;
   const limit =
     tab.kind === 'markdown' ? MAX_MARKDOWN_BYTES : tab.kind === 'tabular' ? MAX_TABLE_BYTES : MAX_TEXT_BYTES;
-  if (byteLen > limit) {
+  if (byteLen > limit || (openTabs.includes(tab) && retainedTabBytes() > MAX_TAB_BYTES)) {
+    tab.renderSeq++;
+    releaseTabImages(tab);
     tab.renderedWrapEl.textContent = '表示上限を超えています。編集内容は保持されています。';
     tab.headings = [];
     return;
@@ -1652,7 +1660,7 @@ function renderEditableTabHeader(tab) {
       saveBtn.type = 'button';
       saveBtn.className = 'btn-save';
       saveBtn.title = '上書き保存 (Ctrl+S)';
-      saveBtn.disabled = Boolean(tab.isSaving || !tab.isDirty || !hasHandle);
+      saveBtn.disabled = Boolean(tab.isSaving || tab.isReloading || !tab.isDirty || !hasHandle);
       saveBtn.textContent = tab.isSaving ? '保存中...' : '保存';
       saveBtn.addEventListener('click', () => saveTabToDisk(tab));
       metaEl.appendChild(saveBtn);
@@ -1707,7 +1715,7 @@ function renderEditableTabHeader(tab) {
     saveBtn.type = 'button';
     saveBtn.className = 'btn-save';
     saveBtn.title = '上書き保存 (Ctrl+S)';
-    saveBtn.disabled = Boolean(tab.isSaving || !tab.isDirty || !hasHandle);
+    saveBtn.disabled = Boolean(tab.isSaving || tab.isReloading || !tab.isDirty || !hasHandle);
     saveBtn.textContent = tab.isSaving ? '保存中...' : '保存';
     saveBtn.addEventListener('click', () => saveTabToDisk(tab));
     metaEl.appendChild(saveBtn);
@@ -1847,6 +1855,9 @@ function ensureEditorTextareaMounted(tab) {
       renderTabBar();
       renderTree();
     }
+    if (retainedTabBytes() > MAX_TAB_BYTES) {
+      showNotice('タブ合計サイズが上限を超えました。編集内容は保持され、プレビュー更新を制限します。');
+    }
     scheduleLiveDomMirrorUpdate(tab);
   };
 
@@ -1947,6 +1958,10 @@ async function revertTabDraft(tab) {
 
 async function saveTabToDisk(tab) {
   if (!tab || tab.disposed || !tab.editable || tab.isSaving || !tab.isDirty) return;
+  if (tab.isReloading) {
+    showNotice('再読み込みが完了してから保存してください。');
+    return;
+  }
   const entry = workspaceFiles.get(tab.path);
   if (!entry?.fileHandle || !tab.canSave) {
     showNotice(
@@ -2037,6 +2052,7 @@ async function reloadTab(tab) {
   const entry = workspaceFiles.get(tab.path);
   if (!entry?.fileHandle || tab.disposed || tab.isSaving || tab.isReloading) return;
   tab.isReloading = true;
+  renderEditableTabHeader(tab);
   const generation = openGeneration;
   const selection = selectionGeneration;
   try {
@@ -2055,7 +2071,8 @@ async function reloadTab(tab) {
         '未保存の編集を破棄してディスクから再読み込みしますか？',
         '破棄して再読み込み',
         valid,
-      ))
+      )) ||
+      !valid()
     ) {
       revokeTabResources(replacement);
       return;
@@ -2083,6 +2100,7 @@ async function reloadTab(tab) {
     showNotice(`再読み込みに失敗しました: ${err.message}`);
   } finally {
     tab.isReloading = false;
+    if (!tab.disposed) renderEditableTabHeader(tab);
   }
 }
 
@@ -2324,6 +2342,10 @@ async function openFile(relPath, targetHash = '') {
       activateTab(inflight.id, { targetHash });
     return;
   }
+  if (mode === 'multi' && retainedTabBytes() >= MAX_TAB_BYTES) {
+    showNotice('タブ合計サイズが上限に達しています。保存・ダウンロード後にタブを閉じてください。');
+    return;
+  }
   if (mode === 'multi' && openTabs.length + pendingOpenPromises.size >= MAX_TABS) {
     showNotice(`タブ数の上限（${MAX_TABS}件）に達しています。`);
     return;
@@ -2479,7 +2501,8 @@ async function ingestZipFile(zipFile, request = ++workspaceRequest) {
     try {
       assertSize(zipFile.size, MAX_ZIP_BYTES, 'ZIPサイズ');
       const bytes = new Uint8Array(await zipFile.arrayBuffer());
-      const count = inspectZip(bytes);
+      const metadata = new Map();
+      const count = inspectZip(bytes, metadata);
       const zip = await window.JSZip.loadAsync(bytes, { createFolders: false });
       if (Object.keys(zip.files).length !== count)
         throw new Error('ZIP内の重複または正規化されたファイル名を検出しました。');
@@ -2491,7 +2514,13 @@ async function ingestZipFile(zipFile, request = ++workspaceRequest) {
         if (zipObj.name.startsWith('/') || zipObj.name.includes('\\') || /^[a-z]:/i.test(zipObj.name))
           throw new Error('ZIP内に不正なパスがあります。');
         // Per-entry streaming cap; central-directory aggregate was checked before parsing.
-        entries.push({ rawPath: zipObj.name, loadBytes: () => readZipEntry(zipObj) });
+        const expected = metadata.get(zipObj.name);
+        if (!expected) throw new Error('ZIP内ファイル名と検証情報が一致しません。');
+        entries.push({
+          rawPath: zipObj.name,
+          size: expected.size,
+          loadBytes: () => readZipEntry(zipObj, expected),
+        });
       }
       await applyWorkspaceEntries(entries, zipFile.name.replace(/\.zip$/i, ''), { request });
     } catch (err) {

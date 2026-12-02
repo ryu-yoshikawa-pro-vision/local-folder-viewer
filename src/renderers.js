@@ -71,14 +71,6 @@ export function renderTabularBodyInto(tab, entry, text, byteLength, container) {
     return;
   }
 
-  if (colCount > 1000) {
-    const note = document.createElement('p');
-    note.textContent = '列数が上限を超えたためソースを表示します。';
-    container.appendChild(note);
-    container.appendChild(buildSourceCodeBlock(text, byteLength, entry.ext).frag);
-    return;
-  }
-
   if (rows.length === 0 || colCount === 0) {
     const emptyNote = document.createElement('p');
     emptyNote.className = 'subtle-note';

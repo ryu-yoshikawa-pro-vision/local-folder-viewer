@@ -522,6 +522,54 @@ const regressionCases = {
     await openFile('README.txt');
     t.assert(getActiveTab().draftText === 'zip hello', 'ZIP reopen failed');
   },
+  zip_crc_mismatch: async () => {
+    const zip = new window.JSZip();
+    zip.file('original.txt', 'original');
+    const bytes = await zip.generateAsync({ type: 'uint8array', compression: 'STORE' });
+    const view = new DataView(bytes.buffer);
+    const dataOffset = 30 + view.getUint16(26, true) + view.getUint16(28, true);
+    bytes[dataOffset] = 88;
+    await ingestZipFile(new File([bytes], 'broken.zip'));
+    t.assert(!getActiveTab() && t.notice().includes('CRC32'), 'corrupted ZIP content was displayed');
+  },
+  reload_blocks_save: async () => {
+    const f = t.file('old');
+    await t.ws([f.entry], { writable: true });
+    const tab = getActiveTab();
+    t.edit(tab, 'draft');
+    const pending = reloadTab(tab);
+    await t.until(() => !confirmBarEl.classList.contains('hidden'));
+    await saveTabToDisk(tab);
+    t.assert(f.state.writes === 0 && tab.isDirty, 'saved during reload');
+    resolveInlineConfirm(false);
+    await pending;
+    await saveTabToDisk(tab);
+    t.assert(t.text(f.state.bytes) === 'draft', 'save did not recover after reload cancellation');
+  },
+  markdown_image_cache_cleanup: async () => {
+    const pixel = Uint8Array.from(
+      atob('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+Wk3sAAAAASUVORK5CYII='),
+      (c) => c.charCodeAt(0),
+    );
+    await t.ws([
+      t.entry('README.md', '![image](pixel.png)'),
+      { rawPath: 'root/pixel.png', loadBytes: async () => pixel },
+    ]);
+    const tab = getActiveTab();
+    t.assert(tab.blobUrls.size === 1 && tab.imageBytes === pixel.length, 'image not retained');
+    t.edit(tab, '# No image');
+    await exitEditMode(tab);
+    t.assert(tab.blobUrls.size === 0 && tab.imageBytes === 0, 'stale image retained');
+  },
+  csv_parse_limits: async () => {
+    const text = '\n'.repeat(100001);
+    await t.ws([t.entry('large.csv', text)]);
+    t.assert(
+      getActiveTab().renderedWrapEl.querySelector('pre')?.textContent === text &&
+        getActiveTab().renderedWrapEl.textContent.includes('上限'),
+      'oversized CSV did not fall back to full source',
+    );
+  },
   zip_metadata_traversal: async () => {
     const z = new window.JSZip();
     z.file('a.txt', 'small');
@@ -567,7 +615,7 @@ const regressionCases = {
     };
     let denied = false;
     try {
-      await readZipEntry({ internalStream: () => stream });
+      await readZipEntry({ internalStream: () => stream }, { size: MAX_FILE_BYTES, crc32: 0 });
     } catch (_) {
       denied = true;
     }
