@@ -23,11 +23,42 @@ jobs:
         with:
           node-version-file: .node-version
           cache: npm
+      # Temporary dependency resolution on this PR only. Never pass required verification.
+      - name: Resolve latest stable dependencies
+        if: github.event_name == 'pull_request' && github.head_ref == 'fix/critical-stability'
+        run: |
+          node --input-type=module <<'NODE'
+          import fs from 'node:fs';
+          import { execFileSync } from 'node:child_process';
+          const p = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+          for (const group of ['dependencies', 'devDependencies']) {
+            for (const [name, old] of Object.entries(p[group])) {
+              const latest = JSON.parse(execFileSync('npm', ['view', name + '@latest', 'version', 'engines', 'license', '--json'], {encoding:'utf8'}));
+              console.log('LFV_VERSION ' + JSON.stringify({name, old, ...latest}));
+              p[group][name] = latest.version;
+            }
+          }
+          fs.writeFileSync('package.json', JSON.stringify(p, null, 2) + '\n');
+          NODE
+          npm install --package-lock-only --ignore-scripts
+          echo LFV_LOCK_PATCH_BEGIN
+          git diff --no-color --no-ext-diff --unified=0 -- package.json package-lock.json
+          echo LFV_LOCK_PATCH_END
       - run: npm ci
+      - name: Prepare formatting for dependency update
+        if: github.event_name == 'pull_request' && github.head_ref == 'fix/critical-stability'
+        run: |
+          npm run format
+          echo LFV_FORMAT_PATCH_BEGIN
+          git diff --no-color --no-ext-diff --unified=0 -- src scripts tests eslint.config.mjs playwright.config.js tsconfig.json .stylelintrc.json .htmlvalidate.json .prettierrc.json
+          echo LFV_FORMAT_PATCH_END
       - run: npx playwright install --with-deps chromium
       - run: npm audit --audit-level=high
       - run: npm run audit:runtime
       - run: npm run verify
+      - name: Require committed dependencies before approval
+        if: github.event_name == 'pull_request' && github.head_ref == 'fix/critical-stability'
+        run: exit 1
       - name: Upload test results on failure
         if: failure()
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
