@@ -165,18 +165,36 @@ const regressionCases = {
           await g.promise;
         },
       });
-    await t.ws([f.entry], { writable: true });
+    const dir = {
+      name: 'root',
+      async *entries() {
+        yield [f.h.name, f.h];
+      },
+    };
+    await loadDirectory(dir, ++workspaceRequest);
     const a = getActiveTab();
     t.edit(a, 'first');
-    const saving = saveTabToDisk(a);
+    a.headerEl.querySelector('.btn-save').click();
     await ready.promise;
+    const reload = a.headerEl.querySelector('[aria-label="再読み込み"]');
+    t.assert(
+      refreshWorkspaceBtn.disabled &&
+        reload.disabled &&
+        reload.parentElement.tabIndex === 0 &&
+        reload.dataset.tooltip.includes('保存中'),
+      'reload available during save',
+    );
     t.edit(a, 'second');
     await closeTab(a.id);
     await closeAllTabs();
     await revertTabDraft(a);
     t.assert(!a.disposed && a.isSaving && a.draftText === 'second', 'saving draft discarded');
     g.resolve();
-    await saving;
+    await t.until(() => !a.isSaving);
+    t.assert(
+      !refreshWorkspaceBtn.disabled && !a.headerEl.querySelector('[aria-label="再読み込み"]').disabled,
+      'reload disabled after save',
+    );
     t.assert(
       t.text(f.state.bytes) === 'first' &&
         a.savedText === 'first' &&
@@ -387,7 +405,8 @@ const regressionCases = {
     await t.ws([f.entry], { writable: true });
     let a = getActiveTab();
     f.state.bytes = t.bytes('external');
-    await reloadTab(a);
+    a.headerEl.querySelector('[aria-label="再読み込み"]').click();
+    await t.until(() => a.disposed && getActiveTab()?.savedText === 'external');
     t.assert(a.disposed && getActiveTab().savedText === 'external', 'reload failed');
     a = getActiveTab();
     t.edit(a, 'my draft');
@@ -416,7 +435,8 @@ const regressionCases = {
     await openFile('b.txt');
     const c = t.file('c', { name: 'c.txt' });
     children = [b.h, c.h];
-    await loadDirectory(dir, ++workspaceRequest, 'b.txt');
+    document.getElementById('btn-refresh-workspace').click();
+    await t.until(() => workspaceFiles.has('c.txt') && getActiveTab()?.path === 'b.txt');
     t.assert(
       !workspaceFiles.has('a.txt') && workspaceFiles.has('c.txt') && getActiveTab().path === 'b.txt',
       'refresh failed',
@@ -534,17 +554,54 @@ const regressionCases = {
   },
   reload_blocks_save: async () => {
     const f = t.file('old');
-    await t.ws([f.entry], { writable: true });
+    await t.ws([f.entry, t.entry('other.txt', 'other')], { writable: true });
     const tab = getActiveTab();
     t.edit(tab, 'draft');
     const pending = reloadTab(tab);
     await t.until(() => !confirmBarEl.classList.contains('hidden'));
     await saveTabToDisk(tab);
     t.assert(f.state.writes === 0 && tab.isDirty, 'saved during reload');
+    const wrapper = tab.headerEl.querySelector('.reload-tooltip');
+    t.assert(wrapper.tabIndex === 0, 'disabled reload reason not focusable');
+    await openFile('other.txt');
+    t.assert(wrapper.tabIndex === -1, 'inactive reload reason focusable');
+    await openFile(tab.path);
+    t.assert(wrapper.tabIndex === 0, 'active reload reason focus not restored');
     resolveInlineConfirm(false);
     await pending;
     await saveTabToDisk(tab);
     t.assert(t.text(f.state.bytes) === 'draft', 'save did not recover after reload cancellation');
+  },
+  reload_noneditable_controls: async () => {
+    for (const [name, content] of [
+      ['a.svg', '<svg xmlns="http://www.w3.org/2000/svg"/>'],
+      ['a.pdf', 'pdf'],
+    ]) {
+      const f = t.file(content, { name });
+      await t.ws([f.entry, t.entry('other.txt', 'other')], { writable: true });
+      await openFile(name);
+      const tab = getActiveTab();
+      const reload = tab.bodyEl.querySelector('[aria-label="再読み込み"]');
+      const wrapper = reload.parentElement;
+      const gate = t.gate();
+      const getFile = f.h.getFile;
+      f.h.getFile = async () => {
+        await gate.promise;
+        return getFile();
+      };
+      const pending = reloadTab(tab);
+      t.assert(
+        reload.disabled && wrapper.tabIndex === 0 && reload.dataset.tooltip.includes('再読み込み中'),
+        'noneditable reload state not shown',
+      );
+      await openFile('other.txt');
+      t.assert(wrapper.tabIndex === -1, 'inactive noneditable reload focusable');
+      gate.resolve();
+      await pending;
+      t.assert(!tab.disposed && !reload.disabled, 'cancelled noneditable reload not restored');
+      await openFile(name);
+      t.assert(!wrapper.hasAttribute('tabindex') && reload.tabIndex === 0, 'reload focus not restored');
+    }
   },
   markdown_image_cache_cleanup: async () => {
     const pixel = Uint8Array.from(
@@ -974,6 +1031,45 @@ const regressionCases = {
       HTMLAnchorElement.prototype.click = originalClick;
     }
   },
+  file_type_icons: async () => {
+    const cases = [
+      ['README.md', '# Sample', 'text'],
+      ['data.csv', 'a\n1', 'table'],
+      ['app.js', 'let value = 1;', 'code'],
+      ['sub/photo.svg', '<svg xmlns="http://www.w3.org/2000/svg"/>', 'image'],
+      ['manual.pdf', 'pdf', 'pdf'],
+      ['report.docx', 'doc', 'text'],
+      ['sheet.xlsx', 'xls', 'table'],
+      ['slides.pptx', 'ppt', 'slides'],
+      ['archive.zip', 'zip', 'zip'],
+      ['sound.mp3', 'mp3', 'audio'],
+      ['video.mp4', 'mp4', 'video'],
+      ['unknown.bin', 'bin', 'file'],
+    ];
+    await t.ws(cases.map(([name, content]) => t.entry(name, content)));
+    const expected = (icon) => {
+      const template = document.createElement('template');
+      template.innerHTML = iconSvg(icon, 'tree-icon');
+      return template.content.querySelector('path').getAttribute('d');
+    };
+    const pathOf = (element) => element.querySelector('svg.tree-icon path').getAttribute('d');
+    const folder = fileTreeEl.querySelector('[data-dir-key="sub"]');
+    t.assert(folder.querySelectorAll('svg').length === 2, 'folder icon missing');
+    const folderPath = () =>
+      fileTreeEl.querySelector('[data-dir-key="sub"] svg:last-of-type path').getAttribute('d');
+    t.assert(folderPath() === expected('folder'), 'open folder icon wrong');
+    folder.click();
+    t.assert(folderPath() === expected('folderClosed'), 'closed folder icon wrong');
+    fileTreeEl.querySelector('[data-dir-key="sub"]').click();
+    t.assert(folderPath() === expected('folder'), 'reopened folder icon wrong');
+    for (const [name, , icon] of cases) {
+      const treeFile = fileTreeEl.querySelector('[data-file-path="' + name + '"]');
+      t.assert(pathOf(treeFile) === expected(icon), 'wrong tree icon: ' + name);
+      await openFile(name);
+      const tab = tabStripEl.querySelector('.tab-item.is-active .tab-select-btn');
+      t.assert(pathOf(tab) === expected(icon), 'wrong tab icon: ' + name);
+    }
+  },
   clipboard_failure: async () => {
     const desc = Object.getOwnPropertyDescriptor(navigator, 'clipboard'),
       original = document.execCommand;
@@ -987,13 +1083,122 @@ const regressionCases = {
         },
       });
       document.execCommand = () => false;
-      const btn = document.createElement('button');
-      btn.textContent = 'コピー';
+      const file = t.file('text');
+      await t.ws([file.entry]);
+      const tab = getActiveTab();
+      const reload = tab.headerEl.querySelector('[aria-label="再読み込み"]');
+      t.assert(
+        reload?.dataset.tooltip.includes('再読み込み') && reload.querySelector('svg'),
+        'reload icon missing',
+      );
+      const btn = tab.headerEl.querySelector('[aria-label="コピー"]');
+      const icon = btn.querySelector('svg path').getAttribute('d');
       await copyText('text', btn);
       t.assert(
-        btn.textContent === 'コピー' && t.notice().includes('できません'),
+        btn.dataset.tooltip === 'コピー' &&
+          btn.querySelector('svg path').getAttribute('d') === icon &&
+          t.notice().includes('できません'),
         'copy failure reported as success',
       );
+      let copiedText = '';
+      Object.defineProperty(navigator, 'clipboard', {
+        configurable: true,
+        value: {
+          writeText: async (text) => {
+            copiedText = text;
+          },
+        },
+      });
+      btn.click();
+      await t.until(() => btn.classList.contains('is-copied'));
+      t.assert(
+        copiedText === 'text' &&
+          btn.dataset.tooltip === 'コピー済み' &&
+          btn.querySelector('svg path').getAttribute('d') !== icon &&
+          btn.getAttribute('aria-label') === 'コピー' &&
+          copyStatusEl.textContent === 'コピー済み',
+        'copy success icon or text incorrect',
+      );
+      await t.until(() => !btn.classList.contains('is-copied'));
+      t.assert(
+        btn.dataset.tooltip === 'コピー' && btn.querySelector('svg path').getAttribute('d') === icon,
+        'copy icon not restored',
+      );
+      await copyText('text', btn);
+      Object.defineProperty(navigator, 'clipboard', {
+        configurable: true,
+        value: {
+          writeText: async () => {
+            throw Error('denied');
+          },
+        },
+      });
+      await copyText('text', btn);
+      t.assert(
+        !btn.classList.contains('is-copied') &&
+          !copyStatusEl.textContent &&
+          t.notice().includes('できません'),
+        'previous success retained after failed copy',
+      );
+      Object.defineProperty(navigator, 'clipboard', {
+        configurable: true,
+        value: {
+          writeText: async (text) => {
+            copiedText = text;
+          },
+        },
+      });
+      const svg = '<svg xmlns="http://www.w3.org/2000/svg"/>';
+      await t.ws([t.entry('README.md', '# Sample\n\n```js\nlet x = 1;\n```'), t.entry('icon.svg', svg)]);
+      const md = getActiveTab();
+      const codeCopy = md.renderedWrapEl.querySelector('.md-pre-copy');
+      const fileCopy = md.headerEl.querySelector('[aria-label="コピー"]');
+      codeCopy.click();
+      await t.until(() => copiedText.trim() === 'let x = 1;');
+      const older = t.gate();
+      const newer = t.gate();
+      Object.defineProperty(navigator, 'clipboard', {
+        configurable: true,
+        value: { writeText: (text) => (text === 'older' ? older.promise : newer.promise) },
+      });
+      const oldCopy = copyText('older', codeCopy);
+      t.assert(!codeCopy.classList.contains('is-copied'), 'previous success not cleared');
+      const newCopy = copyText('newer', fileCopy);
+      newer.resolve();
+      await newCopy;
+      older.resolve();
+      await oldCopy;
+      t.assert(
+        fileCopy.classList.contains('is-copied') && !codeCopy.classList.contains('is-copied'),
+        'stale copy completion shown',
+      );
+      Object.defineProperty(navigator, 'clipboard', {
+        configurable: true,
+        value: {
+          writeText: async () => {
+            throw Error('denied');
+          },
+        },
+      });
+      await copyText('failed', codeCopy);
+      t.assert(
+        !fileCopy.classList.contains('is-copied') && !codeCopy.classList.contains('is-copied'),
+        'previous button success retained',
+      );
+      Object.defineProperty(navigator, 'clipboard', {
+        configurable: true,
+        value: {
+          writeText: async (text) => {
+            copiedText = text;
+          },
+        },
+      });
+      t.edit(md, 'new draft');
+      md.headerEl.querySelector('[aria-label="コピー"]').click();
+      await t.until(() => copiedText === 'new draft');
+      await openFile('icon.svg');
+      getActiveTab().bodyEl.querySelector('[aria-label="コピー"]').click();
+      await t.until(() => copiedText === svg);
     } finally {
       if (desc) Object.defineProperty(navigator, 'clipboard', desc);
       else delete navigator.clipboard;

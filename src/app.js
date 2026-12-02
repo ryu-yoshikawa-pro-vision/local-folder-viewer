@@ -12,6 +12,12 @@ import {
   TABULAR_EXTS,
   IMAGE_MIMES,
   BINARY_EXTS,
+  ARCHIVE_EXTS,
+  WORD_EXTS,
+  SPREADSHEET_EXTS,
+  PRESENTATION_EXTS,
+  AUDIO_EXTS,
+  VIDEO_EXTS,
   EXT_TO_HLJS,
   MD_CODE_HIGHLIGHT_LIMIT,
   MAX_TREE_ENTRIES,
@@ -54,6 +60,7 @@ import {
   computeByteLength,
 } from './utils.js';
 import { parseFrontmatter } from './parsers.js';
+import { iconSvg, setActionIcon, setIconTooltip, initActionTooltips } from './action-icons.js';
 
 /**
  * =========================================================================
@@ -93,6 +100,7 @@ let tabMode = loadSavedTabMode(); // 'multi' | 'single'
 let workspaceTitle = 'フォルダビューアー';
 let strippedRootPrefix = '';
 let workspaceDirHandle = null;
+let workspaceRefreshUnavailable = '先にフォルダを開いてください。';
 let workspaceWritable = false;
 /** @type {Map<string, WorkspaceFile>} */
 let workspaceFiles = new Map();
@@ -121,6 +129,17 @@ function invalidatePendingOpens() {
 
 function hasSavingTabs() {
   return openTabs.some((tab) => tab.isSaving);
+}
+
+function syncWorkspaceRefreshButton() {
+  const saving = hasSavingTabs();
+  refreshWorkspaceBtn.disabled = !workspaceDirHandle || saving;
+  const reason = !workspaceDirHandle
+    ? workspaceRefreshUnavailable
+    : saving
+      ? '保存中は再読み込みできません。'
+      : '一覧を再取得し、開いているタブを閉じて現在のファイルを再度開きます。';
+  setIconTooltip(refreshWorkspaceBtn, 'フォルダを再読み込み：' + reason);
 }
 
 function dirtySnapshot(tabs) {
@@ -156,6 +175,9 @@ let pendingConfirmResolver = null;
 // DOM References
 const loadingBarEl = document.getElementById('loading-bar');
 const sidebarEl = document.getElementById('sidebar');
+const refreshWorkspaceBtn = /** @type {HTMLButtonElement} */ (
+  document.getElementById('btn-refresh-workspace')
+);
 const modeMultiBtn = document.getElementById('btn-mode-multi');
 const modeSingleBtn = document.getElementById('btn-mode-single');
 const filterBoxEl = document.getElementById('sidebar-filter-box');
@@ -336,7 +358,24 @@ function hideNotice() {
   noticeBannerEl.classList.remove('is-info');
 }
 
+const copyStatusEl = document.getElementById('copy-status');
+let latestCopyRequest = 0;
+let copyFeedbackButton = null;
+let copyFeedbackTimer = 0;
+
+function resetCopyFeedback() {
+  clearTimeout(copyFeedbackTimer);
+  if (copyFeedbackButton) {
+    setActionIcon(copyFeedbackButton, 'copy', 'コピー');
+    copyFeedbackButton.classList.remove('is-copied');
+    copyFeedbackButton = null;
+  }
+  copyStatusEl.textContent = '';
+}
+
 async function copyText(text, btnEl) {
+  const request = ++latestCopyRequest;
+  resetCopyFeedback();
   let copied = false;
   if (navigator.clipboard?.writeText) {
     try {
@@ -346,7 +385,9 @@ async function copyText(text, btnEl) {
       /* fallback */
     }
   }
+  if (!copied && request !== latestCopyRequest) return;
   if (!copied) {
+    const previousFocus = document.activeElement;
     const ta = document.createElement('textarea');
     try {
       ta.value = text;
@@ -360,23 +401,25 @@ async function copyText(text, btnEl) {
       /* report failure */
     } finally {
       ta.remove();
+      if (previousFocus instanceof HTMLElement && previousFocus.isConnected)
+        previousFocus.focus({ preventScroll: true });
     }
   }
+  if (request !== latestCopyRequest) return;
   if (!copied) {
     showNotice('クリップボードへのコピーを実行できませんでした。');
     return;
   }
-  if (btnEl) {
-    const orig = btnEl.dataset.label || btnEl.textContent;
-    btnEl.dataset.label = orig;
-    btnEl.textContent = 'コピー済み';
+  if (noticeTextEl.textContent === 'クリップボードへのコピーを実行できませんでした。') hideNotice();
+  copyStatusEl.textContent = 'コピー済み';
+  if (btnEl?.isConnected) {
+    copyFeedbackButton = btnEl;
+    setActionIcon(btnEl, 'copied', 'コピー', 'コピー済み');
     btnEl.classList.add('is-copied');
-    clearTimeout(btnEl._timer);
-    btnEl._timer = setTimeout(() => {
-      btnEl.textContent = orig;
-      btnEl.classList.remove('is-copied');
-    }, 1600);
   }
+  copyFeedbackTimer = window.setTimeout(() => {
+    if (request === latestCopyRequest) resetCopyFeedback();
+  }, 1600);
 }
 
 function createFrontmatterElement(fields, baseFilePath) {
@@ -446,12 +489,13 @@ function createFrontmatterElement(fields, baseFilePath) {
  * 4. Workspace Registration & Tree Construction
  * =========================================================================
  */
-/** @param {{preferredRelPath?: string | null, dirHandle?: FolderHandle | null, writable?: boolean, request?: number}} options */
+/** @param {{preferredRelPath?: string | null, dirHandle?: FolderHandle | null, writable?: boolean, fromZip?: boolean, request?: number}} options */
 async function applyWorkspaceEntries(rawEntries, fallbackTitle, options = {}) {
   const {
     preferredRelPath = null,
     dirHandle = null,
     writable = false,
+    fromZip = false,
     request = ++workspaceRequest,
   } = options;
   if (request !== workspaceRequest) return false;
@@ -536,7 +580,10 @@ async function applyWorkspaceEntries(rawEntries, fallbackTitle, options = {}) {
   }
 
   workspaceDirHandle = dirHandle;
-  /** @type {HTMLButtonElement} */ (document.getElementById('btn-refresh-workspace')).disabled = !dirHandle;
+  workspaceRefreshUnavailable = fromZip
+    ? 'ZIPは再選択してください。'
+    : 'フォルダまたはファイルの再選択が必要です。';
+  syncWorkspaceRefreshButton();
   workspaceWritable = Boolean(writable && anyWritableHandle);
   workspaceFiles = nextMap;
   expandedDirs = new Set();
@@ -606,17 +653,18 @@ const ICON_CHEVRON_R =
   '<svg class="tree-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M6 4l4 4-4 4" stroke-linecap="round" stroke-linejoin="round"/></svg>';
 const ICON_CHEVRON_D =
   '<svg class="tree-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M4 6l4 4 4-4" stroke-linecap="round" stroke-linejoin="round"/></svg>';
-const ICON_DOC =
-  '<svg class="tree-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><path d="M4 2.5h5.5L12.5 5.5v8a1 1 0 01-1 1h-7.5a1 1 0 01-1-1v-10a1 1 0 011-1z"/><path d="M9.5 2.5v3h3"/></svg>';
-const ICON_TABLE =
-  '<svg class="tree-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><rect x="2.5" y="3" width="11" height="10" rx="1"/><path d="M2.5 6.5h11M6.5 6.5V13"/></svg>';
-const ICON_CODE =
-  '<svg class="tree-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><path d="M5.5 5.5L3 8l2.5 2.5M10.5 5.5L13 8l-2.5 2.5M8.8 4.2l-1.6 7.6" stroke-linecap="round" stroke-linejoin="round"/></svg>';
-
 function getFileIconSvg(ext) {
-  if (MARKDOWN_EXTS.has(ext)) return ICON_DOC;
-  if (TABULAR_EXTS.has(ext)) return ICON_TABLE;
-  return ICON_CODE;
+  let icon = 'file';
+  if (MARKDOWN_EXTS.has(ext) || WORD_EXTS.has(ext) || ext === 'txt') icon = 'text';
+  else if (TABULAR_EXTS.has(ext) || SPREADSHEET_EXTS.has(ext)) icon = 'table';
+  else if (Object.hasOwn(IMAGE_MIMES, ext)) icon = 'image';
+  else if (ext === 'pdf') icon = 'pdf';
+  else if (ARCHIVE_EXTS.has(ext)) icon = 'zip';
+  else if (PRESENTATION_EXTS.has(ext)) icon = 'slides';
+  else if (AUDIO_EXTS.has(ext)) icon = 'audio';
+  else if (VIDEO_EXTS.has(ext)) icon = 'video';
+  else if (Object.hasOwn(EXT_TO_HLJS, ext)) icon = 'code';
+  return iconSvg(icon, 'tree-icon');
 }
 
 function updateTreeFileState(btn, activePath, openTabByPath) {
@@ -656,7 +704,7 @@ function buildTreeDom(node, depth, forceExpand) {
     btn.dataset.dirKey = dir.key;
     btn.setAttribute('aria-expanded', String(isOpen));
     btn.style.paddingLeft = `${14 + depth * 14}px`;
-    btn.innerHTML = `${isOpen ? ICON_CHEVRON_D : ICON_CHEVRON_R}<span class="tree-name"></span>`;
+    btn.innerHTML = `${isOpen ? ICON_CHEVRON_D : ICON_CHEVRON_R}${iconSvg(isOpen ? 'folder' : 'folderClosed', 'tree-icon')}<span class="tree-name"></span>`;
     btn.querySelector('.tree-name').textContent = dir.name;
     group.appendChild(btn);
 
@@ -672,7 +720,7 @@ function buildTreeDom(node, depth, forceExpand) {
     btn.type = 'button';
     btn.className = 'tree-file-btn';
     btn.dataset.filePath = file.path;
-    btn.style.paddingLeft = `${14 + depth * 14 + 14}px`;
+    btn.style.paddingLeft = `${14 + depth * 14 + 20}px`;
     btn.innerHTML = `${getFileIconSvg(file.ext)}<span class="tree-name"></span>`;
     btn.querySelector('.tree-name').textContent = file.name;
     updateTreeFileState(btn, activePath, openTabByPath);
@@ -891,7 +939,8 @@ function renderTabBar() {
     closeBtn.type = 'button';
     closeBtn.className = 'tab-close-btn';
     closeBtn.setAttribute('aria-label', `${tab.name} のタブを閉じる`);
-    closeBtn.title = 'タブを閉じる';
+    closeBtn.dataset.tooltip = 'タブを閉じる';
+    closeBtn.title = '';
     closeBtn.textContent = '×';
     closeBtn.addEventListener('click', (e) => {
       e.stopPropagation();
@@ -1505,7 +1554,7 @@ async function renderMarkdownBodyInto(tab, entry, text, container) {
     const copyBtn = document.createElement('button');
     copyBtn.type = 'button';
     copyBtn.className = 'md-pre-copy';
-    copyBtn.textContent = 'コピー';
+    setActionIcon(copyBtn, 'copy', 'コピー');
     copyBtn.addEventListener('click', () => copyText(rawCode, copyBtn));
 
     bar.appendChild(langLabel);
@@ -1708,7 +1757,8 @@ function renderEditableTabHeader(tab) {
     const downloadBtn = document.createElement('button');
     downloadBtn.type = 'button';
     downloadBtn.className = 'btn-copy';
-    downloadBtn.textContent = tab.canSave ? 'ダウンロード' : 'UTF-8でダウンロード';
+    const label = tab.canSave ? 'ダウンロード' : 'UTF-8でダウンロード';
+    setActionIcon(downloadBtn, 'download', label, label, !tab.canSave);
     downloadBtn.addEventListener('click', () => downloadDraft(tab));
     metaEl.appendChild(downloadBtn);
   }
@@ -1718,7 +1768,7 @@ function renderEditableTabHeader(tab) {
       const retry = document.createElement('button');
       retry.type = 'button';
       retry.className = 'btn-action';
-      retry.textContent = 'プレビュー再試行';
+      setActionIcon(retry, 'retry', 'プレビュー再試行');
       retry.addEventListener('click', async () => {
         try {
           await renderEditableTabView(tab);
@@ -1741,8 +1791,8 @@ function renderEditableTabHeader(tab) {
       const toggleCsvBtn = document.createElement('button');
       toggleCsvBtn.type = 'button';
       toggleCsvBtn.className = 'btn-action';
-      toggleCsvBtn.textContent =
-        tab.csvShowingSource || tab.previewBudgetFallback ? 'テーブル表示' : 'ソース表示';
+      const showTable = tab.csvShowingSource || tab.previewBudgetFallback;
+      setActionIcon(toggleCsvBtn, showTable ? 'table' : 'code', showTable ? 'テーブル表示' : 'ソース表示');
       toggleCsvBtn.addEventListener('click', async () => {
         tab.csvShowingSource = !(tab.csvShowingSource || tab.previewBudgetFallback);
         try {
@@ -1770,8 +1820,7 @@ function renderEditableTabHeader(tab) {
     const editBtn = document.createElement('button');
     editBtn.type = 'button';
     editBtn.className = 'btn-action';
-    editBtn.title = '編集モードに切り替え (Ctrl+E)';
-    editBtn.textContent = '編集';
+    setActionIcon(editBtn, 'edit', '編集', '編集モードに切り替え (Ctrl+E)');
     editBtn.addEventListener('click', () => enterEditMode(tab));
     metaEl.appendChild(editBtn);
 
@@ -1779,9 +1828,8 @@ function renderEditableTabHeader(tab) {
       const saveBtn = document.createElement('button');
       saveBtn.type = 'button';
       saveBtn.className = 'btn-save';
-      saveBtn.title = '上書き保存 (Ctrl+S)';
       saveBtn.disabled = Boolean(tab.isSaving || tab.isReloading || !tab.isDirty || !hasHandle);
-      saveBtn.textContent = tab.isSaving ? '保存中...' : '保存';
+      setActionIcon(saveBtn, 'save', tab.isSaving ? '保存中...' : '保存', '上書き保存 (Ctrl+S)', true);
       saveBtn.addEventListener('click', () => saveTabToDisk(tab));
       metaEl.appendChild(saveBtn);
     }
@@ -1789,7 +1837,7 @@ function renderEditableTabHeader(tab) {
     const copyBtn = document.createElement('button');
     copyBtn.type = 'button';
     copyBtn.className = 'btn-copy';
-    copyBtn.textContent = 'コピー';
+    setActionIcon(copyBtn, 'copy', 'コピー');
     copyBtn.addEventListener('click', () => copyText(tab.draftText, copyBtn));
     metaEl.appendChild(copyBtn);
   } else {
@@ -1810,7 +1858,7 @@ function renderEditableTabHeader(tab) {
       const discardBtn = document.createElement('button');
       discardBtn.type = 'button';
       discardBtn.className = 'btn-action-danger';
-      discardBtn.textContent = '破棄';
+      setActionIcon(discardBtn, 'discard', '破棄', '未保存の編集を破棄する', true);
       discardBtn.disabled = tab.isSaving;
       discardBtn.addEventListener('click', () => revertTabDraft(tab));
       metaEl.appendChild(discardBtn);
@@ -1819,24 +1867,22 @@ function renderEditableTabHeader(tab) {
     const copyDraftBtn = document.createElement('button');
     copyDraftBtn.type = 'button';
     copyDraftBtn.className = 'btn-copy';
-    copyDraftBtn.textContent = 'コピー';
+    setActionIcon(copyDraftBtn, 'copy', 'コピー');
     copyDraftBtn.addEventListener('click', () => copyText(tab.draftText, copyDraftBtn));
     metaEl.appendChild(copyDraftBtn);
 
     const backBtn = document.createElement('button');
     backBtn.type = 'button';
     backBtn.className = 'btn-action';
-    backBtn.title = '閲覧表示に戻る (Ctrl+E)';
-    backBtn.textContent = '閲覧に戻る';
+    setActionIcon(backBtn, 'eye', '閲覧に戻る', '閲覧表示に戻る (Ctrl+E)');
     backBtn.addEventListener('click', () => exitEditMode(tab));
     metaEl.appendChild(backBtn);
 
     const saveBtn = document.createElement('button');
     saveBtn.type = 'button';
     saveBtn.className = 'btn-save';
-    saveBtn.title = '上書き保存 (Ctrl+S)';
     saveBtn.disabled = Boolean(tab.isSaving || tab.isReloading || !tab.isDirty || !hasHandle);
-    saveBtn.textContent = tab.isSaving ? '保存中...' : '保存';
+    setActionIcon(saveBtn, 'save', tab.isSaving ? '保存中...' : '保存', '上書き保存 (Ctrl+S)', true);
     saveBtn.addEventListener('click', () => saveTabToDisk(tab));
     metaEl.appendChild(saveBtn);
   }
@@ -2098,6 +2144,7 @@ async function saveTabToDisk(tab) {
   }
   let writable = null;
   tab.isSaving = true;
+  syncWorkspaceRefreshButton();
   renderEditableTabHeader(tab);
   try {
     assertSize(
@@ -2163,6 +2210,7 @@ async function saveTabToDisk(tab) {
       showNotice(`「${tab.name}」の保存を完了できませんでした: ${err.message || err.name}`);
   } finally {
     tab.isSaving = false;
+    syncWorkspaceRefreshButton();
     if (!tab.disposed && epoch === workspaceEpoch) renderEditableTabHeader(tab);
   }
 }
@@ -2172,7 +2220,7 @@ async function reloadTab(tab) {
   const entry = workspaceFiles.get(tab.path);
   if (!entry?.fileHandle || tab.disposed || tab.isSaving || tab.isReloading) return;
   tab.isReloading = true;
-  renderEditableTabHeader(tab);
+  syncReloadHeader(tab);
   const generation = openGeneration;
   const selection = selectionGeneration;
   try {
@@ -2220,7 +2268,7 @@ async function reloadTab(tab) {
     showNotice(`再読み込みに失敗しました: ${err.message}`);
   } finally {
     tab.isReloading = false;
-    if (!tab.disposed) renderEditableTabHeader(tab);
+    if (!tab.disposed) syncReloadHeader(tab);
   }
 }
 
@@ -2263,15 +2311,42 @@ async function setupEditableTextPanel(tab, entry, bytes) {
   renderEditableTabHeader(tab);
 }
 
+function syncReloadHeader(tab) {
+  if (tab.editable) {
+    renderEditableTabHeader(tab);
+    return;
+  }
+  const reload = tab.bodyEl.querySelector('.reload-tooltip > button');
+  if (reload instanceof HTMLButtonElement) {
+    syncFileReloadButton(reload, tab);
+    setPanelKeyboardFocusEnabled(tab.bodyEl, tab.id === activeTabId);
+  }
+}
+
+function syncFileReloadButton(reload, tab) {
+  reload.disabled = tab.isSaving || Boolean(tab.isReloading);
+  setIconTooltip(
+    reload,
+    tab.isSaving
+      ? '再読み込み：保存中は再読み込みできません。'
+      : tab.isReloading
+        ? '再読み込み中...'
+        : '再読み込み：ディスク上のファイルを読み直す。',
+  );
+}
+
 function appendReloadButton(container, tab, entry) {
   if (!entry?.fileHandle) return;
   const reload = document.createElement('button');
   reload.type = 'button';
   reload.className = 'btn-action';
-  reload.textContent = '再読み込み';
-  reload.disabled = tab.isSaving || Boolean(tab.isReloading);
+  setActionIcon(reload, 'reload', '再読み込み');
   reload.addEventListener('click', () => reloadTab(tab));
-  container.appendChild(reload);
+  const tooltip = document.createElement('span');
+  tooltip.className = 'reload-tooltip';
+  tooltip.appendChild(reload);
+  syncFileReloadButton(reload, tab);
+  container.appendChild(tooltip);
 }
 
 function populateImagePanel(tab, entry, bytes) {
@@ -2307,7 +2382,7 @@ function populateImagePanel(tab, entry, bytes) {
     const copyBtn = document.createElement('button');
     copyBtn.type = 'button';
     copyBtn.className = 'btn-copy';
-    copyBtn.textContent = 'コピー';
+    setActionIcon(copyBtn, 'copy', 'コピー');
     copyBtn.addEventListener('click', () => copyText(svgSource, copyBtn));
     header.querySelector('.file-header-meta').appendChild(copyBtn);
 
@@ -2644,7 +2719,7 @@ async function ingestZipFile(zipFile, request = ++workspaceRequest) {
           loadBytes: () => readZipEntry(zipObj, expected),
         });
       }
-      await applyWorkspaceEntries(entries, zipFile.name.replace(/\.zip$/i, ''), { request });
+      await applyWorkspaceEntries(entries, zipFile.name.replace(/\.zip$/i, ''), { request, fromZip: true });
     } catch (err) {
       if (request === workspaceRequest) showNotice(`ZIPを読み込めません: ${err.message}`);
     }
@@ -2725,6 +2800,20 @@ async function handleDroppedData(dataTransfer) {
 }
 
 renderModeSwitch();
+setActionIcon(document.getElementById('btn-sidebar-open'), 'folder', 'フォルダを開く');
+setActionIcon(refreshWorkspaceBtn, 'folderReload', 'フォルダを再読み込み');
+syncWorkspaceRefreshButton();
+setActionIcon(document.getElementById('btn-sidebar-zip'), 'zip', 'ZIPを開く');
+setActionIcon(document.getElementById('btn-download-app'), 'download', 'オフライン版をダウンロード');
+setActionIcon(modeMultiBtn, 'multi', 'マルチタブ', 'マルチタブ：複数のファイルを保持する');
+setActionIcon(modeSingleBtn, 'single', 'シングル', 'シングル：1つのファイルだけを開く');
+setActionIcon(mobileMenuBtn, 'menu', '一覧', 'ファイル一覧を開く');
+setActionIcon(document.getElementById('btn-mobile-open'), 'folder', 'フォルダを開く');
+setActionIcon(closeAllTabsBtn, 'closeAll', 'すべて閉じる', 'すべてのタブを閉じる');
+setActionIcon(document.getElementById('btn-notice-close'), 'close', '閉じる', '通知を閉じる');
+setActionIcon(document.getElementById('btn-empty-open'), 'folder', 'フォルダを開く', 'フォルダを開く', true);
+setActionIcon(workspaceAccessBadgeEl, 'lock', '読み取り専用', workspaceAccessBadgeEl.title, true);
+initActionTooltips();
 if (location.protocol === 'https:' || location.protocol === 'http:') {
   document.getElementById('btn-download-app').classList.remove('hidden');
 }
@@ -2740,6 +2829,7 @@ function openDrawer() {
   sidebarEl.classList.add('is-open');
   backdropEl.classList.remove('hidden');
   mobileMenuBtn.setAttribute('aria-expanded', 'true');
+  setIconTooltip(mobileMenuBtn, 'ファイル一覧を閉じる');
   syncDrawerFocus();
   sidebarEl.querySelector('button')?.focus();
 }
@@ -2750,6 +2840,7 @@ function closeDrawer() {
   sidebarEl.classList.remove('is-open');
   backdropEl.classList.add('hidden');
   mobileMenuBtn.setAttribute('aria-expanded', 'false');
+  setIconTooltip(mobileMenuBtn, 'ファイル一覧を開く');
   syncDrawerFocus();
 }
 

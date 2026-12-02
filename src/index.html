@@ -28,29 +28,30 @@
     <!-- Mobile Drawer Backdrop -->
     <div id="drawer-backdrop" class="drawer-backdrop hidden" aria-hidden="true"></div>
 
+    <div id="action-tooltip" class="action-tooltip hidden" role="tooltip"></div>
+    <div id="copy-status" class="sr-only" role="status"></div>
+
     <!-- Application Shell -->
     <div id="app">
       <!-- Left Column: Sidebar (256px) -->
       <aside id="sidebar" class="sidebar" aria-label="ファイル一覧">
         <div class="sidebar-header">
-          <button id="btn-sidebar-open" type="button" class="btn-open-folder">フォルダを開く</button>
-          <button
-            id="btn-refresh-workspace"
-            type="button"
-            class="btn-open-folder"
-            title="一覧を再取得します。開いているタブは閉じ、現在のファイルを再度開きます。"
-            disabled
-          >
-            フォルダを再読み込み
-          </button>
-          <button id="btn-sidebar-zip" type="button" class="btn-open-folder">ZIPを開く</button>
-          <a
-            id="btn-download-app"
-            class="btn-open-folder hidden"
-            href="./local-folder-viewer.html"
-            download="local-folder-viewer.html"
-            >オフライン版をダウンロード</a
-          >
+          <div class="sidebar-actions">
+            <button id="btn-sidebar-open" type="button" class="btn-open-folder">フォルダを開く</button>
+            <span class="reload-tooltip">
+              <button id="btn-refresh-workspace" type="button" class="btn-open-folder" disabled>
+                フォルダを再読み込み
+              </button>
+            </span>
+            <button id="btn-sidebar-zip" type="button" class="btn-open-folder">ZIPを開く</button>
+            <a
+              id="btn-download-app"
+              class="btn-open-folder hidden"
+              href="./local-folder-viewer.html"
+              download="local-folder-viewer.html"
+              >オフライン版をダウンロード</a
+            >
+          </div>
 
           <label class="developer-files-label"
             ><input type="checkbox" id="developer-files" />
