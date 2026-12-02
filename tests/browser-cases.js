@@ -1073,9 +1073,30 @@ const regressionCases = {
       });
       await copyText('text', btn);
       t.assert(
-        !btn.classList.contains('is-copied') && !copyStatusEl.textContent && t.notice().includes('できません'),
+        !btn.classList.contains('is-copied') &&
+          !copyStatusEl.textContent &&
+          t.notice().includes('できません'),
         'previous success retained after failed copy',
       );
+      Object.defineProperty(navigator, 'clipboard', {
+        configurable: true,
+        value: {
+          writeText: async (text) => {
+            copiedText = text;
+          },
+        },
+      });
+      const svg = '<svg xmlns="http://www.w3.org/2000/svg"/>';
+      await t.ws([t.entry('README.md', '# Sample\n\n```js\nlet x = 1;\n```'), t.entry('icon.svg', svg)]);
+      const md = getActiveTab();
+      md.renderedWrapEl.querySelector('.md-pre-copy').click();
+      await t.until(() => copiedText.trim() === 'let x = 1;');
+      t.edit(md, 'new draft');
+      md.headerEl.querySelector('[aria-label="コピー"]').click();
+      await t.until(() => copiedText === 'new draft');
+      await openFile('icon.svg');
+      getActiveTab().bodyEl.querySelector('[aria-label="コピー"]').click();
+      await t.until(() => copiedText === svg);
     } finally {
       if (desc) Object.defineProperty(navigator, 'clipboard', desc);
       else delete navigator.clipboard;

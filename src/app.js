@@ -175,7 +175,9 @@ let pendingConfirmResolver = null;
 // DOM References
 const loadingBarEl = document.getElementById('loading-bar');
 const sidebarEl = document.getElementById('sidebar');
-const refreshWorkspaceBtn = /** @type {HTMLButtonElement} */ (document.getElementById('btn-refresh-workspace'));
+const refreshWorkspaceBtn = /** @type {HTMLButtonElement} */ (
+  document.getElementById('btn-refresh-workspace')
+);
 const modeMultiBtn = document.getElementById('btn-mode-multi');
 const modeSingleBtn = document.getElementById('btn-mode-single');
 const filterBoxEl = document.getElementById('sidebar-filter-box');
