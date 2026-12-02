@@ -107,5 +107,6 @@ interface TabRecord {
   sourceLineCount?: number;
   tabularStats?: { rowCount: number; colCount: number } | null;
   previewSuppressed?: boolean;
+  previewBudgetFallback?: boolean;
   _savedBadgeTimer?: number;
 }

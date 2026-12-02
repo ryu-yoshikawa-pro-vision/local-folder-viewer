@@ -1,5 +1,5 @@
 import { parseDelimitedTable } from './delimited.js';
-import { MAX_TABLE_CELLS } from './constants.js';
+import { MAX_TABLE_CELLS, MAX_PREVIEW_ELEMENTS } from './constants.js';
 // Test-only source appended to the application entry by build.mjs --test.
 // Never import or include this file in the production bundle.
 
@@ -627,6 +627,58 @@ const regressionCases = {
         `LFV_PERF count=${count} load=${(loaded - start).toFixed(1)}ms switch=${(switched - loaded).toFixed(1)}ms filter=${(performance.now() - switched).toFixed(1)}ms`,
       );
     }
+  },
+  repeated_markdown_headings: async () => {
+    const text = '# x\n\n'.repeat(20000);
+    await t.ws([t.entry('README.md', text)]);
+    const tab = getActiveTab();
+    const ids = new Set(tab.headings.map((heading) => heading.id));
+    t.assert(ids.size === 20000, 'heading IDs collided or headings were lost');
+    t.assert(tab.headings[19999].id.endsWith('-20000'), 'wrong heading suffix');
+  },
+  aggregate_csv_budget: async () => {
+    const row = Array(100).fill('x').join(',');
+    const text = Array(700).fill(row).join('\n');
+    await t.ws(['a.csv', 'b.csv', 'c.csv'].map((name) => t.entry(name, text)));
+    await openFile('b.csv');
+    await openFile('c.csv');
+    const tab = getActiveTab();
+    t.assert(tab.previewBudgetFallback && tab.renderedWrapEl.querySelector('pre').textContent === text, 'CSV fallback lost source');
+    const toggle = () => [...tab.headerEl.querySelectorAll('button')].find((btn) => btn.textContent === 'テーブル表示');
+    toggle().click();
+    await t.until(() => tab.previewBudgetFallback && toggle());
+    t.assert(!tab.renderedWrapEl.querySelector('table'), 'CSV toggle bypassed limit');
+    t.edit(tab, text + '\nx');
+    await exitEditMode(tab);
+    t.assert(tab.isDirty && tab.draftText === text + '\nx', 'draft lost');
+    await closeTab(findTabByPath('a.csv').id);
+    toggle().click();
+    await t.until(() => !tab.previewBudgetFallback && tab.renderedWrapEl.querySelector('table'));
+    t.assert(tab.isDirty && tab.draftText === text + '\nx', 'retry lost draft');
+    t.assert(tabPanelsEl.querySelectorAll('.rendered-wrap *').length <= MAX_PREVIEW_ELEMENTS + 10, 'aggregate elements exceeded');
+  },
+  aggregate_csv_more_budget: async () => {
+    const wide = Array(700).fill(Array(100).fill('x').join(',')).join('\n');
+    const narrow = Array(2001).fill(Array(40).fill('y').join(',')).join('\n');
+    await t.ws([t.entry('a.csv', wide), t.entry('b.csv', wide), t.entry('c.csv', narrow)]);
+    await openFile('b.csv');
+    await openFile('c.csv');
+    const tab = getActiveTab();
+    const more = tab.renderedWrapEl.querySelector('.csv-more-bar button');
+    t.assert(more && !more.disabled, 'initial progressive table missing');
+    more.click();
+    t.assert(tab.previewBudgetFallback && tab.renderedWrapEl.querySelector('pre').textContent === narrow, 'progressive display bypassed limit');
+  },
+  aggregate_markdown_budget: async () => {
+    const text = 'paragraph\n\n'.repeat(45000);
+    await t.ws(['a.md', 'b.md', 'c.md', 'd.md', 'e.md'].map((name) => t.entry(name, text)));
+    for (const name of ['b.md', 'c.md', 'd.md', 'e.md']) await openFile(name);
+    const tab = getActiveTab();
+    t.assert(tab.previewBudgetFallback && tab.renderedWrapEl.querySelector('pre').textContent === text, 'Markdown fallback lost source');
+    t.assert(tabPanelsEl.querySelectorAll('.rendered-wrap *').length <= MAX_PREVIEW_ELEMENTS + 10, 'aggregate Markdown elements exceeded');
+    await closeTab(findTabByPath('a.md').id);
+    [...tab.headerEl.querySelectorAll('button')].find((btn) => btn.textContent === 'プレビュー再試行').click();
+    await t.until(() => !tab.previewBudgetFallback && tab.renderedWrapEl.querySelectorAll('p').length === 45000);
   },
   csv_parse_limits: async () => {
     const text = '\n'.repeat(100001);

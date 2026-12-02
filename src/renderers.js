@@ -5,11 +5,45 @@ import {
   CSV_INITIAL_ROWS,
   CSV_BATCH_ROWS,
   MAX_TABLE_CELLS,
+  MAX_PREVIEW_ELEMENTS,
 } from './constants.js';
 import { countLines } from './utils.js';
 import { parseDelimitedTable } from './delimited.js';
 
-export function buildSourceCodeBlock(text, byteLength, ext) {
+// Reservations include detached panels being loaded. Plain text fallbacks contain only a few elements.
+/** @type {Map<TabRecord, number>} */
+const previewElements = new Map();
+
+export function availablePreviewElements(tab) {
+  let used = 0;
+  for (const [owner, count] of previewElements) {
+    if (owner !== tab) used += count;
+  }
+  return Math.max(0, MAX_PREVIEW_ELEMENTS - used);
+}
+
+export function releasePreviewElements(tab) {
+  previewElements.delete(tab);
+}
+
+export function reservePreviewElements(tab, count) {
+  if (tab.disposed || count > availablePreviewElements(tab)) return false;
+  previewElements.set(tab, count);
+  return true;
+}
+
+export function renderPreviewBudgetFallback(tab, text, byteLength, container) {
+  releasePreviewElements(tab);
+  tab.previewBudgetFallback = true;
+  tab.headings = [];
+  const note = document.createElement('p');
+  note.className = 'subtle-note';
+  note.textContent = '全タブの描画上限に達したため全文ソースを表示します。ほかのタブを閉じると再試行できます。';
+  container.replaceChildren(note, buildSourceCodeBlock(text, byteLength, '').frag);
+}
+
+/** @param {TabRecord | null} tab */
+export function buildSourceCodeBlock(text, byteLength, ext, tab = null) {
   const lineCount = countLines(text);
   const lang = EXT_TO_HLJS[ext] || '';
   const omitHighlight = byteLength > LARGE_CODE_BYTES || lineCount > LARGE_CODE_LINES;
@@ -30,10 +64,16 @@ export function buildSourceCodeBlock(text, byteLength, ext) {
 
   if (!omitHighlight && window.hljs && lang && window.hljs.getLanguage(lang)) {
     try {
-      code.innerHTML = window.hljs.highlight(text, {
+      const html = window.hljs.highlight(text, {
         language: lang,
         ignoreIllegals: true,
       }).value;
+      if (tab && (html.match(/<span\b/g) || []).length + 2 > availablePreviewElements(tab)) {
+        tab.previewBudgetFallback = true;
+        code.textContent = text;
+      } else {
+        code.innerHTML = html;
+      }
     } catch (_) {
       code.textContent = text;
     }
@@ -43,10 +83,19 @@ export function buildSourceCodeBlock(text, byteLength, ext) {
 
   pre.appendChild(code);
   frag.appendChild(pre);
+  if (tab && (tab.previewBudgetFallback || !reservePreviewElements(tab, frag.querySelectorAll('*').length))) {
+    releasePreviewElements(tab);
+    tab.previewBudgetFallback = true;
+    code.textContent = text;
+    const note = document.createElement('p');
+    note.className = 'subtle-note';
+    note.textContent = '全タブの描画上限に達したためハイライトを省略しています。';
+    frag.prepend(note);
+  }
   return { frag, lineCount };
 }
 
-export function renderTabularBodyInto(tab, entry, text, byteLength, container) {
+export function renderTabularBodyInto(tab, entry, text, byteLength, container, onBudgetFallback) {
   container.textContent = '';
   tab.headings = [];
 
@@ -79,6 +128,16 @@ export function renderTabularBodyInto(tab, entry, text, byteLength, container) {
     return;
   }
 
+  const dataRows = rows.slice(1);
+  const maxRows = Math.min(dataRows.length, Math.max(0, Math.floor(MAX_TABLE_CELLS / colCount) - 1));
+  const initialRows = Math.min(CSV_INITIAL_ROWS, maxRows);
+  // Reserve the table, header, body, row/cell elements and optional more bar before creating DOM.
+  const elementCount = (count) => 5 + colCount + count * (colCount + 1) + (count < dataRows.length ? 3 : 0);
+  if (!reservePreviewElements(tab, elementCount(initialRows))) {
+    renderPreviewBudgetFallback(tab, text, byteLength, container);
+    return;
+  }
+
   const tableWrap = document.createElement('div');
   tableWrap.className = 'csv-table-wrap';
 
@@ -102,15 +161,15 @@ export function renderTabularBodyInto(tab, entry, text, byteLength, container) {
   tableWrap.appendChild(table);
   container.appendChild(tableWrap);
 
-  const dataRows = rows.slice(1);
   let renderedRows = 0;
 
   const appendBatch = (limit) => {
-    const end = Math.min(
-      renderedRows + limit,
-      dataRows.length,
-      Math.max(0, Math.floor(MAX_TABLE_CELLS / colCount) - 1),
-    );
+    const end = Math.min(renderedRows + limit, maxRows);
+    if (!reservePreviewElements(tab, elementCount(end))) {
+      renderPreviewBudgetFallback(tab, text, byteLength, container);
+      onBudgetFallback();
+      return false;
+    }
     const frag = document.createDocumentFragment();
     for (let r = renderedRows; r < end; r++) {
       const tr = document.createElement('tr');
@@ -124,6 +183,7 @@ export function renderTabularBodyInto(tab, entry, text, byteLength, container) {
     }
     tbody.appendChild(frag);
     renderedRows = end;
+    return true;
   };
 
   appendBatch(CSV_INITIAL_ROWS);
@@ -155,8 +215,7 @@ export function renderTabularBodyInto(tab, entry, text, byteLength, container) {
     };
 
     moreBtn.addEventListener('click', () => {
-      appendBatch(CSV_BATCH_ROWS);
-      updateMoreUi();
+      if (appendBatch(CSV_BATCH_ROWS)) updateMoreUi();
     });
 
     updateMoreUi();
@@ -169,7 +228,7 @@ export function renderTabularBodyInto(tab, entry, text, byteLength, container) {
 export function renderSourceBodyInto(tab, entry, text, byteLength, container) {
   container.textContent = '';
   tab.headings = [];
-  const { frag, lineCount } = buildSourceCodeBlock(text, byteLength, entry.ext);
+  const { frag, lineCount } = buildSourceCodeBlock(text, byteLength, entry.ext, tab);
   tab.sourceLineCount = lineCount;
   container.appendChild(frag);
 }

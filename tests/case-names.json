@@ -47,5 +47,9 @@
   "toc_source_offsets",
   "tree_focus_and_identity",
   "markdown_parse_limits",
-  "large_workspace_tree"
+  "large_workspace_tree",
+  "repeated_markdown_headings",
+  "aggregate_csv_budget",
+  "aggregate_csv_more_budget",
+  "aggregate_markdown_budget"
 ]
