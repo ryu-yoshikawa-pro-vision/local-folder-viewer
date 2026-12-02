@@ -16,9 +16,9 @@ CodeQLの分析結果はSecurity画面で確認する。実行時依存関係の
 | Edge・Firefox・Safari | 未確認 |
 | 単一HTMLの実機オフライン動作 | 未確認 |
 | Geminiによる複数タブ参照 | 未確認 |
-| GitHub Pagesの初回デプロイと公開後スモーク | 未確認 |
+| GitHub Pagesの初回デプロイと公開後スモーク | [PR #1マージ後に成功](https://github.com/ryu-yoshikawa-pro-vision/local-folder-viewer/actions/runs/46820519700) |
 | Dependabotの実際のセキュリティ更新PR自動マージ | 未確認 |
-| 開発用依存関係のModerate警告の個別調査 | 未確認 |
+| Node.jsの実際のセキュリティ更新PR自動マージ | トークン設定・初回更新時に確認 |
 | 公開権利・ライセンスの権利者確認 | 管理者確認 |
 
 実機検証は [tests/manual-validation.md](tests/manual-validation.md) に従う。モックでのファイル書き込み、DOM保持の確認は実機やGeminiの検証を代替しない。確認した環境・日付・結果を記録する。
