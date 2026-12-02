@@ -647,7 +647,9 @@ const regressionCases = {
     btn.focus();
     btn.click();
     t.assert(document.activeElement?.dataset.dirKey === 'sub', 'tree focus lost');
+    const sibling = fileTreeEl.querySelector('[data-file-path="a.txt"]');
     document.activeElement.click();
+    t.assert(fileTreeEl.querySelector('[data-file-path="a.txt"]') === sibling, 'unrelated tree rebuilt');
     const file = fileTreeEl.querySelector('[data-file-path="a.txt"]');
     await openFile('sub/b.txt');
     t.assert(fileTreeEl.querySelector('[data-file-path="a.txt"]') === file, 'tree rebuilt on tab switch');
@@ -684,6 +686,65 @@ const regressionCases = {
         `LFV_PERF count=${count} load=${(loaded - start).toFixed(1)}ms switch=${(switched - loaded).toFixed(1)}ms filter=${(performance.now() - switched).toFixed(1)}ms`,
       );
     }
+  },
+  incremental_tree_and_tabs: async () => {
+    const entries = Array.from({ length: 1000 }, (_, i) => t.entry(`file-${i}.txt`, 'sample'));
+    await t.ws(entries);
+    const a = getActiveTab();
+    await openFile('file-1.txt');
+    await openFile('file-2.txt');
+    const aButton = fileTreeEl.querySelector(`[data-file-path="${a.path}"]`);
+    const aTab = tabStripEl.querySelector(`[data-tab-id="${a.id}"]`);
+    const observer = new MutationObserver(() => {});
+    observer.observe(fileTreeEl, { attributes: true, childList: true, subtree: true });
+    activateTab(a.id);
+    const records = observer.takeRecords();
+    observer.disconnect();
+    t.assert(records.length < 30, 'unchanged tree items were updated');
+    t.assert(aButton.getAttribute('aria-current') === 'page', 'active tree item missing');
+    t.assert(tabStripEl.querySelector(`[data-tab-id="${a.id}"]`) === aTab, 'tab bar rebuilt');
+    filterInputEl.value = 'file-1.txt';
+    filterInputEl.dispatchEvent(new Event('input'));
+    t.assert(treeFileButtons.size === 1000, 'search did not debounce');
+    await t.until(() => treeFileButtons.size === 1);
+    filterInputEl.value = '';
+    filterInputEl.dispatchEvent(new Event('input'));
+    await t.until(() => treeFileButtons.size === 1000);
+  },
+  csv_render_yields: async () => {
+    const text = Array(1000).fill(Array(100).fill('x').join(',')).join('\n');
+    await t.ws([t.entry('a.txt', 'a'), t.entry('wide.csv', text)]);
+    let complete = false;
+    const pending = openFile('wide.csv').then(() => {
+      complete = true;
+    });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    t.assert(!complete, 'wide table was built in one task');
+    await pending;
+    t.assert(getActiveTab().renderedWrapEl.querySelectorAll('td,th').length === 100000, 'table incomplete');
+  },
+  unchanged_preview_reused: async () => {
+    await t.ws([t.entry('README.md', '# Heading\n\nBody')]);
+    const tab = getActiveTab();
+    const heading = tab.headings[0];
+    enterEditMode(tab);
+    await exitEditMode(tab);
+    t.assert(tab.headings[0] === heading, 'unchanged Markdown was rendered again');
+  },
+  binary_metadata_only: async () => {
+    let read = false;
+    await t.ws([
+      {
+        rawPath: 'root/a.pdf',
+        size: 1024,
+        metadataOnly: true,
+        loadBytes: async () => {
+          read = true;
+          return new Uint8Array(1024);
+        },
+      },
+    ]);
+    t.assert(!read && getActiveTab().kind === 'binary', 'metadata-only file was read');
   },
   repeated_markdown_headings: async () => {
     const text = '# x\n\n'.repeat(20000);

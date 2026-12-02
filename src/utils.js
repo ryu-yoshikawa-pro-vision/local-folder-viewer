@@ -51,5 +51,20 @@ export function countLines(text) {
 
 export function computeByteLength(text, eol, hadBom) {
   const newlineExtra = eol === '\r\n' ? countLines(text) - 1 : 0;
-  return new TextEncoder().encode(text).byteLength + newlineExtra + (hadBom ? 3 : 0);
+  // ASCII needs no encoding or temporary byte buffer.
+  if (!/[^\x00-\x7f]/.test(text)) return text.length + newlineExtra + (hadBom ? 3 : 0);
+  let bytes = newlineExtra + (hadBom ? 3 : 0);
+  for (let i = 0; i < text.length; i++) {
+    const code = text.charCodeAt(i);
+    if (code <= 0x7f) bytes++;
+    else if (code <= 0x7ff) bytes += 2;
+    else if (code >= 0xd800 && code <= 0xdbff) {
+      const next = text.charCodeAt(i + 1);
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        bytes += 4;
+        i++;
+      } else bytes += 3;
+    } else bytes += 3;
+  }
+  return bytes;
 }

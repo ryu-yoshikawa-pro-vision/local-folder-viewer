@@ -70,3 +70,15 @@ test('heading IDs preserve suffix collisions and avoid repeated searches', () =>
   assert.equal(repeated.size, 20000);
   assert.ok(checks < 40000, `too many ID lookups: ${checks}`);
 });
+
+test('UTF-8 byte length matches encoding, including surrogate pairs and CRLF', async () => {
+  const { computeByteLength } = await import('../src/utils.js');
+  for (const text of ['abc', '日本語', '😀', '\ud800', '\udc00', 'é\nあ\n😀']) {
+    for (const eol of ['\n', '\r\n']) {
+      for (const hadBom of [false, true]) {
+        const disk = eol === '\r\n' ? text.replace(/\n/g, '\r\n') : text;
+        assert.equal(computeByteLength(text, eol, hadBom), new TextEncoder().encode(disk).length + (hadBom ? 3 : 0));
+      }
+    }
+  }
+});

@@ -63,6 +63,7 @@ interface WorkspaceFile {
   name: string;
   ext: string;
   size?: number;
+  metadataOnly?: boolean;
   loadBytes(): Promise<Uint8Array>;
   fileHandle: ViewerFileHandle | null;
 }
@@ -84,6 +85,9 @@ interface TabRecord {
   eol: string;
   hadBom: boolean;
   currentByteLength: number;
+  byteLengthText?: string;
+  previewText?: string;
+  tabularStatsText?: string;
   panelEl: HTMLElement;
   semanticBannerEl: HTMLElement;
   bodyEl: HTMLElement;

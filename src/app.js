@@ -780,11 +780,13 @@ function renderTree() {
   }
 
   const matched = [];
-  for (const p of workspaceFiles.keys()) {
-    if (!q || p.toLowerCase().includes(q)) matched.push(p);
+  if (q) {
+    for (const p of workspaceFiles.keys()) {
+      if (p.toLowerCase().includes(q)) matched.push(p);
+    }
   }
 
-  if (matched.length === 0) {
+  if (q && matched.length === 0) {
     const p = document.createElement('p');
     p.className = 'tree-empty';
     p.textContent = '一致するファイルがありません。';
@@ -792,12 +794,12 @@ function renderTree() {
     return;
   }
 
-  const tree = q ? buildTreeModel(matched) : workspaceTree || buildTreeModel(matched);
+  const tree = q ? buildTreeModel(matched) : workspaceTree;
   fileTreeEl.appendChild(buildTreeDom(tree, 0, q.length > 0, activePath, byPath));
   if (focusedPath || focusedDir) {
     const replacement = focusedPath
       ? treeFileButtons.get(focusedPath)
-      : fileTreeEl.querySelector(`[data-dir-key="${cssEscape(focusedDir)}"]`);
+      : /** @type {HTMLElement | null} */ (fileTreeEl.querySelector(`[data-dir-key="${cssEscape(focusedDir)}"]`));
     replacement?.focus({ preventScroll: true });
   }
 }
@@ -821,7 +823,7 @@ function updateTreeDirectory(btn) {
   for (const child of group.querySelectorAll('.tree-file-btn')) {
     treeFileButtons.delete(child.getAttribute('data-file-path'));
   }
-  group.replaceChildren(btn);
+  while (group.lastElementChild !== btn) group.lastElementChild.remove();
   btn.setAttribute('aria-expanded', String(isOpen));
   btn.innerHTML = `${isOpen ? ICON_CHEVRON_D : ICON_CHEVRON_R}${iconSvg(isOpen ? 'folder' : 'folderClosed', 'tree-icon')}<span class="tree-name"></span>`;
   btn.querySelector('.tree-name').textContent = node.name;
@@ -2534,7 +2536,8 @@ async function loadTab(entry) {
   if (entry.size != null) assertSize(entry.size, MAX_FILE_BYTES, 'ファイルサイズ');
   const metadataOnly = BINARY_EXTS.has(entry.ext) && (entry.fileHandle || entry.metadataOnly);
   const bytes = metadataOnly ? null : await withLoadingBar(() => entry.loadBytes());
-  const byteLength = bytes?.byteLength ?? (entry.fileHandle ? (await entry.fileHandle.getFile()).size : entry.size);
+  const byteLength =
+    bytes?.byteLength ?? (entry.fileHandle ? (await entry.fileHandle.getFile()).size : entry.size);
   assertSize(byteLength, MAX_FILE_BYTES, 'ファイルサイズ');
   if (epochAtStart !== workspaceEpoch) return null;
 

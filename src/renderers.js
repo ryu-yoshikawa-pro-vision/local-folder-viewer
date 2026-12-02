@@ -96,9 +96,15 @@ export function buildSourceCodeBlock(text, byteLength, ext, tab = null) {
   return { frag, lineCount };
 }
 
-export function renderTabularBodyInto(tab, entry, text, byteLength, container, onBudgetFallback) {
+export async function renderTabularBodyInto(tab, entry, text, byteLength, container, onBudgetFallback) {
   container.textContent = '';
   tab.headings = [];
+  const seq = tab.renderSeq;
+  const valid = () => !tab.disposed && seq === tab.renderSeq;
+  if (tab.csvShowingSource && tab.tabularStats && tab.tabularStatsText === text) {
+    container.appendChild(buildSourceCodeBlock(text, byteLength, entry.ext).frag);
+    return;
+  }
 
   const delimiter = entry.ext === 'tsv' ? '\t' : ',';
   let rows;
@@ -116,6 +122,7 @@ export function renderTabularBodyInto(tab, entry, text, byteLength, container, o
     if (r.length > colCount) colCount = r.length;
   }
   tab.tabularStats = { rowCount: rows.length, colCount };
+  tab.tabularStatsText = text;
   if (tab.csvShowingSource) {
     container.appendChild(buildSourceCodeBlock(text, byteLength, entry.ext).frag);
     return;
@@ -164,7 +171,8 @@ export function renderTabularBodyInto(tab, entry, text, byteLength, container, o
 
   let renderedRows = 0;
 
-  const appendBatch = (limit) => {
+  const appendBatch = async (limit) => {
+    if (!valid()) return false;
     const end = Math.min(renderedRows + limit, maxRows);
     if (!reservePreviewElements(tab, elementCount(end))) {
       renderPreviewBudgetFallback(tab, text, byteLength, container);
@@ -172,6 +180,8 @@ export function renderTabularBodyInto(tab, entry, text, byteLength, container, o
       return false;
     }
     const frag = document.createDocumentFragment();
+    let chunkCells = 0;
+    let chunkStart = performance.now();
     for (let r = renderedRows; r < end; r++) {
       const tr = document.createElement('tr');
       const cells = dataRows[r];
@@ -181,13 +191,22 @@ export function renderTabularBodyInto(tab, entry, text, byteLength, container, o
         tr.appendChild(td);
       }
       frag.appendChild(tr);
+      chunkCells += colCount;
+      if (r + 1 < end && (chunkCells >= 2048 || performance.now() - chunkStart >= 8)) {
+        // Yield even when the table is detached, before doing more main-thread DOM work.
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        if (!valid()) return false;
+        chunkCells = 0;
+        chunkStart = performance.now();
+      }
     }
+    if (!valid()) return false;
     tbody.appendChild(frag);
     renderedRows = end;
     return true;
   };
 
-  if (!appendBatch(CSV_INITIAL_ROWS)) return;
+  if (!(await appendBatch(CSV_INITIAL_ROWS))) return;
 
   if (renderedRows < dataRows.length) {
     const moreBar = document.createElement('div');
@@ -215,8 +234,15 @@ export function renderTabularBodyInto(tab, entry, text, byteLength, container, o
       moreBtn.textContent = `さらに表示（残り ${rem.toLocaleString()} 行）`;
     };
 
-    moreBtn.addEventListener('click', () => {
-      if (appendBatch(CSV_BATCH_ROWS)) updateMoreUi();
+    let appending = false;
+    moreBtn.addEventListener('click', async () => {
+      if (appending) return;
+      appending = true;
+      try {
+        if (await appendBatch(CSV_BATCH_ROWS)) updateMoreUi();
+      } finally {
+        appending = false;
+      }
     });
 
     updateMoreUi();
