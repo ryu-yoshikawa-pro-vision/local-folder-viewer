@@ -80,6 +80,62 @@ button {
   border: 0;
 }
 
+.icon-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 auto;
+  gap: 5px;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+}
+
+.icon-button svg {
+  display: block;
+  flex: 0 0 auto;
+  width: 18px;
+  height: 18px;
+  pointer-events: none;
+}
+
+.icon-button:not(.icon-with-label) .action-label {
+  display: none;
+}
+
+.icon-button.icon-with-label {
+  width: auto;
+  height: auto;
+  min-height: 32px;
+  padding: 4px 10px;
+}
+
+.icon-button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.reload-tooltip {
+  display: inline-flex;
+}
+
+.reload-tooltip > :disabled {
+  pointer-events: none;
+}
+
+.action-tooltip {
+  position: fixed;
+  z-index: 100;
+  max-width: min(280px, calc(100vw - 8px));
+  padding: 6px 9px;
+  border-radius: 4px;
+  background: var(--ink);
+  color: var(--bg-surface);
+  font-size: 12px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
 ::-webkit-scrollbar {
   width: 6px;
   height: 6px;
@@ -184,6 +240,11 @@ button {
   gap: 6px;
 }
 
+.sidebar-actions .icon-button {
+  width: 36px;
+  height: 36px;
+}
+
 .btn-open-folder:hover:not(:disabled) {
   background: var(--accent-soft);
   border-color: var(--accent);
@@ -213,6 +274,10 @@ button {
   transition:
     background-color 100ms ease,
     color 100ms ease;
+}
+
+.mode-switch-btn.icon-button {
+  width: 100%;
 }
 
 .mode-switch-btn:hover {
@@ -278,6 +343,18 @@ button {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.workspace-access-badge.icon-button {
+  width: auto;
+  height: auto;
+  min-height: 0;
+  padding: 1px 6px;
+}
+
+.workspace-access-badge.icon-button svg {
+  width: 12px;
+  height: 12px;
 }
 
 .workspace-access-badge {
@@ -1018,7 +1095,9 @@ button {
   flex-wrap: wrap;
   align-items: center;
   gap: 8px;
-  flex: 0 0 auto;
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 100%;
 }
 
 .meta-token {
@@ -1026,6 +1105,7 @@ button {
   font-size: 12px;
   color: var(--ink-muted);
   font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
 }
 
 .btn-copy,
@@ -1392,45 +1472,16 @@ button {
   color: var(--ink-secondary);
 }
 
+.md-pre-copy.icon-button {
+  width: 26px;
+  height: 26px;
+  padding: 0;
+}
+
 .md-pre-copy:hover,
 .md-pre-copy.is-copied {
   color: var(--accent);
   background: var(--accent-soft);
-}
-
-.icon-button {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  flex: 0 0 auto;
-  width: 32px;
-  height: 32px;
-  padding: 0;
-}
-
-.sidebar-actions .icon-button {
-  width: 36px;
-  height: 36px;
-}
-
-.icon-button svg {
-  display: block;
-  width: 18px;
-  height: 18px;
-  pointer-events: none;
-}
-
-.icon-button:disabled {
-  opacity: 0.5;
-  cursor: default;
-}
-
-.reload-tooltip {
-  display: inline-flex;
-}
-
-.reload-tooltip > :disabled {
-  pointer-events: none;
 }
 
 .md-body pre {
@@ -1719,6 +1770,57 @@ button {
   .empty-heading,
   .md-body h1 {
     font-size: 1.42rem;
+  }
+}
+
+.btn-open-folder.icon-button:not(.icon-with-label),
+.btn-action.icon-button:not(.icon-with-label),
+.btn-copy.icon-button:not(.icon-with-label),
+.btn-close-all.icon-button,
+.notice-close.icon-button {
+  padding: 0;
+}
+
+@media (hover: none), (pointer: coarse) {
+  .icon-button:not(.icon-with-label) .action-label {
+    display: block;
+    font-size: 10px;
+    line-height: 1.2;
+  }
+
+  .icon-button,
+  .sidebar-actions .icon-button,
+  .md-pre-copy.icon-button,
+  .btn-open-folder.icon-button:not(.icon-with-label),
+  .btn-action.icon-button:not(.icon-with-label),
+  .btn-copy.icon-button:not(.icon-with-label),
+  .btn-close-all.icon-button,
+  .notice-close.icon-button {
+    width: auto;
+    height: auto;
+    min-width: 44px;
+    min-height: 44px;
+    padding: 4px 6px;
+  }
+
+  .sidebar-actions .icon-button,
+  .mobile-bar .icon-button {
+    flex-direction: column;
+    max-width: 100%;
+    white-space: normal;
+  }
+
+  .sidebar-actions .icon-button {
+    max-width: 104px;
+  }
+
+  .mode-switch-btn.icon-button {
+    width: 100%;
+  }
+
+  .workspace-access-badge.icon-button {
+    min-width: 0;
+    min-height: 0;
   }
 }
 

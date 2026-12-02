@@ -45,22 +45,19 @@ export const IMAGE_MIMES = {
   avif: 'image/avif',
 };
 
+export const ARCHIVE_EXTS = new Set(['zip', 'tar', 'gz', 'tgz', '7z', 'rar', 'bz2', 'xz']);
+export const WORD_EXTS = new Set(['doc', 'docx']);
+export const SPREADSHEET_EXTS = new Set(['xls', 'xlsx']);
+export const PRESENTATION_EXTS = new Set(['ppt', 'pptx']);
+export const AUDIO_EXTS = new Set(['mp3', 'wav', 'ogg', 'flac', 'm4a']);
+export const VIDEO_EXTS = new Set(['mp4', 'webm', 'mov', 'avi', 'mkv']);
+
 export const BINARY_EXTS = new Set([
   'pdf',
-  'zip',
-  'tar',
-  'gz',
-  'tgz',
-  '7z',
-  'rar',
-  'bz2',
-  'xz',
-  'doc',
-  'docx',
-  'xls',
-  'xlsx',
-  'ppt',
-  'pptx',
+  ...ARCHIVE_EXTS,
+  ...WORD_EXTS,
+  ...SPREADSHEET_EXTS,
+  ...PRESENTATION_EXTS,
   'exe',
   'dll',
   'so',
@@ -74,16 +71,8 @@ export const BINARY_EXTS = new Set([
   'ttf',
   'otf',
   'eot',
-  'mp3',
-  'wav',
-  'ogg',
-  'flac',
-  'm4a',
-  'mp4',
-  'webm',
-  'mov',
-  'avi',
-  'mkv',
+  ...AUDIO_EXTS,
+  ...VIDEO_EXTS,
   'sqlite',
   'db',
   'pyc',

@@ -40,11 +40,24 @@ test('published bundle and ZIP editing @public', async ({ page }, testInfo) => {
     const control = page.locator('#' + id);
     await expect(control).toBeVisible();
     await expect(control).toHaveAccessibleName(label);
-    await expect(control).toHaveAttribute('title', new RegExp(label));
+    await expect(control).toHaveAttribute('data-tooltip', new RegExp(label));
     await expect(control.locator('svg[aria-hidden="true"]')).toHaveCount(1);
-    await expect(control).toHaveText('');
+    await expect(control.locator('.action-label')).toBeHidden();
   }
-  await expect(page.locator('#btn-refresh-workspace')).toBeDisabled();
+  const tooltip = page.locator('#action-tooltip');
+  await page.locator('#btn-sidebar-open').hover();
+  await expect(tooltip).toHaveText('フォルダを開く');
+  await expect(tooltip).toBeVisible();
+  await tooltip.hover();
+  await expect(tooltip).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(tooltip).toBeHidden();
+  const refresh = page.locator('#btn-refresh-workspace');
+  await expect(refresh).toBeDisabled();
+  await refresh.locator('..').hover();
+  await expect(tooltip).toContainText('先にフォルダを開いて');
+  await page.locator('#btn-sidebar-zip').focus();
+  await expect(tooltip).toHaveText('ZIPを開く');
   expect(
     await page.evaluate(() => ({
       testCode: '__lfvRegression' in window,
@@ -69,20 +82,22 @@ test('published bundle and ZIP editing @public', async ({ page }, testInfo) => {
     buffer: await zip.generateAsync({ type: 'nodebuffer' }),
   });
   await expect(page.locator('.md-body h1')).toHaveText('Sample');
+  await expect(refresh).toHaveAttribute('data-tooltip', /ZIPは再選択/);
   await expect(page.locator('.md-body strong')).toHaveText('bold');
   await page.getByRole('button', { name: 'data.csv', exact: true }).click();
   await expect(page.locator('.csv-table tbody tr')).toHaveCount(1);
   const header = page.locator('.tab-panel:not(.is-inactive) .file-header');
   const edit = header.getByRole('button', { name: '編集', exact: true });
   const copy = header.getByRole('button', { name: 'コピー', exact: true });
-  await expect(edit).toHaveAttribute('title', '編集モードに切り替え (Ctrl+E)');
+  await expect(edit).toHaveAttribute('data-tooltip', '編集モードに切り替え (Ctrl+E)');
   await expect(edit.locator('svg')).toHaveCount(1);
-  await expect(copy).toHaveAttribute('title', 'コピー');
+  await expect(copy).toHaveAttribute('data-tooltip', 'コピー');
   await expect(copy.locator('svg')).toHaveCount(1);
-  await expect(edit).toHaveText('');
-  await expect(copy).toHaveText('');
+  await expect(edit.locator('.action-label')).toBeHidden();
+  await expect(copy.locator('.action-label')).toBeHidden();
   await edit.focus();
   await expect(edit).toBeFocused();
+  await expect(tooltip).toHaveText('編集モードに切り替え (Ctrl+E)');
   await edit.press('Enter');
   await expect(header.getByRole('button', { name: 'コピー', exact: true }).locator('svg')).toHaveCount(1);
   await page.locator('textarea.editor-textarea:visible').fill('h\nnew');
@@ -117,4 +132,19 @@ test('published bundle and ZIP editing @public', async ({ page }, testInfo) => {
   await local.close();
   expect(errors).toEqual([]);
   expect(external).toEqual([]);
+});
+
+test.describe('touch controls', () => {
+  test.use({ viewport: { width: 360, height: 800 }, hasTouch: true, isMobile: true });
+
+  test('action labels remain visible without hover @public', async ({ page }) => {
+    await page.goto(url);
+    await expect(page.locator('#btn-mobile-menu .action-label')).toBeVisible();
+    await page.locator('#btn-mobile-menu').tap();
+    await expect(page.locator('#btn-sidebar-open .action-label')).toBeVisible();
+    await expect(page.locator('#btn-sidebar-zip .action-label')).toBeVisible();
+    await expect(page.locator('#btn-refresh-workspace .action-label')).toBeVisible();
+    await expect(page.locator('#sidebar')).toHaveClass(/is-open/);
+    expect(await page.locator('.sidebar-actions').evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
+  });
 });

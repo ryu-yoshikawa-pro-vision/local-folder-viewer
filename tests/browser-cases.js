@@ -387,7 +387,8 @@ const regressionCases = {
     await t.ws([f.entry], { writable: true });
     let a = getActiveTab();
     f.state.bytes = t.bytes('external');
-    await reloadTab(a);
+    a.headerEl.querySelector('[aria-label="再読み込み"]').click();
+    await t.until(() => a.disposed && getActiveTab()?.savedText === 'external');
     t.assert(a.disposed && getActiveTab().savedText === 'external', 'reload failed');
     a = getActiveTab();
     t.edit(a, 'my draft');
@@ -416,7 +417,8 @@ const regressionCases = {
     await openFile('b.txt');
     const c = t.file('c', { name: 'c.txt' });
     children = [b.h, c.h];
-    await loadDirectory(dir, ++workspaceRequest, 'b.txt');
+    document.getElementById('btn-refresh-workspace').click();
+    await t.until(() => workspaceFiles.has('c.txt') && getActiveTab()?.path === 'b.txt');
     t.assert(
       !workspaceFiles.has('a.txt') && workspaceFiles.has('c.txt') && getActiveTab().path === 'b.txt',
       'refresh failed',
@@ -991,12 +993,15 @@ const regressionCases = {
       await t.ws([file.entry]);
       const tab = getActiveTab();
       const reload = tab.headerEl.querySelector('[aria-label="再読み込み"]');
-      t.assert(reload?.title === '再読み込み' && reload.querySelector('svg'), 'reload icon missing');
+      t.assert(
+        reload?.dataset.tooltip.includes('再読み込み') && reload.querySelector('svg'),
+        'reload icon missing',
+      );
       const btn = tab.headerEl.querySelector('[aria-label="コピー"]');
       const icon = btn.querySelector('svg path').getAttribute('d');
       await copyText('text', btn);
       t.assert(
-        btn.title === 'コピー' &&
+        btn.dataset.tooltip === 'コピー' &&
           btn.querySelector('svg path').getAttribute('d') === icon &&
           t.notice().includes('できません'),
         'copy failure reported as success',
@@ -1011,18 +1016,33 @@ const regressionCases = {
         },
       });
       btn.click();
-      await t.until(() => btn.getAttribute('aria-label') === 'コピー済み');
+      await t.until(() => btn.classList.contains('is-copied'));
       t.assert(
         copiedText === 'text' &&
-          btn.title === 'コピー済み' &&
+          btn.dataset.tooltip === 'コピー済み' &&
           btn.querySelector('svg path').getAttribute('d') !== icon &&
-          !btn.textContent,
+          btn.getAttribute('aria-label') === 'コピー' &&
+          copyStatusEl.textContent === 'コピー済み',
         'copy success icon or text incorrect',
       );
-      await t.until(() => btn.getAttribute('aria-label') === 'コピー');
+      await t.until(() => !btn.classList.contains('is-copied'));
       t.assert(
-        btn.title === 'コピー' && btn.querySelector('svg path').getAttribute('d') === icon,
+        btn.dataset.tooltip === 'コピー' && btn.querySelector('svg path').getAttribute('d') === icon,
         'copy icon not restored',
+      );
+      await copyText('text', btn);
+      Object.defineProperty(navigator, 'clipboard', {
+        configurable: true,
+        value: {
+          writeText: async () => {
+            throw Error('denied');
+          },
+        },
+      });
+      await copyText('text', btn);
+      t.assert(
+        !btn.classList.contains('is-copied') && !copyStatusEl.textContent && t.notice().includes('できません'),
+        'previous success retained after failed copy',
       );
     } finally {
       if (desc) Object.defineProperty(navigator, 'clipboard', desc);

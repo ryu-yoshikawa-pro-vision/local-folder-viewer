@@ -4,6 +4,7 @@
 |---|---|
 | `src/index.html`、`src/styles.css` | UI構造とスタイル |
 | `src/app.js` | ワークスペース、タブ、編集、保存の状態管理とイベント、Markdown描画の調整 |
+| `src/action-icons.js` | 操作用SVG、操作名とツールチップの表示 |
 | `src/constants.js` | ファイル種別、除外規則、リソース制限 |
 | `src/file-system.js` | パス・文字コード・バイト比較・ZIP検査と展開 |
 | `src/delimited.js` | CSV/TSVの構文解析 |
