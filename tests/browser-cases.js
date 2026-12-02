@@ -554,17 +554,54 @@ const regressionCases = {
   },
   reload_blocks_save: async () => {
     const f = t.file('old');
-    await t.ws([f.entry], { writable: true });
+    await t.ws([f.entry, t.entry('other.txt', 'other')], { writable: true });
     const tab = getActiveTab();
     t.edit(tab, 'draft');
     const pending = reloadTab(tab);
     await t.until(() => !confirmBarEl.classList.contains('hidden'));
     await saveTabToDisk(tab);
     t.assert(f.state.writes === 0 && tab.isDirty, 'saved during reload');
+    const wrapper = tab.headerEl.querySelector('.reload-tooltip');
+    t.assert(wrapper.tabIndex === 0, 'disabled reload reason not focusable');
+    await openFile('other.txt');
+    t.assert(wrapper.tabIndex === -1, 'inactive reload reason focusable');
+    await openFile(tab.path);
+    t.assert(wrapper.tabIndex === 0, 'active reload reason focus not restored');
     resolveInlineConfirm(false);
     await pending;
     await saveTabToDisk(tab);
     t.assert(t.text(f.state.bytes) === 'draft', 'save did not recover after reload cancellation');
+  },
+  reload_noneditable_controls: async () => {
+    for (const [name, content] of [
+      ['a.svg', '<svg xmlns="http://www.w3.org/2000/svg"/>'],
+      ['a.pdf', 'pdf'],
+    ]) {
+      const f = t.file(content, { name });
+      await t.ws([f.entry, t.entry('other.txt', 'other')], { writable: true });
+      await openFile(name);
+      const tab = getActiveTab();
+      const reload = tab.bodyEl.querySelector('[aria-label="再読み込み"]');
+      const wrapper = reload.parentElement;
+      const gate = t.gate();
+      const getFile = f.h.getFile;
+      f.h.getFile = async () => {
+        await gate.promise;
+        return getFile();
+      };
+      const pending = reloadTab(tab);
+      t.assert(
+        reload.disabled && wrapper.tabIndex === 0 && reload.dataset.tooltip.includes('再読み込み中'),
+        'noneditable reload state not shown',
+      );
+      await openFile('other.txt');
+      t.assert(wrapper.tabIndex === -1, 'inactive noneditable reload focusable');
+      gate.resolve();
+      await pending;
+      t.assert(!tab.disposed && !reload.disabled, 'cancelled noneditable reload not restored');
+      await openFile(name);
+      t.assert(!wrapper.hasAttribute('tabindex') && reload.tabIndex === 0, 'reload focus not restored');
+    }
   },
   markdown_image_cache_cleanup: async () => {
     const pixel = Uint8Array.from(

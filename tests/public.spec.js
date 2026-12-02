@@ -114,6 +114,17 @@ test('published bundle and ZIP editing @public', async ({ page }, testInfo) => {
   const downloaded = await download;
   expect(downloaded.suggestedFilename()).toBe('data.csv');
   expect(readFileSync(await downloaded.path(), 'utf8')).toBe('h\nnew');
+  await page.locator('#btn-close-all-tabs').click();
+  const confirm = page.locator('#confirm-bar');
+  await expect(confirm).toBeVisible();
+  await header.getByRole('button', { name: '閲覧に戻る', exact: true }).hover();
+  await expect(tooltip).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(tooltip).toBeHidden();
+  await expect(confirm).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(confirm).toBeHidden();
+  await expect(header.locator('.dirty-pill')).toHaveText('未保存');
   for (const name of ['LICENSE.txt', 'THIRD_PARTY_NOTICES.txt']) {
     const notice = await page.request.get(new URL(name, expected).href);
     expect(notice.ok()).toBe(true);
@@ -196,5 +207,53 @@ test.describe('touch controls', () => {
     expect(readFileSync(await (await download).path(), 'utf8')).toBe('h\n2');
     await header.getByRole('button', { name: '閲覧に戻る', exact: true }).tap();
     await expect(header.getByRole('button', { name: '編集', exact: true })).toBeVisible();
+  });
+
+  test('touch folder editing and saving @public', async ({ page }) => {
+    await page.goto(url);
+    await page.evaluate(() => {
+      let bytes = new TextEncoder().encode('old');
+      const handle = {
+        kind: 'file',
+        name: 'note.txt',
+        getFile: async () => new File([bytes], 'note.txt'),
+        queryPermission: async () => 'granted',
+        requestPermission: async () => 'granted',
+        createWritable: async () => {
+          let staged;
+          return {
+            write: async (value) => {
+              staged = value.slice();
+            },
+            close: async () => {
+              bytes = staged;
+            },
+            abort: async () => {},
+          };
+        },
+      };
+      window.showDirectoryPicker = async () => ({
+        name: 'root',
+        async *entries() {
+          yield [handle.name, handle];
+        },
+      });
+    });
+    await page.locator('#btn-mobile-open').tap();
+    const header = page.locator('.tab-panel:not(.is-inactive) .file-header');
+    await expect(header).toContainText('note.txt');
+    await header.getByRole('button', { name: '編集', exact: true }).tap();
+    await page.locator('textarea.editor-textarea:visible').fill('new');
+    await expect(header.locator('.dirty-pill')).toHaveText('未保存');
+    await header.getByRole('button', { name: '保存', exact: true }).tap();
+    await expect(header.locator('.dirty-pill')).toHaveCount(0);
+    expect(
+      await page.evaluate(async () => {
+        const dir = await window.showDirectoryPicker();
+        for await (const [, handle] of dir.entries()) return (await handle.getFile()).text();
+      }),
+    ).toBe('new');
+    await header.getByRole('button', { name: '閲覧に戻る', exact: true }).tap();
+    await expect(page.locator('.tab-panel:not(.is-inactive) .rendered-wrap')).toContainText('new');
   });
 });
