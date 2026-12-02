@@ -1857,9 +1857,7 @@ async function renderMarkdownBodyInto(tab, entry, text, container) {
       assertSize(imgBytes.byteLength, MAX_FILE_BYTES, '画像サイズ');
       const previous = tab.imageBytes || 0;
       assertSize(previous + imgBytes.byteLength, MAX_FILE_BYTES, 'タブ内画像合計');
-      const retained = openTabs
-        .filter((t) => t !== tab)
-        .reduce((sum, t) => sum + tabRetainedBytes(t), 0);
+      const retained = openTabs.filter((t) => t !== tab).reduce((sum, t) => sum + tabRetainedBytes(t), 0);
       assertSize(
         retained + updateTabByteLength(tab) + previous + imgBytes.byteLength,
         MAX_TAB_BYTES,
@@ -2474,9 +2472,7 @@ async function reloadTab(tab) {
       revokeTabResources(replacement);
       return;
     }
-    const otherBytes = openTabs
-      .filter((t) => t !== tab)
-      .reduce((sum, t) => sum + tabRetainedBytes(t), 0);
+    const otherBytes = openTabs.filter((t) => t !== tab).reduce((sum, t) => sum + tabRetainedBytes(t), 0);
     if (otherBytes + tabRetainedBytes(replacement) > MAX_TAB_BYTES) {
       revokeTabResources(replacement);
       showNotice('タブ合計サイズが上限を超えます。');

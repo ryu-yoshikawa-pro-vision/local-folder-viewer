@@ -755,7 +755,10 @@ const regressionCases = {
     t.assert(tab.panelEl.getBoundingClientRect().width === width, 'inactive table width changed');
     t.assert(more.tabIndex === -1 && document.body.innerText.includes('a'), 'inactive CSV focus or DOM lost');
     await openFile('a.csv');
-    t.assert(more.tabIndex === 0 && tab.panelEl.getBoundingClientRect().width === width, 'focus not restored');
+    t.assert(
+      more.tabIndex === 0 && tab.panelEl.getBoundingClientRect().width === width,
+      'focus not restored',
+    );
   },
   tree_model_entry_cap: async () => {
     await t.ws([t.entry('old.txt', 'old')]);
