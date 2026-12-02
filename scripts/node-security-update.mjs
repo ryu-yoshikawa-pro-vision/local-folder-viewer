@@ -3,6 +3,7 @@ import { pathToFileURL } from 'node:url';
 
 const files = ['.node-version', 'package.json', 'package-lock.json'];
 const prefix = 'automation/node-security/';
+const maxCiAttempts = 3;
 const versionPattern = /^26\.(0|[1-9]\d{0,5})\.(0|[1-9]\d{0,5})$/;
 
 function compareVersions(a, b) {
@@ -104,6 +105,29 @@ function eligible(pr, repo, owner, branch) {
   );
 }
 
+function rootTree(api, sha) {
+  const commit = api('git/commits/' + sha);
+  const tree = api('git/trees/' + commit.tree.sha);
+  if (tree.truncated !== false || !Array.isArray(tree.tree)) throw new Error('Incomplete Git tree');
+  const entries = new Map(tree.tree.map((entry) => [entry.path, entry]));
+  if (entries.size !== tree.tree.length) throw new Error('Duplicate Git tree entries');
+  return entries;
+}
+
+function verifyTree(api, ancestor, head) {
+  const before = rootTree(api, ancestor);
+  const after = rootTree(api, head);
+  if (before.size !== after.size) throw new Error('Unexpected Git tree changes');
+  for (const [path, old] of before) {
+    const next = after.get(path);
+    if (!next || next.mode !== old.mode || next.type !== old.type) throw new Error('Unexpected Git file mode or type');
+    if (files.includes(path)) {
+      if (next.mode !== '100644' || next.type !== 'blob') throw new Error('Expected a regular file');
+    } else if (next.sha !== old.sha) throw new Error('Unexpected Git tree changes');
+  }
+  if (!files.every((path) => before.has(path) && after.has(path))) throw new Error('Missing version file');
+}
+
 // Inspect only data from GitHub's API. Never execute or check out the proposed branch.
 export function verifyUpdate(api, base, head, target) {
   const comparison = api('compare/' + base + '...' + head);
@@ -116,6 +140,7 @@ export function verifyUpdate(api, base, head, target) {
   ) {
     throw new Error('Unexpected files in Node.js update');
   }
+  verifyTree(api, ancestor, head);
   const expected = buildVersionChanges(versionFiles(api, ancestor), target);
   const proposed = versionFiles(api, head);
   if (!files.every((path) => expected[path] === proposed[path]))
@@ -123,16 +148,48 @@ export function verifyUpdate(api, base, head, target) {
   return ancestor === base;
 }
 
+function checkCredential(writeApi, owner, repo) {
+  if (!writeApi) throw new Error('Configure environment secret NODE_SECURITY_UPDATE_TOKEN');
+  if (writeApi('user').login !== owner) throw new Error('Update token must belong to the repository owner');
+  const repository = writeApi('');
+  if (repository.full_name !== repo || repository.permissions?.push === false) {
+    throw new Error('Update token cannot access the expected repository');
+  }
+  // These read requests check authentication and visibility, not proof of write permission.
+  mainSha(writeApi);
+  writeApi('pulls?state=open&per_page=1');
+}
+
+function noteObsoleteUpdates(api, writeApi, repo, owner, current, target) {
+  const pulls = api('pulls?state=open&base=main&per_page=100');
+  if (!Array.isArray(pulls) || pulls.length >= 100) throw new Error('Too many open PRs to inspect safely');
+  for (const pr of pulls) {
+    const branch = pr.head?.ref || '';
+    const version = branch.slice(prefix.length);
+    if (!branch.startsWith(prefix) || !versionPattern.test(version) || !eligible(pr, repo, owner, branch)) continue;
+    if (compareVersions(version, current) > 0 && (!target || compareVersions(version, target) >= 0)) continue;
+    const replacement = target || current;
+    const marker = '<!-- node-security-superseded:' + replacement + ' -->';
+    const path = 'issues/' + pr.number + '/comments';
+    const comments = api(path + '?per_page=100');
+    if (!Array.isArray(comments) || comments.length >= 100) throw new Error('Too many comments to inspect safely');
+    if (!comments.some((comment) => comment.user?.login === owner && comment.body?.includes(marker))) {
+      writeApi(path, 'POST', { body: marker + '\nNode.js ' + replacement + ' が優先されるため、このPRは自動マージ対象外です。手動で確認してください。' });
+    }
+  }
+}
+
 export function checkForUpdate({ api, writeApi, releases, repo, owner, dryRun = false }) {
   const base = mainSha(api);
   const contents = versionFiles(api, base);
   const target = selectSecurityVersion(contents['.node-version'].trim(), releases);
+  if (!dryRun) {
+    checkCredential(writeApi, owner, repo);
+    noteObsoleteUpdates(api, writeApi, repo, owner, contents['.node-version'].trim(), target);
+  }
   if (!target) return 'No newer Node.js 26 LTS security release';
   const changes = buildVersionChanges(contents, target);
   if (dryRun) return 'Dry run: Node.js security update to ' + target;
-  if (!writeApi)
-    throw new Error('Configure environment secret NODE_SECURITY_UPDATE_TOKEN to create the update PR');
-  if (writeApi('user').login !== owner) throw new Error('Update token must belong to the repository owner');
 
   const branch = prefix + target;
   const pulls = getPulls(api, owner, branch);
@@ -151,9 +208,8 @@ export function checkForUpdate({ api, writeApi, releases, repo, owner, dryRun = 
 
   const refs = api('git/matching-refs/heads/' + branch);
   const existing = refs.find((ref) => ref.ref === 'refs/heads/' + branch);
-  if (existing) {
-    if (!verifyUpdate(api, base, existing.object.sha, target)) throw new Error('Stale orphan update branch');
-  } else {
+  const staleOrphan = existing && !verifyUpdate(api, base, existing.object.sha, target);
+  if (!existing) {
     const parent = api('git/commits/' + base);
     const tree = writeApi('git/trees', 'POST', {
       base_tree: parent.tree.sha,
@@ -178,6 +234,9 @@ export function checkForUpdate({ api, writeApi, releases, repo, owner, dryRun = 
     base: 'main',
     draft: false,
   });
+  if (staleOrphan) {
+    writeApi('pulls/' + pr.number + '/update-branch', 'PUT', { expected_head_sha: existing.object.sha });
+  }
   return 'Created update PR #' + pr.number;
 }
 
@@ -221,9 +280,78 @@ export async function mergeVerifiedUpdate({ api, releases, repo, owner, run, dis
   }
 }
 
+// The recovery job has no PAT. It inspects exact-revision CI runs and uses the same merge guard.
+function workflowRuns(api, branch, sha, event) {
+  const query = 'branch=' + encodeURIComponent(branch) + '&head_sha=' + sha + '&per_page=100' + (event ? '&event=' + event : '');
+  const result = api('actions/workflows/ci.yml/runs?' + query);
+  if (!Array.isArray(result.workflow_runs) || result.total_count !== result.workflow_runs.length) {
+    throw new Error('Incomplete CI run list');
+  }
+  const id = api('actions/workflows/ci.yml').id;
+  return result.workflow_runs.filter((run) => run.head_branch === branch && run.head_sha === sha && run.workflow_id === id && (!event || run.event === event));
+}
+
+function latestRun(runs) {
+  return [...runs].sort((a, b) => b.run_number - a.run_number || b.run_attempt - a.run_attempt)[0];
+}
+
+function retryCi(api, runs, label) {
+  if (runs.some((run) => run.status !== 'completed')) return label + ': CI already pending or running';
+  const run = latestRun(runs);
+  if (!run) throw new Error(label + ': no CI run found; check PR workflow approval or dispatch main CI');
+  if (run.conclusion === 'success') return null;
+  // Count all attempts for this revision, including manually started runs.
+  const attempts = runs.reduce((sum, item) => {
+    if (!Number.isInteger(item.run_attempt) || item.run_attempt < 1) throw new Error('Invalid CI attempt');
+    return sum + item.run_attempt;
+  }, 0);
+  if (!['failure', 'cancelled', 'timed_out', 'startup_failure', 'stale'].includes(run.conclusion) || attempts >= maxCiAttempts) {
+    throw new Error(label + ': CI cannot be retried automatically; inspect Actions (attempts: ' + attempts + ')');
+  }
+  api('actions/runs/' + run.id + '/rerun', 'POST');
+  return label + ': requested CI retry ' + (attempts + 1) + '/' + maxCiAttempts;
+}
+
+export async function recoverUpdates({ api, releases, repo, owner, dispatch }) {
+  const base = mainSha(api);
+  const current = versionFiles(api, base)['.node-version'].trim();
+  const target = selectSecurityVersion(current, releases);
+
+  // Recover a missing or failed main deployment after a security PR was squash-merged.
+  const merged = getPulls(api, owner, prefix + current).filter(
+    (pr) => pr.merged_at && pr.merge_commit_sha === base && pr.user?.login === owner && pr.base?.ref === 'main' && pr.head?.repo?.full_name === repo,
+  );
+  if (merged.length > 1) throw new Error('Ambiguous merged Node.js update');
+  if (merged.length === 1) {
+    const runs = workflowRuns(api, 'main', base).filter((run) => ['push', 'workflow_dispatch'].includes(run.event));
+    if (!runs.length) {
+      if (mainSha(api) !== base) return 'Main changed; check on next run';
+      await dispatch();
+      return 'Recovered missing main CI after Node.js update';
+    }
+    const result = retryCi(api, runs, 'Main');
+    if (result) return result;
+  }
+
+  if (!target) return 'No pending Node.js security update to recover';
+  const branch = prefix + target;
+  const candidates = getPulls(api, owner, branch).filter((pr) => eligible(pr, repo, owner, branch));
+  if (candidates.length > 1) throw new Error('Ambiguous Node.js update PRs');
+  if (!candidates.length) return 'No open eligible security update PR';
+  const pr = candidates[0];
+  if (!verifyUpdate(api, base, pr.head.sha, target)) return 'PR base is stale; check job will request update';
+  const runs = workflowRuns(api, branch, pr.head.sha, 'pull_request');
+  if (!runs.length && Date.now() - Date.parse(pr.updated_at) < 15 * 60 * 1000) {
+    return 'PR #' + pr.number + ': awaiting CI registration';
+  }
+  const result = retryCi(api, runs, 'PR #' + pr.number);
+  if (result) return result;
+  return mergeVerifiedUpdate({ api, releases, repo, owner, run: latestRun(runs), dispatch });
+}
+
 function client(token, repo) {
   return (path, method = 'GET', body) => {
-    const args = ['api', '--method', method, path === 'user' ? 'user' : 'repos/' + repo + '/' + path];
+    const args = ['api', '--method', method, path === 'user' ? 'user' : 'repos/' + repo + (path ? '/' + path : '')];
     if (body) args.push('--input', '-');
     const output = execFileSync('gh', args, {
       encoding: 'utf8',
@@ -256,6 +384,8 @@ async function run() {
       ? client(NODE_SECURITY_UPDATE_TOKEN, GITHUB_REPOSITORY)
       : null;
     console.log(checkForUpdate({ ...context, writeApi, dryRun: process.env.DRY_RUN === 'true' }));
+  } else if (process.argv[2] === 'recover') {
+    console.log(await recoverUpdates({ ...context, dispatch: () => api('actions/workflows/ci.yml/dispatches', 'POST', { ref: 'main' }) }));
   } else if (process.argv[2] === 'merge') {
     const { readFileSync } = await import('node:fs');
     const event = JSON.parse(readFileSync(GITHUB_EVENT_PATH, 'utf8'));
@@ -266,7 +396,7 @@ async function run() {
         dispatch: () => api('actions/workflows/ci.yml/dispatches', 'POST', { ref: 'main' }),
       }),
     );
-  } else throw new Error('Expected check or merge');
+  } else throw new Error('Expected check, recover or merge');
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) await run();

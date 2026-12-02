@@ -5,6 +5,7 @@ import {
   buildVersionChanges,
   checkForUpdate,
   mergeVerifiedUpdate,
+  recoverUpdates,
 } from '../scripts/node-security-update.mjs';
 
 const current = '26.14.0';
@@ -66,6 +67,7 @@ function fixture(mode = 'success') {
   const writes = [];
   const pr = {
     number: 7,
+    updated_at: '2020-01-01T00:00:00Z',
     state: 'open',
     draft: mode === 'draft',
     user: { login: mode === 'other_author' ? 'other' : owner },
@@ -80,7 +82,19 @@ function fixture(mode = 'success') {
       if (path.endsWith('/merge')) return { merged: mode !== 'rejected' };
       return { number: 7 };
     }
-    if (path === 'user') return { login: mode === 'wrong_token' ? 'other' : owner };
+    if (path === 'user') {
+      if (mode === 'expired_token') throw new Error('401');
+      return { login: mode === 'wrong_token' ? 'other' : owner };
+    }
+    if (path === '') return { full_name: repo, permissions: { push: mode !== 'no_access' } };
+    if (path === 'pulls?state=open&per_page=1') return [];
+    if (path === 'pulls?state=open&base=main&per_page=100') {
+      if (mode === 'obsolete' || mode === 'obsolete_noted') return [{ ...pr, number: 6, head: { ...pr.head, ref: 'automation/node-security/26.15.1' } }];
+      return [];
+    }
+    if (path.startsWith('issues/6/comments?')) {
+      return mode === 'obsolete_noted' ? [{ user: { login: owner }, body: '<!-- node-security-superseded:26.15.2 -->' }] : [];
+    }
     if (path === 'git/ref/heads/main') return { object: { sha: 'base' } };
     if (path.startsWith('contents/')) {
       const [file, ref] = path.slice(9).split('?ref=');
@@ -89,21 +103,51 @@ function fixture(mode = 'success') {
       return { type: 'file', encoding: 'base64', content: Buffer.from(content).toString('base64') };
     }
     if (path.startsWith('pulls?')) {
-      if (['new', 'wrong_token', 'orphan'].includes(mode)) return [];
+      if (path.includes(encodeURIComponent(owner + ':automation/node-security/' + current))) {
+        return ['main_missing', 'main_failed', 'main_pending', 'main_success'].includes(mode)
+          ? [{ ...pr, merged_at: '2026-12-01', merge_commit_sha: 'base', state: 'closed' }]
+          : [];
+      }
+      if (['new', 'wrong_token', 'orphan', 'stale_orphan'].includes(mode)) return [];
       return [pr];
     }
     if (path.startsWith('git/matching-refs/'))
-      return mode === 'orphan' ? [{ ref: 'refs/heads/' + branch, object: { sha: 'head' } }] : [];
-    if (path === 'git/commits/base') return { tree: { sha: 'base-tree' } };
+      return ['orphan', 'stale_orphan'].includes(mode) ? [{ ref: 'refs/heads/' + branch, object: { sha: 'head' } }] : [];
+    if (path.startsWith('git/commits/')) return { tree: { sha: path.slice(12) + '-tree' } };
+    if (path.startsWith('git/trees/')) {
+      const head = path === 'git/trees/head-tree';
+      return {
+        truncated: mode === 'truncated_tree',
+        tree: [
+          ...Object.keys(baseFiles).map((path) => ({ path, type: 'blob', mode: head && mode === 'file_mode' ? '100755' : '100644', sha: head ? 'changed-' + path : path })),
+          { path: 'src', type: 'tree', mode: '040000', sha: head && mode === 'other_tree' ? 'changed' : 'same' },
+        ],
+      };
+    }
     if (path.startsWith('compare/')) {
       return {
-        merge_base_commit: { sha: mode === 'stale' ? 'ancestor' : 'base' },
+        merge_base_commit: { sha: ['stale', 'stale_orphan'].includes(mode) ? 'ancestor' : 'base' },
         files: Object.keys(baseFiles)
           .concat(mode === 'extra_file' ? ['src/app.js'] : [])
           .map((filename) => ({ filename, status: 'modified' })),
       };
     }
     if (path === 'actions/workflows/ci.yml') return { id: 8 };
+    if (path.startsWith('actions/workflows/ci.yml/runs?')) {
+      const main = path.includes('branch=main');
+      const result = {
+        ...run,
+        head_branch: main ? 'main' : branch,
+        head_sha: main ? 'base' : 'head',
+        event: main ? 'workflow_dispatch' : 'pull_request',
+        run_number: 3,
+        run_attempt: mode === 'exhausted' ? 3 : 1,
+        status: ['pending', 'main_pending'].includes(mode) ? 'in_progress' : 'completed',
+        conclusion: ['ci_retry', 'exhausted', 'main_failed'].includes(mode) ? 'failure' : mode === 'cancelled' ? 'cancelled' : 'success',
+      };
+      const runs = ['missing_ci', 'main_missing'].includes(mode) ? [] : [result];
+      return { total_count: runs.length, workflow_runs: runs };
+    }
     if (path.includes('/jobs?'))
       return {
         total_count: 1,
@@ -129,7 +173,10 @@ test('create only the expected version commit and PR; dry run does not write', (
 
 test('no updates, missing token, owner mismatch, existing and orphan PR recovery', () => {
   const ctx = fixture('new');
-  assert.match(checkForUpdate({ ...ctx, releases: [release(current, false)], writeApi: null }), /No newer/);
+  assert.match(checkForUpdate({ ...ctx, releases: [release(current, false)], dryRun: true, writeApi: null }), /No newer/);
+  assert.throws(() => checkForUpdate({ ...ctx, releases: [release(current, false)], writeApi: null }), /Configure/);
+  assert.throws(() => checkForUpdate({ ...fixture('expired_token'), releases: [release(current, false)] }), /401/);
+  assert.throws(() => checkForUpdate(fixture('no_access')), /access/);
   assert.throws(() => checkForUpdate({ ...ctx, writeApi: null }), /Configure/);
   assert.throws(() => checkForUpdate(fixture('wrong_token')), /owner/);
   const existing = fixture();
@@ -166,6 +213,9 @@ for (const mode of [
   'extra_file',
   'unexpected_content',
   'rejected',
+  'file_mode',
+  'other_tree',
+  'truncated_tree',
 ]) {
   test('auto merge: ' + mode, async () => {
     const ctx = fixture(mode);
@@ -178,7 +228,7 @@ for (const mode of [
           dispatched++;
         },
       });
-    if (['failed_ci', 'extra_file', 'unexpected_content', 'rejected'].includes(mode))
+    if (['failed_ci', 'extra_file', 'unexpected_content', 'rejected', 'file_mode', 'other_tree', 'truncated_tree'].includes(mode))
       await assert.rejects(call);
     else await call();
     assert.equal(ctx.writes.length, ['success', 'rejected'].includes(mode) ? 1 : 0);
@@ -225,3 +275,32 @@ test('permanent dispatch failure reports failure without repeating merge', async
   assert.equal(attempts, 3);
   assert.equal(ctx.writes.length, 1);
 });
+
+test('stale orphan branch is recovered without force push', () => {
+  const ctx = fixture('stale_orphan');
+  assert.match(checkForUpdate(ctx), /Created/);
+  assert.deepEqual(ctx.writes.map((entry) => entry.path), ['pulls', 'pulls/7/update-branch']);
+  assert.equal(ctx.writes[1].body.expected_head_sha, 'head');
+});
+
+test('obsolete PR is noted once, not closed or deleted', () => {
+  const ctx = fixture('obsolete');
+  checkForUpdate(ctx);
+  assert.deepEqual(ctx.writes.map((entry) => entry.path), ['issues/6/comments']);
+  const noted = fixture('obsolete_noted');
+  checkForUpdate(noted);
+  assert.deepEqual(noted.writes, []);
+});
+
+for (const mode of ['ci_retry', 'cancelled', 'pending', 'exhausted', 'missing_ci', 'success', 'rejected', 'main_missing', 'main_failed', 'main_pending', 'main_success']) {
+  test('daily recovery: ' + mode, async () => {
+    const ctx = fixture(mode);
+    let dispatched = 0;
+    const call = () => recoverUpdates({ ...ctx, releases: mode.startsWith('main_') ? [release(current)] : releases, dispatch: () => { dispatched++; } });
+    if (['exhausted', 'missing_ci', 'rejected'].includes(mode)) await assert.rejects(call);
+    else await call();
+    const expected = ['ci_retry', 'cancelled', 'main_failed'].includes(mode) ? ['actions/runs/10/rerun'] : ['success', 'rejected'].includes(mode) ? ['pulls/7/merge'] : [];
+    assert.deepEqual(ctx.writes.map((entry) => entry.path), expected);
+    assert.equal(dispatched, ['success', 'main_missing'].includes(mode) ? 1 : 0);
+  });
+}
