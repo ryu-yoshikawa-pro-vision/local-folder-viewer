@@ -437,6 +437,7 @@ function createFrontmatterElement(fields, baseFilePath) {
  * 4. Workspace Registration & Tree Construction
  * =========================================================================
  */
+/** @param {{preferredRelPath?: string | null, dirHandle?: FolderHandle | null, writable?: boolean, request?: number}} options */
 async function applyWorkspaceEntries(rawEntries, fallbackTitle, options = {}) {
   const {
     preferredRelPath = null,
@@ -987,6 +988,7 @@ async function setTabMode(nextMode) {
   buildTocAndScrollSpy(getActiveTab());
 }
 
+/** @param {{targetHash?: string, preserveScroll?: boolean}} options */
 function activateTab(tabId, options = {}) {
   const { targetHash = '', preserveScroll = true } = options;
   const nextTab = openTabs.find((t) => t.id === tabId);
@@ -2502,6 +2504,7 @@ async function collectFromFsHandle(handle, parentPath, out, state = { visited: 0
   }
 }
 
+/** @param {string | null} preferredRelPath */
 async function loadDirectory(dirHandle, request, preferredRelPath = null) {
   return withLoadingBar(async () => {
     try {
