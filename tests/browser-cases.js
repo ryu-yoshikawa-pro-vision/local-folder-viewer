@@ -976,6 +976,38 @@ const regressionCases = {
       HTMLAnchorElement.prototype.click = originalClick;
     }
   },
+  file_type_icons: async () => {
+    const cases = [
+      ['README.md', '# Sample', 'text'],
+      ['data.csv', 'a\n1', 'table'],
+      ['app.js', 'let value = 1;', 'code'],
+      ['sub/photo.svg', '<svg xmlns="http://www.w3.org/2000/svg"/>', 'image'],
+      ['manual.pdf', 'pdf', 'pdf'],
+      ['report.docx', 'doc', 'text'],
+      ['sheet.xlsx', 'xls', 'table'],
+      ['slides.pptx', 'ppt', 'slides'],
+      ['archive.zip', 'zip', 'zip'],
+      ['sound.mp3', 'mp3', 'audio'],
+      ['video.mp4', 'mp4', 'video'],
+      ['unknown.bin', 'bin', 'file'],
+    ];
+    await t.ws(cases.map(([name, content]) => t.entry(name, content)));
+    const expected = (icon) => {
+      const template = document.createElement('template');
+      template.innerHTML = iconSvg(icon, 'tree-icon');
+      return template.content.querySelector('path').getAttribute('d');
+    };
+    const pathOf = (element) => element.querySelector('svg.tree-icon path').getAttribute('d');
+    const folder = fileTreeEl.querySelector('[data-dir-key="sub"]');
+    t.assert(folder.querySelectorAll('svg').length === 2, 'folder icon missing');
+    for (const [name, , icon] of cases) {
+      const treeFile = fileTreeEl.querySelector('[data-file-path="' + name + '"]');
+      t.assert(pathOf(treeFile) === expected(icon), 'wrong tree icon: ' + name);
+      await openFile(name);
+      const tab = tabStripEl.querySelector('.tab-item.is-active .tab-select-btn');
+      t.assert(pathOf(tab) === expected(icon), 'wrong tab icon: ' + name);
+    }
+  },
   clipboard_failure: async () => {
     const desc = Object.getOwnPropertyDescriptor(navigator, 'clipboard'),
       original = document.execCommand;

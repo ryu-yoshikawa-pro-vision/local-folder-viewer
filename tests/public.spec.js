@@ -144,6 +144,8 @@ test.describe('touch controls', () => {
     await expect(page.locator('#btn-sidebar-open .action-label')).toBeVisible();
     await expect(page.locator('#btn-sidebar-zip .action-label')).toBeVisible();
     await expect(page.locator('#btn-refresh-workspace .action-label')).toBeVisible();
+    await page.locator('#btn-refresh-workspace').locator('..').tap();
+    await expect(page.locator('#action-tooltip')).toContainText('先にフォルダを開いて');
     await expect(page.locator('#sidebar')).toHaveClass(/is-open/);
     expect(await page.locator('.sidebar-actions').evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
   });

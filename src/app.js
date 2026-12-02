@@ -100,6 +100,7 @@ let tabMode = loadSavedTabMode(); // 'multi' | 'single'
 let workspaceTitle = 'フォルダビューアー';
 let strippedRootPrefix = '';
 let workspaceDirHandle = null;
+let workspaceRefreshUnavailable = '先にフォルダを開いてください。';
 let workspaceWritable = false;
 /** @type {Map<string, WorkspaceFile>} */
 let workspaceFiles = new Map();
@@ -128,6 +129,17 @@ function invalidatePendingOpens() {
 
 function hasSavingTabs() {
   return openTabs.some((tab) => tab.isSaving);
+}
+
+function syncWorkspaceRefreshButton() {
+  const saving = hasSavingTabs();
+  refreshWorkspaceBtn.disabled = !workspaceDirHandle || saving;
+  const reason = !workspaceDirHandle
+    ? workspaceRefreshUnavailable
+    : saving
+      ? '保存中は再読み込みできません。'
+      : '一覧を再取得し、開いているタブを閉じて現在のファイルを再度開きます。';
+  setIconTooltip(refreshWorkspaceBtn, 'フォルダを再読み込み：' + reason);
 }
 
 function dirtySnapshot(tabs) {
@@ -163,9 +175,7 @@ let pendingConfirmResolver = null;
 // DOM References
 const loadingBarEl = document.getElementById('loading-bar');
 const sidebarEl = document.getElementById('sidebar');
-const refreshWorkspaceBtn = /** @type {HTMLButtonElement} */ (
-  document.getElementById('btn-refresh-workspace')
-);
+const refreshWorkspaceBtn = /** @type {HTMLButtonElement} */ (document.getElementById('btn-refresh-workspace'));
 const modeMultiBtn = document.getElementById('btn-mode-multi');
 const modeSingleBtn = document.getElementById('btn-mode-single');
 const filterBoxEl = document.getElementById('sidebar-filter-box');
@@ -369,7 +379,9 @@ async function copyText(text, btnEl) {
       /* fallback */
     }
   }
+  if (!copied && request !== latestCopyRequest) return;
   if (!copied) {
+    const previousFocus = document.activeElement;
     const ta = document.createElement('textarea');
     try {
       ta.value = text;
@@ -383,6 +395,8 @@ async function copyText(text, btnEl) {
       /* report failure */
     } finally {
       ta.remove();
+      if (previousFocus instanceof HTMLElement && previousFocus.isConnected)
+        previousFocus.focus({ preventScroll: true });
     }
   }
   if (btnEl && copyFeedback.get(btnEl) !== feedback) return;
@@ -390,7 +404,10 @@ async function copyText(text, btnEl) {
     if (request === latestCopyRequest) showNotice('クリップボードへのコピーを実行できませんでした。');
     return;
   }
-  if (request === latestCopyRequest) copyStatusEl.textContent = 'コピー済み';
+  if (request === latestCopyRequest) {
+    if (noticeTextEl.textContent === 'クリップボードへのコピーを実行できませんでした。') hideNotice();
+    copyStatusEl.textContent = 'コピー済み';
+  }
   if (btnEl) {
     setActionIcon(btnEl, 'copied', 'コピー', 'コピー済み');
     btnEl.classList.add('is-copied');
@@ -560,15 +577,10 @@ async function applyWorkspaceEntries(rawEntries, fallbackTitle, options = {}) {
   }
 
   workspaceDirHandle = dirHandle;
-  refreshWorkspaceBtn.disabled = !dirHandle;
-  setIconTooltip(
-    refreshWorkspaceBtn,
-    dirHandle
-      ? 'フォルダを再読み込み：一覧を再取得し、開いているタブを閉じて現在のファイルを再度開きます。'
-      : fromZip
-        ? 'フォルダを再読み込み：ZIPは再選択してください。'
-        : 'フォルダを再読み込み：フォルダまたはファイルの再選択が必要です。',
-  );
+  workspaceRefreshUnavailable = fromZip
+    ? 'ZIPは再選択してください。'
+    : 'フォルダまたはファイルの再選択が必要です。';
+  syncWorkspaceRefreshButton();
   workspaceWritable = Boolean(writable && anyWritableHandle);
   workspaceFiles = nextMap;
   expandedDirs = new Set();
@@ -2129,6 +2141,7 @@ async function saveTabToDisk(tab) {
   }
   let writable = null;
   tab.isSaving = true;
+  syncWorkspaceRefreshButton();
   renderEditableTabHeader(tab);
   try {
     assertSize(
@@ -2194,6 +2207,7 @@ async function saveTabToDisk(tab) {
       showNotice(`「${tab.name}」の保存を完了できませんでした: ${err.message || err.name}`);
   } finally {
     tab.isSaving = false;
+    syncWorkspaceRefreshButton();
     if (!tab.disposed && epoch === workspaceEpoch) renderEditableTabHeader(tab);
   }
 }
@@ -2769,7 +2783,7 @@ async function handleDroppedData(dataTransfer) {
 renderModeSwitch();
 setActionIcon(document.getElementById('btn-sidebar-open'), 'folder', 'フォルダを開く');
 setActionIcon(refreshWorkspaceBtn, 'folderReload', 'フォルダを再読み込み');
-setIconTooltip(refreshWorkspaceBtn, 'フォルダを再読み込み：先にフォルダを開いてください。');
+syncWorkspaceRefreshButton();
 setActionIcon(document.getElementById('btn-sidebar-zip'), 'zip', 'ZIPを開く');
 setActionIcon(document.getElementById('btn-download-app'), 'download', 'オフライン版をダウンロード');
 setActionIcon(modeMultiBtn, 'multi', 'マルチタブ', 'マルチタブ：複数のファイルを保持する');

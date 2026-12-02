@@ -42,7 +42,7 @@ export function setActionIcon(control, icon, label, tooltip = label, showLabel =
   control.appendChild(text);
   control.classList.add('icon-button');
   control.classList.toggle('icon-with-label', showLabel);
-  control.setAttribute('aria-label', label);
+  if (control.matches('button, a')) control.setAttribute('aria-label', label);
   control.removeAttribute('title');
   setIconTooltip(control, tooltip);
 }
@@ -56,12 +56,16 @@ export function setIconTooltip(control, tooltip) {
 export function initActionTooltips() {
   const tooltip = document.getElementById('action-tooltip');
   const app = document.getElementById('app');
+  /** @type {HTMLElement | null} */
   let owner = null;
   let timer = 0;
   const observer = new MutationObserver(() => {
     if (owner) position();
   });
-  const target = (node) => (node instanceof Element ? node.closest('[data-tooltip]') : null);
+  function target(node) {
+    const control = node instanceof Element ? node.closest('[data-tooltip]') : null;
+    return control instanceof HTMLElement ? control : null;
+  }
 
   function hide() {
     clearTimeout(timer);
@@ -87,6 +91,10 @@ export function initActionTooltips() {
     }
     if (tooltip.textContent !== text) tooltip.textContent = text;
     const rect = owner.getBoundingClientRect();
+    if (rect.right <= 0 || rect.bottom <= 0 || rect.left >= innerWidth || rect.top >= innerHeight) {
+      hide();
+      return;
+    }
     const width = tooltip.offsetWidth;
     const height = tooltip.offsetHeight;
     const left = Math.max(4, Math.min(rect.left + (rect.width - width) / 2, innerWidth - width - 4));
@@ -121,7 +129,7 @@ export function initActionTooltips() {
   }
 
   document.addEventListener('pointerover', (event) => {
-    if (event.pointerType === 'touch') return;
+    if (event.pointerType === 'touch' || !(event.target instanceof Node)) return;
     if (tooltip.contains(event.target)) {
       clearTimeout(timer);
       return;
@@ -130,7 +138,7 @@ export function initActionTooltips() {
     if (control && control !== target(event.relatedTarget)) show(control);
   });
   document.addEventListener('pointerout', (event) => {
-    if (event.pointerType === 'touch' || !owner) return;
+    if (event.pointerType === 'touch' || !owner || !(event.target instanceof Node)) return;
     if (owner.contains(event.target) || tooltip.contains(event.target)) leave();
   });
   document.addEventListener('focusin', (event) => {
@@ -139,11 +147,22 @@ export function initActionTooltips() {
     else hide();
   });
   document.addEventListener('focusout', leave);
-  document.addEventListener('click', hide, true);
+  document.addEventListener(
+    'click',
+    (event) => {
+      const control = target(event.target);
+      if (control?.classList.contains('reload-tooltip') && control.querySelector(':disabled')) show(control);
+      else hide();
+    },
+    true,
+  );
   document.addEventListener('keydown', (event) => {
     if (event.key === 'Escape') hide();
   });
   document.addEventListener('scroll', hide, true);
+  app.addEventListener('transitionend', () => {
+    if (owner) position();
+  });
   window.addEventListener('resize', hide);
   window.addEventListener('blur', hide);
 }
