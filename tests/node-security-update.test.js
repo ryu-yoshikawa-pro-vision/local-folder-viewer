@@ -362,7 +362,7 @@ for (const mode of [
       });
     if (['exhausted', 'missing_ci', 'rejected'].includes(mode)) await assert.rejects(call);
     else await call();
-    const expected = ['ci_retry', 'cancelled', 'main_failed'].includes(mode)
+    const expected = ['ci_retry', 'cancelled'].includes(mode)
       ? ['actions/runs/10/rerun']
       : ['success', 'rejected'].includes(mode)
         ? ['pulls/7/merge']
@@ -371,7 +371,7 @@ for (const mode of [
       ctx.writes.map((entry) => entry.path),
       expected,
     );
-    assert.equal(dispatched, ['success', 'main_missing'].includes(mode) ? 1 : 0);
+    assert.equal(dispatched, ['success', 'main_missing', 'main_failed'].includes(mode) ? 1 : 0);
   });
 }
 
@@ -543,5 +543,72 @@ test('manually closed update PR requires intervention without recreation', () =>
     () => checkForUpdate({ ...ctx, api, writeApi: api }),
     /closed previously; manual review required/,
   );
+  assert.deepEqual(ctx.writes, []);
+});
+
+test('main recovery counts attempts across separate runs and never reruns an old artifact upload', async () => {
+  const ctx = fixture('main_failed');
+  const initial = ctx.api('actions/workflows/ci.yml/runs?branch=main').workflow_runs[0];
+  let runs = [{ ...initial, id: 20, run_number: 20 }];
+  const api = (path, method, body) => {
+    if (path.startsWith('actions/workflows/ci.yml/runs?')) {
+      return { total_count: runs.length, workflow_runs: runs };
+    }
+    return ctx.api(path, method, body);
+  };
+  const recover = () =>
+    recoverUpdates({
+      ...ctx,
+      api,
+      releases: [release(current)],
+      dispatch: () => {
+        const id = 20 + runs.length;
+        runs.push({ ...initial, id, run_number: id, run_attempt: 1 });
+      },
+    });
+  assert.match(await recover(), /Main: requested CI retry 2\/3/);
+  assert.match(await recover(), /Main: requested CI retry 3\/3/);
+  await assert.rejects(recover, /attempts: 3/);
+  assert.equal(runs.length, 3);
+  assert.deepEqual(ctx.writes, []);
+});
+
+test('main recovery counts manual reruns toward the same revision limit', async () => {
+  const ctx = fixture('main_failed');
+  const api = (path, method, body) => {
+    const response = ctx.api(path, method, body);
+    if (path.startsWith('actions/workflows/ci.yml/runs?')) {
+      return { total_count: 1, workflow_runs: [{ ...response.workflow_runs[0], run_attempt: 3 }] };
+    }
+    return response;
+  };
+  await assert.rejects(
+    () => recoverUpdates({ ...ctx, api, releases: [release(current)], dispatch: () => assert.fail('unexpected dispatch') }),
+    /attempts: 3/,
+  );
+  assert.deepEqual(ctx.writes, []);
+});
+
+test('main retry refuses to dispatch after the main revision changes', async () => {
+  const ctx = fixture('main_failed');
+  let reads = 0;
+  const api = (path, method, body) => {
+    if (path === 'git/ref/heads/main' && ++reads > 1) return { object: { sha: 'new-base' } };
+    return ctx.api(path, method, body);
+  };
+  await assert.rejects(
+    () => recoverUpdates({ ...ctx, api, releases: [release(current)], dispatch: () => assert.fail('unexpected dispatch') }),
+    /Main changed/,
+  );
+  assert.deepEqual(ctx.writes, []);
+});
+
+test('failed main dispatch is reported and can be retried on the next recovery', async () => {
+  const ctx = fixture('main_failed');
+  const recover = (dispatch) => recoverUpdates({ ...ctx, releases: [release(current)], dispatch });
+  await assert.rejects(() => recover(() => { throw new Error('dispatch unavailable'); }), /Main CI recovery: dispatch unavailable/);
+  let dispatched = 0;
+  assert.match(await recover(() => { dispatched++; }), /Main: requested CI retry 2\/3/);
+  assert.equal(dispatched, 1);
   assert.deepEqual(ctx.writes, []);
 });

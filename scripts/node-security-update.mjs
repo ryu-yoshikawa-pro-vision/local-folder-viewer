@@ -343,7 +343,7 @@ function latestRun(runs) {
   return [...runs].sort((a, b) => b.run_number - a.run_number || b.run_attempt - a.run_attempt)[0];
 }
 
-function retryCi(api, runs, label) {
+async function retryCi(runs, label, retry) {
   if (runs.some((run) => run.status !== 'completed')) return label + ': CI already pending or running';
   const run = latestRun(runs);
   if (!run) throw new Error(label + ': no CI run found; check PR workflow approval or dispatch main CI');
@@ -361,7 +361,7 @@ function retryCi(api, runs, label) {
       label + ': CI cannot be retried automatically; inspect Actions (attempts: ' + attempts + ')',
     );
   }
-  api('actions/runs/' + run.id + '/rerun', 'POST');
+  await retry(run);
   return label + ': requested CI retry ' + (attempts + 1) + '/' + maxCiAttempts;
 }
 
@@ -406,7 +406,12 @@ async function recoverMain({ api, repo, owner, base, current, dispatch }) {
       await dispatch();
       return 'Recovered missing main CI after Node.js update';
     }
-    const result = retryCi(api, runs, 'Main');
+    const result = await retryCi(runs, 'Main', async () => {
+      // A new run has its own artifact namespace; re-running the old run can
+      // leave multiple github-pages artifacts or conflict with the earlier upload.
+      if (mainSha(api) !== base) throw new Error('Main changed; check on next run');
+      await dispatch();
+    });
     if (result) return result;
   }
   return null;
@@ -425,7 +430,9 @@ async function recoverPull({ api, releases, repo, owner, base, target, dispatch 
   if (!runs.length && Date.now() - Date.parse(pr.updated_at) < 15 * 60 * 1000) {
     return 'PR #' + pr.number + ': awaiting CI registration';
   }
-  const result = retryCi(api, runs, 'PR #' + pr.number);
+  const result = await retryCi(runs, 'PR #' + pr.number, (run) =>
+    api('actions/runs/' + run.id + '/rerun', 'POST'),
+  );
   if (result) return result;
   return mergeVerifiedUpdate({ api, releases, repo, owner, run: latestRun(runs), dispatch });
 }
