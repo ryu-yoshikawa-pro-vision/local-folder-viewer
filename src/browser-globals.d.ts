@@ -48,3 +48,61 @@ interface ZipStream {
 interface FolderHandle extends FileSystemDirectoryHandle {
   entries(): AsyncIterableIterator<[string, FileSystemHandle]>;
 }
+
+interface ViewerFileHandle {
+  getFile(): Promise<File>;
+  createWritable(options: { mode: 'exclusive' }): Promise<FileSystemWritableFileStream>;
+  queryPermission?(options: { mode: 'readwrite' }): Promise<PermissionState>;
+  requestPermission?(options: { mode: 'readwrite' }): Promise<PermissionState>;
+}
+interface WorkspaceFile {
+  path: string;
+  name: string;
+  ext: string;
+  size?: number;
+  loadBytes(): Promise<Uint8Array>;
+  fileHandle: ViewerFileHandle | null;
+}
+interface TabRecord {
+  id: string;
+  epoch: number;
+  path: string;
+  name: string;
+  ext: string;
+  kind: string;
+  editable: boolean;
+  isEditing: boolean;
+  isDirty: boolean;
+  isSaving: boolean;
+  isReloading?: boolean;
+  justSaved: boolean;
+  savedText: string;
+  draftText: string;
+  eol: string;
+  hadBom: boolean;
+  currentByteLength: number;
+  panelEl: HTMLElement;
+  semanticBannerEl: HTMLElement;
+  bodyEl: HTMLElement;
+  headerEl: HTMLElement | null;
+  renderedWrapEl: HTMLElement | null;
+  editorWrapEl: HTMLElement | null;
+  textareaEl: HTMLTextAreaElement | null;
+  headings: HTMLElement[];
+  blobUrls: Map<string, string>;
+  scrollTop: number;
+  lastActiveTick: number;
+  mirrorTimer: number | null;
+  disposed: boolean;
+  savedBytes?: Uint8Array;
+  encoding?: string;
+  mixedEol?: boolean;
+  canSave?: boolean;
+  csvShowingSource?: boolean;
+  renderSeq?: number;
+  imageBytes?: number;
+  sourceLineCount?: number;
+  tabularStats?: { rowCount: number; colCount: number } | null;
+  previewSuppressed?: boolean;
+  _savedBadgeTimer?: number;
+}

@@ -63,7 +63,7 @@ CIはPRで読み取り専用の品質検査を実施し、mainの検証成功後
 
 マージにはjob単位の `GITHUB_TOKEN` を使い、PATや外部サービスは追加しない。`GITHUB_TOKEN` によるマージではpush起点のworkflowが実行されないため、成功後にmainのCIを `workflow_dispatch` で起動する。GitHubの組み込みAllow auto-merge設定は不要。Actionsの既定権限は読み取り専用のままにする。
 
-GitHub上での実行は未検証。リポジトリのポリシーによる書き込み制限、workflowファイル更新の権限不足、署名情報取得失敗等で自動マージできない場合は、ログとPRを確認し、通常の保護ルールを満たした状態で手動マージする。権限を無条件に拡大しない。マージ成功後にdispatchが失敗した場合は、Actionsからmainの `Verify and deploy` を手動実行する。CIが失敗したPRの修正は通常のPR運用で行い、CIを無効化しない。
+GitHub上での実行は未検証。リポジトリのポリシーによる書き込み制限、workflowファイル更新の権限不足、署名情報取得失敗等で自動マージできない場合は、ログとPRを確認し、通常の保護ルールを満たした状態で手動マージする。権限を無条件に拡大しない。マージ後のdispatchは最大3回試行する。すべて失敗した場合は、Actionsからmainの `Verify and deploy` を手動実行する。CIが失敗したPRの修正は通常のPR運用で行い、CIを無効化しない。
 
 参考: [Dependabot security updates](https://docs.github.com/en/code-security/how-tos/secure-your-supply-chain/secure-your-dependencies/configure-security-updates)、[GITHUB_TOKEN](https://docs.github.com/en/actions/concepts/security/github_token)
 

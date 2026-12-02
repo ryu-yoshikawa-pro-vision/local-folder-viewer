@@ -173,6 +173,9 @@ function decodeZipName(view, bytes, pos, nameBytes, extraLength) {
   return unicodeName ?? decoder.decode(nameBytes);
 }
 
+/** @typedef {{size: number, crc32: number}} ZipIntegrity */
+
+/** @param {Uint8Array} bytes @param {Map<string, ZipIntegrity>} metadata */
 export function inspectZip(bytes, metadata = new Map()) {
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   let end = -1;
@@ -257,6 +260,7 @@ export function inspectZip(bytes, metadata = new Map()) {
   return count;
 }
 
+/** @param {{internalStream(type: 'uint8array'): ZipStream}} zipObj @param {ZipIntegrity} expected */
 export function readZipEntry(zipObj, expected) {
   return new Promise((resolve, reject) => {
     const chunks = [];

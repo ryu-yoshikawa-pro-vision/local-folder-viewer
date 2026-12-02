@@ -85,11 +85,13 @@ let workspaceTitle = 'フォルダビューアー';
 let strippedRootPrefix = '';
 let workspaceDirHandle = null;
 let workspaceWritable = false;
-let workspaceFiles = new Map(); // normalizedRelPath -> { path, name, ext, loadBytes, fileHandle }
+/** @type {Map<string, WorkspaceFile>} */
+let workspaceFiles = new Map();
 let expandedDirs = new Set();
 
 // Multi-tab state: each open tab owns its mounted <article class="tab-panel">, blob URLs, scrollTop, and headings
-let openTabs = []; // Array of TabRecord
+/** @type {TabRecord[]} */
+let openTabs = [];
 let activeTabId = null;
 let nextTabNumericId = 1;
 let mruCounter = 0;
@@ -1001,6 +1003,17 @@ function activateTab(tabId, options = {}) {
   hideNotice();
   syncWorkspaceChrome();
   buildTocAndScrollSpy(nextTab);
+  if (nextTab.previewSuppressed && retainedTabBytes() <= MAX_TAB_BYTES) {
+    renderEditableTabView(nextTab)
+      .then(() => {
+        if (!nextTab.disposed && getActiveTab() === nextTab) {
+          setPanelKeyboardFocusEnabled(nextTab.panelEl, true);
+          if (nextTab.isEditing) setPanelKeyboardFocusEnabled(nextTab.renderedWrapEl, false);
+          buildTocAndScrollSpy(nextTab);
+        }
+      })
+      .catch((err) => showNotice(`プレビューを更新できません: ${err.message}`));
+  }
 
   if (targetHash) {
     const targetEl = findHeadingByHash(nextTab, targetHash);
@@ -1145,7 +1158,7 @@ function getEditableHeadings(text) {
   let offset = 0;
   for (const token of window.marked?.lexer(body, { gfm: true }) || []) {
     const index = body.indexOf(token.raw, offset);
-    if (index < 0) continue;
+    if (index < 0) break;
     if (token.type === 'heading' && token.depth <= 4 && headings.length < MAX_MARKDOWN_NODES) {
       headings.push({ text: token.text, level: token.depth, offset: text.length - body.length + index });
     }
@@ -1575,6 +1588,7 @@ async function renderEditableTabView(tab) {
   const limit =
     tab.kind === 'markdown' ? MAX_MARKDOWN_BYTES : tab.kind === 'tabular' ? MAX_TABLE_BYTES : MAX_TEXT_BYTES;
   if (byteLen > limit || (openTabs.includes(tab) && retainedTabBytes() > MAX_TAB_BYTES)) {
+    tab.previewSuppressed = true;
     tab.renderSeq++;
     releaseTabImages(tab);
     tab.renderedWrapEl.textContent = '表示上限を超えています。編集内容は保持されています。';
@@ -1582,6 +1596,7 @@ async function renderEditableTabView(tab) {
     return;
   }
 
+  tab.previewSuppressed = false;
   if (tab.kind === 'markdown') {
     await renderMarkdownBodyInto(tab, entry, text, tab.renderedWrapEl);
   } else if (tab.kind === 'tabular') {
@@ -2302,6 +2317,7 @@ async function loadTab(entry) {
   panelEl.appendChild(semanticBannerEl);
   panelEl.appendChild(bodyEl);
 
+  /** @type {TabRecord} */
   const tab = {
     id: tabId,
     epoch: epochAtStart,
