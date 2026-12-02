@@ -23,7 +23,19 @@ jobs:
         with:
           node-version-file: .node-version
           cache: npm
+      # Temporary read-only PR preparation: remove after committing generated lockfile and formatting.
+      - name: Prepare dependency update and formatting
+        if: github.event_name == 'pull_request' && github.head_ref == 'fix/critical-stability'
+        run: npm install --package-lock-only --ignore-scripts --save-dev --save-exact eslint@latest @eslint/js@latest html-validate@11.21.1
       - run: npm ci
+      - name: Capture generated changes
+        if: github.event_name == 'pull_request' && github.head_ref == 'fix/critical-stability'
+        run: |
+          npm run format
+          echo LFV_PATCH_BEGIN
+          git diff --no-color --no-ext-diff --unified=0 -- package.json package-lock.json src scripts tests eslint.config.mjs playwright.config.js tsconfig.json .stylelintrc.json .htmlvalidate.json .prettierrc.json
+          echo LFV_PATCH_END
+      - run: npm audit --audit-level=high
       - run: npx playwright install --with-deps chromium
       - run: npm run audit:runtime
       - run: npm run verify

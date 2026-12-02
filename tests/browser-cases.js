@@ -590,9 +590,20 @@ const regressionCases = {
     btn.focus();
     btn.click();
     t.assert(document.activeElement?.dataset.dirKey === 'sub', 'tree focus lost');
+    document.activeElement.click();
     const file = fileTreeEl.querySelector('[data-file-path="a.txt"]');
     await openFile('sub/b.txt');
     t.assert(fileTreeEl.querySelector('[data-file-path="a.txt"]') === file, 'tree rebuilt on tab switch');
+  },
+  markdown_parse_limits: async () => {
+    const text = '# x\n\n'.repeat(50001);
+    await t.ws([t.entry('README.md', text)]);
+    const tab = getActiveTab();
+    t.assert(
+      tab.renderedWrapEl.querySelector('pre')?.textContent === text &&
+        tab.renderedWrapEl.textContent.includes('上限'),
+      'large Markdown did not fall back to full source',
+    );
   },
   csv_parse_limits: async () => {
     const text = '\n'.repeat(100001);

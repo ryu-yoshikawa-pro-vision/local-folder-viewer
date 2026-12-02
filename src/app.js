@@ -1146,7 +1146,7 @@ function getEditableHeadings(text) {
   for (const token of window.marked?.lexer(body, { gfm: true }) || []) {
     const index = body.indexOf(token.raw, offset);
     if (index < 0) continue;
-    if (token.type === 'heading' && token.depth <= 4) {
+    if (token.type === 'heading' && token.depth <= 4 && headings.length < MAX_MARKDOWN_NODES) {
       headings.push({ text: token.text, level: token.depth, offset: text.length - body.length + index });
     }
     offset = index + token.raw.length;
@@ -1300,6 +1300,18 @@ async function renderMarkdownBodyInto(tab, entry, text, container) {
   }
 
   const rawHtml = window.marked.parse(body, { gfm: true, breaks: false });
+  let tagCount = 0;
+  for (let pos = rawHtml.indexOf('<'); pos >= 0; pos = rawHtml.indexOf('<', pos + 1)) {
+    if (++tagCount > MAX_MARKDOWN_NODES * 2) break;
+  }
+  if (tagCount > MAX_MARKDOWN_NODES * 2 || rawHtml.length > MAX_TEXT_BYTES) {
+    const note = document.createElement('p');
+    note.textContent = 'Markdownの解析結果が上限を超えたため、ソースを表示します。';
+    frag.append(note, buildSourceCodeBlock(text, new TextEncoder().encode(text).length, '').frag);
+    container.replaceChildren(frag);
+    tab.headings = [];
+    return;
+  }
   const cleanHtml = window.DOMPurify.sanitize(rawHtml, {
     ALLOWED_TAGS: [
       'h1',
