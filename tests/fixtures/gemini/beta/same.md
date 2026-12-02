@@ -1,0 +1,3 @@
+# 同名ファイル
+
+VIEWER_SAME_BETA_2MN

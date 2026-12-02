@@ -1,0 +1,14 @@
+node_modules/
+dist/
+test-build/
+test-results/
+playwright-report/
+.playwright/
+__pycache__/
+.env
+.env.*
+!.env.example
+*.log
+*.pem
+*.key
+credentials.json

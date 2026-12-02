@@ -1,0 +1,43 @@
+{
+  "name": "local-folder-viewer",
+  "private": true,
+  "type": "module",
+  "version": "1.0.0",
+  "engines": {
+    "node": ">=22 <25"
+  },
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "build:test": "node scripts/build.mjs --test",
+    "dev": "npm run build && node scripts/serve.mjs",
+    "lint": "eslint src scripts playwright.config.js tests/*.spec.js tests/*.test.js && node scripts/lint-browser-cases.mjs && stylelint src/styles.css && html-validate src/index.html",
+    "format": "prettier --write src scripts tests/*.js tests/*.json package.json tsconfig.json eslint.config.mjs playwright.config.js .stylelintrc.json .htmlvalidate.json .prettierrc.json",
+    "format:check": "prettier --check src scripts tests/*.js tests/*.json package.json tsconfig.json eslint.config.mjs playwright.config.js .stylelintrc.json .htmlvalidate.json .prettierrc.json",
+    "typecheck": "tsc -p tsconfig.json",
+    "test:unit": "node --test tests/*.test.js",
+    "test:e2e": "npm run build && npm run build:test && playwright test",
+    "test:public": "playwright test tests/public.spec.js",
+    "test": "npm run test:unit && npm run test:e2e",
+    "verify": "npm run lint && npm run format:check && npm run typecheck && npm run test",
+    "audit:runtime": "npm audit --omit=dev --audit-level=high"
+  },
+  "dependencies": {
+    "dompurify": "3.5.0",
+    "marked": "18.4.0",
+    "@highlightjs/cdn-assets": "11.12.0",
+    "jszip": "3.10.1",
+    "yaml": "2.9.1"
+  },
+  "devDependencies": {
+    "eslint": "9.39.1",
+    "@eslint/js": "9.39.1",
+    "globals": "16.5.0",
+    "prettier": "3.6.2",
+    "stylelint": "16.25.0",
+    "html-validate": "10.3.0",
+    "typescript": "5.8.3",
+    "esbuild": "0.25.12",
+    "@playwright/test": "1.58.2"
+  },
+  "license": "MIT"
+}

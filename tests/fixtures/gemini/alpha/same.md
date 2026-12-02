@@ -1,0 +1,3 @@
+# 同名ファイル
+
+VIEWER_SAME_ALPHA_2MN

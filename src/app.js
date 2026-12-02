@@ -1,0 +1,2424 @@
+import { buildSourceCodeBlock, renderTabularBodyInto, renderSourceBodyInto } from './renderers.js';
+import { MARKDOWN_EXTS, TABULAR_EXTS, IMAGE_MIMES, BINARY_EXTS, EXT_TO_HLJS, MD_CODE_HIGHLIGHT_LIMIT, MAX_TREE_ENTRIES, MAX_MARKDOWN_NODES, MAX_PATH_DEPTH, MAX_TAB_BYTES, MAX_PENDING_LOADS, MAX_TABS, MAX_ZIP_BYTES, MAX_TABLE_BYTES, MAX_MARKDOWN_BYTES, MAX_TEXT_BYTES, MAX_FILE_BYTES, MAX_FILES } from "./constants.js";
+import { formatBytes, getExt, isIgnoredDirName, isIgnoredFileName, normalizePathSegments, shouldSkipPathSegments, assertSize, readFileBytes, bytesEqual, hasNullByte, decodeTextMetadata, decodeTextBytes, encodeTextForDisk, inspectZip, readZipEntry } from "./file-system.js";
+import { escapeHtml, formatBreadcrumbHtml, slugifyBase, slugifyScopedHeading, countLines, computeByteLength } from "./utils.js";
+import { parseFrontmatter } from "./parsers.js";
+
+/**
+ * =========================================================================
+ * 1. Browser helpers
+ * =========================================================================
+ */
+const jaCollator = new Intl.Collator('ja', { numeric: true, sensitivity: 'base' });
+const cssEscape =
+  window.CSS && typeof window.CSS.escape === 'function'
+    ? (s) => window.CSS.escape(s)
+    : (s) => String(s).replace(/[^a-zA-Z0-9_-]/g, '\\$&');
+
+/**
+ * =========================================================================
+ * 2. Multi-Tab & Single-Tab Workspace State
+ * =========================================================================
+ */
+const MODE_STORAGE_KEY = 'local-folder-viewer:tab-mode:' + location.pathname.replace(/(?:index\.html|local-folder-viewer\.html)$/, '');
+
+function loadSavedTabMode() {
+  try {
+    const saved = localStorage.getItem(MODE_STORAGE_KEY);
+    if (saved === 'single' || saved === 'multi') return saved;
+  } catch (_) {}
+  return 'multi';
+}
+
+function saveTabMode(mode) {
+  try {
+    localStorage.setItem(MODE_STORAGE_KEY, mode);
+  } catch (_) {}
+}
+
+let tabMode = loadSavedTabMode(); // 'multi' | 'single'
+let workspaceTitle = 'フォルダビューアー';
+let strippedRootPrefix = '';
+let workspaceDirHandle = null;
+let workspaceWritable = false;
+let workspaceFiles = new Map(); // normalizedRelPath -> { path, name, ext, loadBytes, fileHandle }
+let expandedDirs = new Set();
+
+// Multi-tab state: each open tab owns its mounted <article class="tab-panel">, blob URLs, scrollTop, and headings
+let openTabs = []; // Array of TabRecord
+let activeTabId = null;
+let nextTabNumericId = 1;
+let mruCounter = 0;
+let pendingOpenPromises = new Map(); // relPath -> Promise<TabRecord|null> (prevents duplicate tabs on rapid clicks)
+let workspaceEpoch = 0;
+let openGeneration = 0;
+let selectionGeneration = 0;
+let workspaceRequest = 0;
+let loadingCount = 0;
+let loadingTimer = null;
+let activeLoads = 0;
+
+function invalidatePendingOpens() {
+  openGeneration++;
+  selectionGeneration++;
+  pendingOpenPromises.clear();
+}
+
+function hasSavingTabs() {
+  return openTabs.some((tab) => tab.isSaving);
+}
+
+function dirtySnapshot(tabs) {
+  return tabs.filter((tab) => tab.isDirty).map((tab) => [tab.id, tab.draftText]);
+}
+
+function sameDirtySnapshot(before, tabs) {
+  const after = dirtySnapshot(tabs);
+  return before.length === after.length && before.every(([id, text], index) =>
+    id === after[index][0] && text === after[index][1]);
+}
+
+async function confirmDiscard(tabs, message, label, valid = () => true) {
+  if (tabs.some((tab) => tab.isSaving)) {
+    showNotice('保存処理が完了してから操作してください。');
+    return false;
+  }
+  const before = dirtySnapshot(tabs);
+  if (before.length && !(await requestInlineConfirm(message, label))) return false;
+  if (!valid() || tabs.some((tab) => tab.isSaving) || !sameDirtySnapshot(before, tabs)) {
+    showNotice('操作中に状態が変更されたため中止しました。もう一度操作してください。');
+    return false;
+  }
+  return true;
+}
+
+let filterQuery = '';
+let cleanupScrollSpy = null;
+let pendingConfirmResolver = null;
+
+// DOM References
+const loadingBarEl = document.getElementById('loading-bar');
+const sidebarEl = document.getElementById('sidebar');
+const modeMultiBtn = document.getElementById('btn-mode-multi');
+const modeSingleBtn = document.getElementById('btn-mode-single');
+const filterBoxEl = document.getElementById('sidebar-filter-box');
+const developerFilesEl = /** @type {HTMLInputElement} */ (document.getElementById('developer-files'));
+const filterInputEl = /** @type {HTMLInputElement} */ (document.getElementById('filter-input'));
+const workspaceRootBarEl = document.getElementById('workspace-root-bar');
+const workspaceRootNameEl = document.getElementById('workspace-root-name');
+const workspaceAccessBadgeEl = document.getElementById('workspace-access-badge');
+const fileTreeEl = document.getElementById('file-tree');
+const mobileLabelEl = document.getElementById('mobile-file-label');
+const mobileMenuBtn = document.getElementById('btn-mobile-menu');
+const backdropEl = document.getElementById('drawer-backdrop');
+const tabBarEl = document.getElementById('tab-bar');
+const tabStripEl = document.getElementById('tab-strip');
+const tabDomStatusEl = document.getElementById('tab-dom-status');
+const closeAllTabsBtn = document.getElementById('btn-close-all-tabs');
+const mainScrollEl = document.getElementById('main-scroll');
+const confirmBarEl = document.getElementById('confirm-bar');
+const confirmBarTextEl = document.getElementById('confirm-bar-text');
+const confirmProceedBtn = document.getElementById('btn-confirm-proceed');
+const confirmCancelBtn = document.getElementById('btn-confirm-cancel');
+const noticeBannerEl = document.getElementById('notice-banner');
+const noticeTextEl = document.getElementById('notice-text');
+const emptyWrapEl = document.getElementById('empty-wrap');
+const tabPanelsEl = document.getElementById('tabPanels');
+const tocRailEl = document.getElementById('toc-rail');
+const tocStickyEl = document.getElementById('toc-sticky');
+
+function getActiveTab() {
+  return openTabs.find((t) => t.id === activeTabId) || null;
+}
+
+function findTabByPath(relPath) {
+  return openTabs.find((t) => t.path === relPath) || null;
+}
+
+function hasAnyDirtyTabs() {
+  return openTabs.some((t) => t.isDirty);
+}
+
+function requestInlineConfirm(message, proceedLabel = '破棄して続行') {
+  if (pendingConfirmResolver) {
+    pendingConfirmResolver(false);
+    pendingConfirmResolver = null;
+  }
+  confirmBarTextEl.textContent = message;
+  confirmProceedBtn.textContent = proceedLabel;
+  confirmBarEl.classList.remove('hidden');
+  return new Promise((resolve) => {
+    pendingConfirmResolver = resolve;
+  });
+}
+
+function resolveInlineConfirm(result) {
+  confirmBarEl.classList.add('hidden');
+  if (pendingConfirmResolver) {
+    const fn = pendingConfirmResolver;
+    pendingConfirmResolver = null;
+    fn(result);
+  }
+}
+
+function getFullDisplayPath(relPath) {
+  return strippedRootPrefix ? `${strippedRootPrefix}/${relPath}` : relPath;
+}
+
+/**
+ * Resolve relative or root-prefixed href against currentFilePath.
+ * Returns { path, hash } if target exists in workspaceFiles, otherwise null.
+ */
+function resolveWorkspacePath(baseFilePath, rawHref) {
+  if (typeof rawHref !== 'string') return null;
+  const trimmed = rawHref.trim();
+  if (!trimmed || /^(?:[a-z][a-z0-9+.-]*:|\/\/)/i.test(trimmed)) return null;
+  const hashIdx = trimmed.indexOf('#');
+  const hash = hashIdx >= 0 ? trimmed.slice(hashIdx + 1) : '';
+  const pathPart = (hashIdx >= 0 ? trimmed.slice(0, hashIdx) : trimmed).split('?')[0];
+  let decoded;
+  try { decoded = decodeURIComponent(pathPart); } catch (_) { return null; }
+  if (!decoded) return hash && baseFilePath ? { path: baseFilePath, hash } : null;
+  if (/^(?:[a-z][a-z0-9+.-]*:|\/\/)/i.test(decoded) || decoded.includes('\\')) return null;
+  const rooted = decoded.startsWith('/');
+  const parts = rooted ? [] : baseFilePath.split('/').slice(0, -1);
+  for (const segment of decoded.split('/')) {
+    if (!segment || segment === '.') continue;
+    if (segment === '..') {
+      if (!parts.length) return null;
+      parts.pop();
+    } else parts.push(segment);
+  }
+  const candidate = parts.join('/');
+  if (workspaceFiles.has(candidate)) return { path: candidate, hash };
+  // Compatibility for an explicitly named workspace root; never reinterpret arbitrary missing relative paths.
+  const explicit = decoded.replace(/^\//, '');
+  if (strippedRootPrefix && explicit.startsWith(`${strippedRootPrefix}/`) && !explicit.split('/').includes('..')) {
+    const stripped = normalizePathSegments(explicit.slice(strippedRootPrefix.length + 1)).join('/');
+    if (workspaceFiles.has(stripped)) return { path: stripped, hash };
+  }
+  return null;
+}
+
+function getTabBlobUrl(tab, keyPath, bytes, mimeType) {
+  if (tab.blobUrls.has(keyPath)) {
+    return tab.blobUrls.get(keyPath);
+  }
+  const blob = new Blob([bytes], { type: mimeType || 'application/octet-stream' });
+  const url = URL.createObjectURL(blob);
+  tab.blobUrls.set(keyPath, url);
+  return url;
+}
+
+function revokeTabResources(tab) {
+  if (!tab) return;
+  tab.disposed = true;
+  clearTimeout(tab._savedBadgeTimer);
+  if (tab.mirrorTimer) {
+    clearTimeout(tab.mirrorTimer);
+    tab.mirrorTimer = null;
+  }
+  for (const url of tab.blobUrls.values()) {
+    try {
+      URL.revokeObjectURL(url);
+    } catch (_) {}
+  }
+  tab.blobUrls.clear();
+  if (tab.panelEl && tab.panelEl.parentNode) {
+    tab.panelEl.parentNode.removeChild(tab.panelEl);
+  }
+}
+
+function closeAllTabsInternal() {
+  clearToc();
+  resolveInlineConfirm(false);
+  for (const tab of openTabs) {
+    revokeTabResources(tab);
+  }
+  openTabs = [];
+  activeTabId = null;
+  invalidatePendingOpens();
+}
+
+async function withLoadingBar(task) {
+  if (++loadingCount === 1) {
+    loadingTimer = setTimeout(() => loadingBarEl.classList.add('is-active'), 150);
+  }
+  try {
+    return await task();
+  } finally {
+    if (--loadingCount === 0) {
+      clearTimeout(loadingTimer);
+      loadingBarEl.classList.remove('is-active');
+    }
+  }
+}
+
+function showNotice(msg, isInfo = false) {
+  noticeTextEl.textContent = msg;
+  noticeBannerEl.classList.toggle('is-info', Boolean(isInfo));
+  noticeBannerEl.classList.remove('hidden');
+}
+
+function hideNotice() {
+  noticeBannerEl.classList.add('hidden');
+  noticeBannerEl.classList.remove('is-info');
+}
+
+async function copyText(text, btnEl) {
+  let copied = false;
+  if (navigator.clipboard?.writeText) {
+    try { await navigator.clipboard.writeText(text); copied = true; } catch (_) { /* fallback */ }
+  }
+  if (!copied) {
+    const ta = document.createElement('textarea');
+    try {
+      ta.value = text;
+      ta.readOnly = true;
+      ta.style.position = 'fixed';
+      ta.style.left = '-9999px';
+      document.body.appendChild(ta);
+      ta.select();
+      copied = document.execCommand('copy');
+    } catch (_) { /* report failure */ }
+    finally { ta.remove(); }
+  }
+  if (!copied) { showNotice('クリップボードへのコピーを実行できませんでした。'); return; }
+  if (btnEl) {
+    const orig = btnEl.dataset.label || btnEl.textContent;
+    btnEl.dataset.label = orig;
+    btnEl.textContent = 'コピー済み';
+    btnEl.classList.add('is-copied');
+    clearTimeout(btnEl._timer);
+    btnEl._timer = setTimeout(() => {
+      btnEl.textContent = orig;
+      btnEl.classList.remove('is-copied');
+    }, 1600);
+  }
+}
+
+function createFrontmatterElement(fields, baseFilePath) {
+  const box = document.createElement('section');
+  box.className = 'fm-box';
+  box.setAttribute('aria-label', '文書メタデータ');
+
+  const dl = document.createElement('dl');
+  dl.className = 'fm-grid';
+
+  for (const { key, value } of fields) {
+    const dt = document.createElement('dt');
+    dt.className = 'fm-key';
+    dt.textContent = key;
+
+    const dd = document.createElement('dd');
+    dd.className = 'fm-val';
+
+    if (Array.isArray(value)) {
+      if (value.length === 0) {
+        dd.textContent = '—';
+      } else {
+        const chips = document.createElement('div');
+        chips.className = 'fm-chips';
+        for (const item of value) {
+          const resolved = resolveWorkspacePath(baseFilePath, item);
+          if (resolved) {
+            const btn = document.createElement('button');
+            btn.type = 'button';
+            btn.className = 'fm-file-chip';
+            btn.textContent = item;
+            btn.addEventListener('click', () => openFile(resolved.path, resolved.hash));
+            chips.appendChild(btn);
+          } else {
+            const span = document.createElement('span');
+            span.className = 'fm-chip';
+            span.textContent = item;
+            chips.appendChild(span);
+          }
+        }
+        dd.appendChild(chips);
+      }
+    } else {
+      const resolved = resolveWorkspacePath(baseFilePath, value);
+      if (resolved) {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'fm-file-chip';
+        btn.textContent = value;
+        btn.addEventListener('click', () => openFile(resolved.path, resolved.hash));
+        dd.appendChild(btn);
+      } else {
+        dd.textContent = value;
+      }
+    }
+
+    dl.appendChild(dt);
+    dl.appendChild(dd);
+  }
+
+  box.appendChild(dl);
+  return box;
+}
+
+/**
+ * =========================================================================
+ * 4. Workspace Registration & Tree Construction
+ * =========================================================================
+ */
+async function applyWorkspaceEntries(rawEntries, fallbackTitle, options = {}) {
+  const { preferredRelPath = null, dirHandle = null, writable = false, request = ++workspaceRequest } = options;
+  if (request !== workspaceRequest) return false;
+  const includeDeveloperFiles = developerFilesEl.checked;
+  hideNotice();
+
+  const previousTabs = [...openTabs];
+  if (!(await confirmDiscard(previousTabs, '未保存の編集内容があります。破棄して新しいフォルダを開きますか？', '破棄して開く',
+    () => request === workspaceRequest && previousTabs.length === openTabs.length && previousTabs.every((tab, i) => tab === openTabs[i])))) return false;
+  if (request !== workspaceRequest || hasSavingTabs()) return false;
+  if (rawEntries.length > MAX_FILES) {
+    showNotice(`ファイル数が上限（${MAX_FILES}件）を超えています。`);
+    return false;
+  }
+
+  const validItems = [];
+  for (const item of rawEntries) {
+    const segs = normalizePathSegments(item.rawPath);
+    if (segs.length > MAX_PATH_DEPTH) {
+      showNotice('フォルダの階層が深すぎるため読み込みを中止しました。');
+      return false;
+    }
+    if (shouldSkipPathSegments(segs, includeDeveloperFiles)) continue;
+    validItems.push({
+      segs,
+      loadBytes: item.loadBytes,
+      size: item.size,
+      fileHandle: item.fileHandle || null,
+    });
+  }
+
+  if (validItems.length === 0 && !dirHandle) {
+    showNotice('表示できるファイルが見つかりませんでした。');
+    return false;
+  }
+
+  const normalizedPaths = new Set(validItems.map((item) => item.segs.join('/')));
+  if (normalizedPaths.size !== validItems.length) {
+    showNotice('重複するファイルパスがあるため読み込みを中止しました。');
+    return false;
+  }
+  workspaceEpoch++;
+  closeAllTabsInternal();
+
+  // Detect if all files share a single top-level directory (e.g. "W01/...")
+  const firstSegs = new Set(
+    validItems.map((it) => (it.segs.length >= 2 ? it.segs[0] : ''))
+  );
+  const hasSingleRoot = firstSegs.size === 1 && !firstSegs.has('');
+
+  if (hasSingleRoot) {
+    strippedRootPrefix = [...firstSegs][0];
+    workspaceTitle = strippedRootPrefix;
+  } else {
+    strippedRootPrefix = '';
+    workspaceTitle = fallbackTitle || 'フォルダ';
+  }
+
+  const nextMap = new Map();
+  let anyWritableHandle = false;
+  for (const it of validItems) {
+    const relSegs = hasSingleRoot ? it.segs.slice(1) : it.segs;
+    const relPath = relSegs.join('/');
+    const name = relSegs[relSegs.length - 1];
+    if (it.fileHandle) anyWritableHandle = true;
+    nextMap.set(relPath, {
+      path: relPath,
+      name,
+      ext: getExt(name),
+      loadBytes: it.loadBytes,
+      size: it.size,
+      fileHandle: it.fileHandle || null,
+    });
+  }
+
+  workspaceDirHandle = dirHandle;
+  /** @type {HTMLButtonElement} */ (document.getElementById('btn-refresh-workspace')).disabled = !dirHandle;
+  workspaceWritable = Boolean(writable && anyWritableHandle);
+  workspaceFiles = nextMap;
+  expandedDirs = new Set();
+  filterQuery = '';
+  filterInputEl.value = '';
+  filterBoxEl.classList.remove('hidden');
+  workspaceRootNameEl.textContent = workspaceTitle;
+  workspaceRootBarEl.title = workspaceTitle;
+  workspaceAccessBadgeEl.classList.toggle('hidden', workspaceWritable);
+  workspaceRootBarEl.classList.remove('hidden');
+
+  // Expand top-level directories by default
+  const tree = buildTreeModel(Array.from(workspaceFiles.keys()));
+  for (const dir of tree.dirs.values()) {
+    expandedDirs.add(dir.key);
+  }
+
+  const ordered = flattenTree(tree);
+  let initialPath = preferredRelPath && workspaceFiles.has(preferredRelPath) ? preferredRelPath : null;
+  if (!initialPath) {
+    const rootReadme = tree.files.find((f) => f.name.toLowerCase() === 'readme.md');
+    const anyReadme = ordered.find((f) => f.name.toLowerCase() === 'readme.md');
+    const firstMd = ordered.find((f) => MARKDOWN_EXTS.has(f.ext));
+    initialPath = (rootReadme || anyReadme || firstMd || ordered[0])?.path || null;
+  }
+
+  syncWorkspaceChrome();
+  if (initialPath) await openFile(initialPath);
+  else showNotice('表示できるファイルがありません。', true);
+  return true;
+}
+
+function buildTreeModel(paths) {
+  const root = { dirs: new Map(), files: [] };
+  for (const p of paths) {
+    const parts = p.split('/');
+    let curr = root;
+    for (let i = 0; i < parts.length - 1; i++) {
+      const dirName = parts[i];
+      const dirKey = parts.slice(0, i + 1).join('/');
+      if (!curr.dirs.has(dirName)) {
+        curr.dirs.set(dirName, { name: dirName, key: dirKey, dirs: new Map(), files: [] });
+      }
+      curr = curr.dirs.get(dirName);
+    }
+    curr.files.push(workspaceFiles.get(p));
+  }
+  return root;
+}
+
+function flattenTree(node, out = []) {
+  const sortedDirs = Array.from(node.dirs.values()).sort((a, b) => jaCollator.compare(a.name, b.name));
+  for (const d of sortedDirs) flattenTree(d, out);
+  const sortedFiles = [...node.files].sort((a, b) => jaCollator.compare(a.name, b.name));
+  for (const f of sortedFiles) out.push(f);
+  return out;
+}
+
+function expandParentDirs(relPath) {
+  const parts = relPath.split('/');
+  for (let i = 1; i < parts.length; i++) {
+    expandedDirs.add(parts.slice(0, i).join('/'));
+  }
+}
+
+const ICON_CHEVRON_R = '<svg class="tree-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M6 4l4 4-4 4" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+const ICON_CHEVRON_D = '<svg class="tree-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M4 6l4 4 4-4" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+const ICON_DOC = '<svg class="tree-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><path d="M4 2.5h5.5L12.5 5.5v8a1 1 0 01-1 1h-7.5a1 1 0 01-1-1v-10a1 1 0 011-1z"/><path d="M9.5 2.5v3h3"/></svg>';
+const ICON_TABLE = '<svg class="tree-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><rect x="2.5" y="3" width="11" height="10" rx="1"/><path d="M2.5 6.5h11M6.5 6.5V13"/></svg>';
+const ICON_CODE = '<svg class="tree-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><path d="M5.5 5.5L3 8l2.5 2.5M10.5 5.5L13 8l-2.5 2.5M8.8 4.2l-1.6 7.6" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+
+function getFileIconSvg(ext) {
+  if (MARKDOWN_EXTS.has(ext)) return ICON_DOC;
+  if (TABULAR_EXTS.has(ext)) return ICON_TABLE;
+  return ICON_CODE;
+}
+
+function buildTreeDom(node, depth, forceExpand) {
+  const frag = document.createDocumentFragment();
+  const activeTab = getActiveTab();
+  const activePath = activeTab ? activeTab.path : null;
+  const openTabByPath = new Map(openTabs.map((t) => [t.path, t]));
+
+  const dirs = Array.from(node.dirs.values()).sort((a, b) => jaCollator.compare(a.name, b.name));
+  for (const dir of dirs) {
+    const isOpen = forceExpand || expandedDirs.has(dir.key);
+    const group = document.createElement('div');
+
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'tree-dir-btn';
+    btn.dataset.dirKey = dir.key;
+    btn.setAttribute('aria-expanded', String(isOpen));
+    btn.style.paddingLeft = `${14 + depth * 14}px`;
+    btn.innerHTML = `${isOpen ? ICON_CHEVRON_D : ICON_CHEVRON_R}<span class="tree-name"></span>`;
+    btn.querySelector('.tree-name').textContent = dir.name;
+    group.appendChild(btn);
+
+    if (isOpen) {
+      group.appendChild(buildTreeDom(dir, depth + 1, forceExpand));
+    }
+    frag.appendChild(group);
+  }
+
+  const files = [...node.files].sort((a, b) => jaCollator.compare(a.name, b.name));
+  for (const file of files) {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'tree-file-btn';
+    btn.dataset.filePath = file.path;
+    const isActive = file.path === activePath;
+    const openTab = openTabByPath.get(file.path) || null;
+    const isDirty = Boolean(openTab && openTab.isDirty);
+    const isOpenInBackground = !isActive && tabMode === 'multi' && Boolean(openTab);
+
+    if (isActive) {
+      btn.setAttribute('aria-current', 'page');
+    }
+    btn.style.paddingLeft = `${14 + depth * 14 + 14}px`;
+    btn.innerHTML = `${getFileIconSvg(file.ext)}<span class="tree-name"></span>`;
+    btn.querySelector('.tree-name').textContent = file.name;
+
+    if (isDirty) {
+      const dirtyDot = document.createElement('span');
+      dirtyDot.className = 'tree-dirty-dot';
+      dirtyDot.title = '未保存の変更があります';
+      dirtyDot.setAttribute('aria-hidden', 'true');
+      btn.appendChild(dirtyDot);
+    } else if (isOpenInBackground) {
+      const dot = document.createElement('span');
+      dot.className = 'tree-open-dot';
+      dot.title = '別タブで開いています';
+      dot.setAttribute('aria-hidden', 'true');
+      btn.appendChild(dot);
+    }
+
+    frag.appendChild(btn);
+  }
+
+  return frag;
+}
+
+function renderTree() {
+  fileTreeEl.textContent = '';
+  if (workspaceFiles.size === 0) {
+    const p = document.createElement('p');
+    p.className = 'tree-empty';
+    p.textContent = 'フォルダを読み込むと、ファイル一覧がここに表示されます。';
+    fileTreeEl.appendChild(p);
+    return;
+  }
+
+  const q = filterQuery.trim().toLowerCase();
+  const matched = [];
+  for (const p of workspaceFiles.keys()) {
+    if (!q || p.toLowerCase().includes(q)) matched.push(p);
+  }
+
+  if (matched.length === 0) {
+    const p = document.createElement('p');
+    p.className = 'tree-empty';
+    p.textContent = '一致するファイルがありません。';
+    fileTreeEl.appendChild(p);
+    return;
+  }
+
+  const tree = buildTreeModel(matched);
+  fileTreeEl.appendChild(buildTreeDom(tree, 0, q.length > 0));
+}
+
+/**
+ * =========================================================================
+ * 5. Multi-Tab & Single-Tab Management + Gemini-Compatible DOM Retention
+ * =========================================================================
+ */
+const FOCUSABLE_SELECTOR = 'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), summary, [tabindex]';
+
+/**
+ * Prevent keyboard Tab focus from entering visually-clipped inactive tabs
+ * WITHOUT using display:none, visibility:hidden, inert, or aria-hidden="true",
+ * retaining rendered text in document.body.innerText and the accessibility tree.
+ */
+function setPanelKeyboardFocusEnabled(panelEl, enabled) {
+  if (!panelEl) return;
+  if (!enabled) {
+    const els = panelEl.querySelectorAll(FOCUSABLE_SELECTOR);
+    for (const el of els) {
+      if (!el.hasAttribute('data-saved-tabindex')) {
+        const prev = el.getAttribute('tabindex');
+        el.setAttribute('data-saved-tabindex', prev === null ? '__none__' : prev);
+      }
+      el.setAttribute('tabindex', '-1');
+    }
+  } else {
+    const els = panelEl.querySelectorAll('[data-saved-tabindex]');
+    for (const el of els) {
+      const prev = el.getAttribute('data-saved-tabindex');
+      if (prev === '__none__') {
+        el.removeAttribute('tabindex');
+      } else {
+        el.setAttribute('tabindex', prev);
+      }
+      el.removeAttribute('data-saved-tabindex');
+    }
+  }
+}
+
+function updateTabSemanticBanner(tab, isActive) {
+  if (!tab || !tab.semanticBannerEl) return;
+  const fullPath = getFullDisplayPath(tab.path);
+  const stateLabel = isActive ? '現在表示中' : '別タブで保持中';
+  const dirtyLabel = tab.isDirty ? '・未保存の編集あり' : '';
+  tab.semanticBannerEl.textContent = `[タブファイル: ${fullPath} — ${stateLabel}${dirtyLabel}]`;
+}
+
+function computeTabDisambiguations(tabs) {
+  const byName = new Map();
+  for (const tab of tabs) {
+    if (!byName.has(tab.name)) byName.set(tab.name, []);
+    byName.get(tab.name).push(tab);
+  }
+
+  const hints = new Map();
+  for (const group of byName.values()) {
+    if (group.length < 2) continue;
+
+    const dirSplits = group.map((t) => {
+      const parts = t.path.split('/');
+      parts.pop();
+      return parts;
+    });
+
+    for (let i = 0; i < group.length; i++) {
+      const dirs = dirSplits[i];
+      if (dirs.length === 0) {
+        hints.set(group[i].id, strippedRootPrefix || '/');
+        continue;
+      }
+      let depth = 1;
+      let candidate = dirs.slice(-depth).join('/');
+      while (
+        depth < dirs.length &&
+        dirSplits.some((other, j) => j !== i && other.slice(-depth).join('/') === candidate)
+      ) {
+        depth++;
+        candidate = dirs.slice(-depth).join('/');
+      }
+      hints.set(group[i].id, candidate);
+    }
+  }
+  return hints;
+}
+
+function renderModeSwitch() {
+  const isMulti = tabMode === 'multi';
+  modeMultiBtn.setAttribute('aria-pressed', String(isMulti));
+  modeSingleBtn.setAttribute('aria-pressed', String(!isMulti));
+}
+
+function renderTabBar() {
+  const showBar = tabMode === 'multi' && openTabs.length > 0;
+  tabBarEl.classList.toggle('hidden', !showBar);
+  if (!showBar) {
+    tabStripEl.textContent = '';
+    return;
+  }
+
+  tabDomStatusEl.textContent = `DOM保持: ${openTabs.length}件`;
+  closeAllTabsBtn.classList.toggle('hidden', openTabs.length === 0);
+
+  const hints = computeTabDisambiguations(openTabs);
+  tabStripEl.textContent = '';
+
+  let activeTabItemEl = null;
+
+  for (const tab of openTabs) {
+    const isActive = tab.id === activeTabId;
+    const item = document.createElement('div');
+    item.className = `tab-item${isActive ? ' is-active' : ''}`;
+    item.dataset.tabId = tab.id;
+    item.title = getFullDisplayPath(tab.path);
+
+    const selectBtn = document.createElement('button');
+    selectBtn.type = 'button';
+    selectBtn.className = 'tab-select-btn';
+    if (isActive) {
+      selectBtn.setAttribute('aria-current', 'true');
+    }
+
+    selectBtn.innerHTML = `${getFileIconSvg(tab.ext)}<span class="tab-title"></span>`;
+    selectBtn.querySelector('.tab-title').textContent = tab.name;
+
+    const hint = hints.get(tab.id);
+    if (hint) {
+      const hintSpan = document.createElement('span');
+      hintSpan.className = 'tab-disambig';
+      hintSpan.textContent = hint;
+      selectBtn.appendChild(hintSpan);
+    }
+
+    if (tab.isDirty) {
+      const dirtySpan = document.createElement('span');
+      dirtySpan.className = 'tab-dirty-dot';
+      dirtySpan.textContent = '●';
+      dirtySpan.title = '未保存の変更があります';
+      dirtySpan.setAttribute('aria-hidden', 'true');
+      selectBtn.appendChild(dirtySpan);
+    }
+
+    selectBtn.addEventListener('click', () => {
+      selectionGeneration++;
+      activateTab(tab.id);
+    });
+
+    const closeBtn = document.createElement('button');
+    closeBtn.type = 'button';
+    closeBtn.className = 'tab-close-btn';
+    closeBtn.setAttribute('aria-label', `${tab.name} のタブを閉じる`);
+    closeBtn.title = 'タブを閉じる';
+    closeBtn.textContent = '×';
+    closeBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      closeTab(tab.id);
+    });
+
+    // Middle-click (auxclick button 1) closes the tab just like VSCode
+    item.addEventListener('auxclick', (e) => {
+      if (e.button === 1) {
+        e.preventDefault();
+        closeTab(tab.id);
+      }
+    });
+    item.addEventListener('mousedown', (e) => {
+      if (e.button === 1) {
+        e.preventDefault();
+      }
+    });
+
+    item.appendChild(selectBtn);
+    item.appendChild(closeBtn);
+    tabStripEl.appendChild(item);
+
+    if (isActive) {
+      activeTabItemEl = item;
+    }
+  }
+
+  if (activeTabItemEl) {
+    requestAnimationFrame(() => {
+      activeTabItemEl.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+    });
+  }
+}
+
+function syncPanelsAndEmptyState() {
+  const hasTabs = openTabs.length > 0 && activeTabId !== null;
+  emptyWrapEl.classList.toggle('hidden', hasTabs);
+
+  for (const tab of openTabs) {
+    const isActive = tab.id === activeTabId;
+    tab.panelEl.classList.toggle('is-inactive', !isActive);
+    updateTabSemanticBanner(tab, isActive);
+    setPanelKeyboardFocusEnabled(tab.panelEl, isActive);
+    if (tab.isEditing) setPanelKeyboardFocusEnabled(tab.renderedWrapEl, false);
+  }
+
+  const activeTab = getActiveTab();
+  mobileLabelEl.textContent = activeTab
+    ? `${activeTab.name}${activeTab.isDirty ? ' ●' : ''}`
+    : workspaceTitle;
+}
+
+function syncWorkspaceChrome() {
+  renderModeSwitch();
+  renderTabBar();
+  syncPanelsAndEmptyState();
+  renderTree();
+}
+
+async function setTabMode(nextMode) {
+  if (!['multi', 'single'].includes(nextMode) || tabMode === nextMode) return;
+  const epoch = workspaceEpoch;
+  const previousMode = tabMode;
+  const keep = getActiveTab();
+  const previousTabs = [...openTabs];
+  if (nextMode === 'single') {
+    const discarded = previousTabs.filter((tab) => tab !== keep);
+    if (!(await confirmDiscard(discarded, '別タブに未保存の変更があります。破棄してシングルモードに切り替えますか？', '破棄して切替',
+      () => epoch === workspaceEpoch && tabMode === previousMode && getActiveTab() === keep && previousTabs.length === openTabs.length && previousTabs.every((tab, i) => tab === openTabs[i])))) return;
+    if (discarded.some((tab) => tab.isSaving)) return;
+    for (const tab of discarded) revokeTabResources(tab);
+    openTabs = keep ? [keep] : [];
+    activeTabId = keep?.id || null;
+  }
+  invalidatePendingOpens();
+  if (keep) keep.scrollTop = mainScrollEl.scrollTop;
+  tabMode = nextMode;
+  saveTabMode(tabMode);
+  syncWorkspaceChrome();
+  buildTocAndScrollSpy(getActiveTab());
+}
+
+function activateTab(tabId, options = {}) {
+  const { targetHash = '', preserveScroll = true } = options;
+  const nextTab = openTabs.find((t) => t.id === tabId);
+  if (!nextTab) return;
+
+  const prevTab = getActiveTab();
+  if (prevTab && (prevTab.id !== nextTab.id || preserveScroll)) {
+    prevTab.scrollTop = mainScrollEl.scrollTop;
+  }
+
+  activeTabId = nextTab.id;
+  nextTab.lastActiveTick = ++mruCounter;
+  expandParentDirs(nextTab.path);
+
+  clearToc();
+  hideNotice();
+  syncWorkspaceChrome();
+  buildTocAndScrollSpy(nextTab);
+
+  if (targetHash) {
+    const targetEl = findHeadingByHash(nextTab, targetHash);
+    if (targetEl && !nextTab.isEditing) {
+      scrollMainToElement(targetEl, false);
+      return;
+    }
+  }
+
+  if (preserveScroll) {
+    mainScrollEl.scrollTop = nextTab.scrollTop || 0;
+  } else {
+    nextTab.scrollTop = 0;
+    mainScrollEl.scrollTop = 0;
+  }
+}
+
+async function closeTab(tabId) {
+  const idx = openTabs.findIndex((t) => t.id === tabId);
+  if (idx === -1) return;
+
+  const closingTab = openTabs[idx];
+  if (!(await confirmDiscard([closingTab], `「${closingTab.name}」には未保存の変更があります。保存せずに閉じますか？`, '保存せず閉じる', () => !closingTab.disposed))) return;
+  if (closingTab.isSaving || closingTab.disposed) return;
+
+  const currentIdx = openTabs.findIndex((t) => t.id === tabId);
+  if (currentIdx === -1) return;
+
+  const wasActive = closingTab.id === activeTabId;
+
+  if (!wasActive) {
+    const currentActive = getActiveTab();
+    if (currentActive) {
+      currentActive.scrollTop = mainScrollEl.scrollTop;
+    }
+  }
+
+  openTabs.splice(currentIdx, 1);
+  revokeTabResources(closingTab);
+
+  if (openTabs.length === 0) {
+    activeTabId = null;
+    clearToc();
+    syncWorkspaceChrome();
+    mainScrollEl.scrollTop = 0;
+    return;
+  }
+
+  if (wasActive) {
+    let bestTab = openTabs[Math.min(currentIdx, openTabs.length - 1)];
+    for (const candidate of openTabs) {
+      if ((candidate.lastActiveTick || 0) > (bestTab.lastActiveTick || 0)) {
+        bestTab = candidate;
+      }
+    }
+    activeTabId = bestTab.id;
+    bestTab.lastActiveTick = ++mruCounter;
+    expandParentDirs(bestTab.path);
+    clearToc();
+    syncWorkspaceChrome();
+    buildTocAndScrollSpy(bestTab);
+    mainScrollEl.scrollTop = bestTab.scrollTop || 0;
+  } else {
+    syncWorkspaceChrome();
+  }
+}
+
+async function closeAllTabs() {
+  const previousTabs = [...openTabs];
+  const generation = openGeneration;
+  if (!(await confirmDiscard(previousTabs, '未保存の変更があるタブが含まれています。すべてのタブを閉じますか？', 'すべて閉じる',
+    () => generation === openGeneration && previousTabs.length === openTabs.length && previousTabs.every((tab, i) => tab === openTabs[i])))) return;
+  if (hasSavingTabs()) return;
+  closeAllTabsInternal();
+  hideNotice();
+  syncWorkspaceChrome();
+  mainScrollEl.scrollTop = 0;
+}
+
+function clearToc() {
+  if (cleanupScrollSpy) {
+    cleanupScrollSpy();
+    cleanupScrollSpy = null;
+  }
+  tocRailEl.classList.remove('has-toc');
+  tocStickyEl.textContent = '';
+}
+
+function scrollMainToElement(el, smooth = true) {
+  if (!el) return;
+  const scrollerTop = mainScrollEl.getBoundingClientRect().top;
+  const targetTop = el.getBoundingClientRect().top;
+  const dest = mainScrollEl.scrollTop + (targetTop - scrollerTop) - 24;
+  mainScrollEl.scrollTo({
+    top: Math.max(0, dest),
+    behavior: smooth ? 'smooth' : 'auto',
+  });
+}
+
+function findHeadingByHash(tab, rawHash) {
+  if (!tab || !tab.renderedWrapEl || !rawHash) return null;
+  let decoded = rawHash;
+  try {
+    decoded = decodeURIComponent(rawHash);
+  } catch (_) {}
+
+  const container = tab.renderedWrapEl;
+  let target =
+    container.querySelector(`#${cssEscape(`${tab.id}-${decoded}`)}`) ||
+    container.querySelector(`#${cssEscape(decoded)}`);
+  if (!target) {
+    const slug = slugifyBase(decoded, 0);
+    target =
+      container.querySelector(`#${cssEscape(`${tab.id}-${slug}`)}`) ||
+      container.querySelector(`[data-heading-slug="${cssEscape(slug)}"]`);
+  }
+  return target;
+}
+
+/**
+ * Locate the N-th Markdown heading (H1–H4) inside raw text, skipping YAML frontmatter
+ * and `#` lines inside fenced code blocks, then jump/focus the textarea there.
+ */
+function jumpTextareaToHeadingIndex(tab, headingIndex) {
+  const ta = tab.textareaEl;
+  if (!ta) return;
+
+  const text = ta.value;
+  let bodyOffset = 0;
+
+  // Skip leading YAML frontmatter if valid
+  if (/^---[ \t]*\n/.test(text)) {
+    const fmMatch = text.match(/^---[ \t]*\n[\s\S]*?\n(?:---|\.\.\.)[ \t]*(?:\n|$)/);
+    if (fmMatch && parseFrontmatter(text).fields) {
+      bodyOffset = fmMatch[0].length;
+    }
+  }
+
+  const lines = text.slice(bodyOffset).split('\n');
+  let pos = bodyOffset;
+  let inFence = false;
+  let fenceMarker = '';
+  let foundCount = 0;
+
+  for (const line of lines) {
+    const fenceMatch = line.match(/^\s*(`{3,}|~{3,})/);
+    if (fenceMatch) {
+      const marker = fenceMatch[1][0];
+      if (!inFence) {
+        inFence = true;
+        fenceMarker = marker;
+      } else if (marker === fenceMarker) {
+        inFence = false;
+      }
+    } else if (!inFence && /^#{1,4}\s+\S/.test(line)) {
+      if (foundCount === headingIndex) {
+        ta.focus();
+        ta.setSelectionRange(pos, pos);
+        const beforeLines = text.slice(0, pos).split('\n').length - 1;
+        const approxLineHeight = 23.2;
+        ta.scrollTop = Math.max(0, beforeLines * approxLineHeight - 48);
+        return;
+      }
+      foundCount++;
+    }
+    pos += line.length + 1;
+  }
+}
+
+function buildTocAndScrollSpy(tab) {
+  clearToc();
+  if (!tab) return;
+  const headings = tab.headings || [];
+  if (headings.length === 0) return;
+
+  const headingLabel = document.createElement('p');
+  headingLabel.className = 'toc-heading';
+  headingLabel.textContent = '目次';
+
+  const ul = document.createElement('ul');
+  ul.className = 'toc-list';
+
+  const buttons = [];
+  headings.forEach((h, idx) => {
+    const level = Number(h.tagName.slice(1));
+    const li = document.createElement('li');
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = `toc-btn level-${level}`;
+    btn.dataset.targetId = h.id;
+    btn.textContent = (h.textContent || '').trim();
+    btn.addEventListener('click', () => {
+      if (tab.isEditing) {
+        jumpTextareaToHeadingIndex(tab, idx);
+        setActiveId(h.id);
+      } else {
+        scrollMainToElement(h, true);
+        setActiveId(h.id);
+      }
+    });
+    li.appendChild(btn);
+    ul.appendChild(li);
+    buttons.push(btn);
+  });
+
+  tocStickyEl.appendChild(headingLabel);
+  tocStickyEl.appendChild(ul);
+  tocRailEl.classList.add('has-toc');
+
+  const setActiveId = (activeId) => {
+    for (const btn of buttons) {
+      btn.classList.toggle('is-active', btn.dataset.targetId === activeId);
+    }
+  };
+
+  if (tab.isEditing) {
+    setActiveId(headings[0].id);
+    return;
+  }
+
+  let rafPending = false;
+  const onScroll = () => {
+    if (rafPending) return;
+    rafPending = true;
+    requestAnimationFrame(() => {
+      rafPending = false;
+      if (mainScrollEl.scrollTop < 24) {
+        setActiveId(headings[0].id);
+        return;
+      }
+      const scrollerTop = mainScrollEl.getBoundingClientRect().top;
+      let activeId = headings[0].id;
+      for (const h of headings) {
+        if (h.getBoundingClientRect().top - scrollerTop <= 96) {
+          activeId = h.id;
+        } else {
+          break;
+        }
+      }
+      setActiveId(activeId);
+    });
+  };
+
+  mainScrollEl.addEventListener('scroll', onScroll, { passive: true });
+  onScroll();
+
+  cleanupScrollSpy = () => {
+    mainScrollEl.removeEventListener('scroll', onScroll);
+  };
+}
+
+async function renderMarkdownBodyInto(tab, entry, text, container) {
+  const renderSeq = ++tab.renderSeq;
+  const frag = document.createDocumentFragment();
+
+  const { fields, body, error } = parseFrontmatter(text);
+  if (error) {
+    const note = document.createElement("p");
+    note.className = "subtle-note";
+    note.textContent = "YAMLメタデータを解析できないため原文を表示します。";
+    const pre = document.createElement("pre");
+    pre.className = "plain-fallback";
+    pre.textContent = error;
+    frag.append(note, pre);
+  }
+  if (fields) {
+    frag.appendChild(createFrontmatterElement(fields, entry.path));
+  }
+
+  const canSanitizeAndParse =
+    typeof window.marked?.parse === 'function' &&
+    typeof window.DOMPurify?.sanitize === 'function';
+
+  if (!canSanitizeAndParse) {
+    const note = document.createElement('p');
+    note.className = 'subtle-note';
+    note.textContent = 'Markdownパーサーを読み込めないため、プレーンテキストとして表示しています。';
+    const pre = document.createElement('pre');
+    pre.className = 'plain-fallback';
+    pre.textContent = body;
+    frag.appendChild(note);
+    frag.appendChild(pre);
+    container.textContent = '';
+    container.appendChild(frag);
+    tab.headings = [];
+    return;
+  }
+
+  const rawHtml = window.marked.parse(body, { gfm: true, breaks: false });
+  const cleanHtml = window.DOMPurify.sanitize(rawHtml, {
+    ALLOWED_TAGS: ['h1','h2','h3','h4','h5','h6','p','a','img','ul','ol','li','blockquote','pre','code','em','strong','del','s','hr','br','table','thead','tbody','tr','th','td','input','details','summary','div','span','sup','sub','kbd'],
+    ALLOWED_ATTR: ['href','src','alt','title','class','type','checked','disabled','start','colspan','rowspan','align','open'],
+    ALLOW_DATA_ATTR: false,
+    ALLOW_ARIA_ATTR: false,
+    SANITIZE_NAMED_PROPS: true,
+    RETURN_DOM_FRAGMENT: true,
+  });
+
+  const article = document.createElement('div');
+  article.className = 'md-body';
+  if (cleanHtml.querySelectorAll('*').length > MAX_MARKDOWN_NODES) {
+    const note = document.createElement('p');
+    note.textContent = 'Markdownの要素数が上限を超えたため、ソースを表示します。';
+    frag.append(note, buildSourceCodeBlock(text, new TextEncoder().encode(text).length, '').frag);
+    container.replaceChildren(frag);
+    tab.headings = [];
+    return;
+  }
+  const imageSources = new Map();
+  for (const el of cleanHtml.querySelectorAll('*')) {
+    const language = el.localName === 'code' ? (el.getAttribute('class') || '').match(/(?:^|\s)language-[\w+-]+(?=\s|$)/)?.[0].trim() : null;
+    el.removeAttribute('class');
+    if (language) el.className = language;
+    if (el.localName === 'img') {
+      imageSources.set(el, el.getAttribute('src') || '');
+      el.removeAttribute('src');
+    }
+  }
+  article.appendChild(cleanHtml);
+  frag.appendChild(article);
+
+  // 1. Wrap every <table> in <div class="table-wrap">
+  for (const table of Array.from(article.querySelectorAll('table'))) {
+    const wrap = document.createElement('div');
+    wrap.className = 'table-wrap';
+    table.parentNode.insertBefore(wrap, table);
+    wrap.appendChild(table);
+  }
+
+  // 2. Ensure only disabled checkboxes remain among <input> elements
+  for (const input of Array.from(article.querySelectorAll('input'))) {
+    if ((input.getAttribute('type') || '').toLowerCase() !== 'checkbox') {
+      input.remove();
+    } else {
+      input.disabled = true;
+      input.setAttribute('disabled', '');
+    }
+  }
+
+  // 3. Assign tab-scoped duplicate-safe IDs to H1–H4 so open tabs never collide
+  const headings = Array.from(/** @type {NodeListOf<HTMLElement>} */ (article.querySelectorAll('h1, h2, h3, h4')));
+  const usedIds = new Set();
+  headings.forEach((h, idx) => {
+    const { id, rawSlug } = slugifyScopedHeading(tab.id, h.textContent, idx, usedIds);
+    h.id = id;
+    h.dataset.headingSlug = rawSlug;
+  });
+
+  // 4. Highlight fenced code blocks & wrap with quiet copy bar
+  for (const codeEl of Array.from(article.querySelectorAll('pre > code'))) {
+    const preEl = codeEl.parentElement;
+    const rawCode = codeEl.textContent || '';
+    const match = (codeEl.className || '').match(/language-([\w+-]+)/);
+    const rawLang = match ? match[1].toLowerCase() : '';
+    const mappedLang = EXT_TO_HLJS[rawLang] || rawLang;
+
+    if (
+      window.hljs &&
+      mappedLang &&
+      window.hljs.getLanguage(mappedLang) &&
+      rawCode.length < MD_CODE_HIGHLIGHT_LIMIT
+    ) {
+      try {
+        codeEl.innerHTML = window.hljs.highlight(rawCode, {
+          language: mappedLang,
+          ignoreIllegals: true,
+        }).value;
+      } catch (_) {}
+    }
+    codeEl.classList.add('hljs');
+
+    const wrap = document.createElement('div');
+    wrap.className = 'md-pre-wrap';
+
+    const bar = document.createElement('div');
+    bar.className = 'md-pre-bar';
+
+    const langLabel = document.createElement('span');
+    langLabel.className = 'md-pre-lang';
+    langLabel.textContent = rawLang || 'code';
+
+    const copyBtn = document.createElement('button');
+    copyBtn.type = 'button';
+    copyBtn.className = 'md-pre-copy';
+    copyBtn.textContent = 'コピー';
+    copyBtn.addEventListener('click', () => copyText(rawCode, copyBtn));
+
+    bar.appendChild(langLabel);
+    bar.appendChild(copyBtn);
+
+    preEl.parentNode.insertBefore(wrap, preEl);
+    wrap.appendChild(bar);
+    wrap.appendChild(preEl);
+  }
+
+  // 5. Intercept links (external -> _blank, #hash -> scoped smooth scroll, relative -> openFile)
+  for (const a of Array.from(/** @type {NodeListOf<HTMLAnchorElement>} */ (article.querySelectorAll('a[href]')))) {
+    const href = a.getAttribute('href');
+    if (!href) continue;
+    a.removeAttribute('href');
+    a.setAttribute('role', 'link');
+    a.tabIndex = 0;
+    a.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !a.hasAttribute('href')) { e.preventDefault(); a.click(); } });
+
+    if (href.startsWith('#')) {
+      a.addEventListener('click', (e) => {
+        e.preventDefault();
+        const target = findHeadingByHash(tab, href.slice(1));
+        if (target) scrollMainToElement(target, true);
+      });
+      continue;
+    }
+
+    if (/^(https?:|mailto:|tel:)/i.test(href)) {
+      a.href = href;
+      a.setAttribute('target', '_blank');
+      a.setAttribute('rel', 'noopener noreferrer');
+      continue;
+    }
+
+    const resolved = resolveWorkspacePath(entry.path, href);
+    if (resolved) {
+      a.addEventListener('click', (e) => {
+        e.preventDefault();
+        openFile(resolved.path, resolved.hash);
+      });
+    } else {
+      a.addEventListener('click', () => showNotice('ワークスペース内でリンク先を解決できません。'));
+    }
+  }
+
+  container.textContent = '';
+  container.appendChild(frag);
+  if (tab.id !== activeTabId || tab.isEditing) setPanelKeyboardFocusEnabled(container, false);
+  tab.headings = headings;
+
+  // 6. Resolve relative images inside Markdown
+  for (const [img, src] of imageSources) {
+    if (tab.disposed || renderSeq !== tab.renderSeq || tab.epoch !== workspaceEpoch) return;
+    if (!src || /^(?:[a-z][a-z0-9+.-]*:|\/\/)/i.test(src)) {
+      img.replaceWith(document.createTextNode(`[外部画像は読み込みません: ${img.alt || '画像'}]`));
+      continue;
+    }
+    const resolved = resolveWorkspacePath(entry.path, src);
+    if (!resolved) { img.replaceWith(document.createTextNode(`[画像が見つかりません: ${img.alt || src}]`)); continue; }
+    const imgEntry = workspaceFiles.get(resolved.path);
+    const mime = imgEntry && IMAGE_MIMES[imgEntry.ext];
+    if (!imgEntry || !mime) { img.replaceWith(document.createTextNode(`[非対応の画像: ${img.alt || src}]`)); continue; }
+    try {
+      if (imgEntry.size != null) assertSize(imgEntry.size, MAX_FILE_BYTES, '画像サイズ');
+      if (tab.blobUrls.has(imgEntry.path)) {
+        img.src = tab.blobUrls.get(imgEntry.path);
+        continue;
+      }
+      const imgBytes = await imgEntry.loadBytes();
+      assertSize(imgBytes.byteLength, MAX_FILE_BYTES, '画像サイズ');
+      const previous = tab.imageBytes || 0;
+      assertSize(previous + imgBytes.byteLength, MAX_FILE_BYTES, 'タブ内画像合計');
+      const retained = openTabs.filter((t) => t !== tab).reduce((sum,t) => sum + t.currentByteLength + (t.imageBytes || 0), 0);
+      assertSize(retained + tab.currentByteLength + previous + imgBytes.byteLength, MAX_TAB_BYTES, 'タブ合計サイズ');
+      tab.imageBytes = previous + imgBytes.byteLength;
+      if (tab.disposed || renderSeq !== tab.renderSeq || tab.epoch !== workspaceEpoch) return;
+      img.src = getTabBlobUrl(tab, imgEntry.path, imgBytes, mime);
+    } catch (_) { img.replaceWith(document.createTextNode(`[画像を表示できません: ${img.alt || src}]`)); }
+  }
+}
+
+async function renderEditableTabView(tab) {
+  const entry = workspaceFiles.get(tab.path);
+  if (!entry || !tab.renderedWrapEl) return;
+  const text = tab.draftText;
+  const byteLen = computeByteLength(text, tab.eol, tab.hadBom);
+  tab.currentByteLength = byteLen;
+  const limit = tab.kind === 'markdown' ? MAX_MARKDOWN_BYTES : tab.kind === 'tabular' ? MAX_TABLE_BYTES : MAX_TEXT_BYTES;
+  if (byteLen > limit) {
+    tab.renderedWrapEl.textContent = '表示上限を超えています。編集内容は保持されています。';
+    tab.headings = [];
+    return;
+  }
+
+  if (tab.kind === 'markdown') {
+    await renderMarkdownBodyInto(tab, entry, text, tab.renderedWrapEl);
+  } else if (tab.kind === 'tabular') {
+    renderTabularBodyInto(tab, entry, text, byteLen, tab.renderedWrapEl);
+  } else {
+    renderSourceBodyInto(tab, entry, text, byteLen, tab.renderedWrapEl);
+  }
+}
+
+function syncPanelWidthClasses(tab) {
+  if (!tab || !tab.panelEl) return;
+  tab.panelEl.classList.toggle('is-editing', Boolean(tab.isEditing));
+  tab.panelEl.classList.toggle('is-code', !tab.isEditing && (tab.kind === 'source' || tab.kind === 'image'));
+  tab.panelEl.classList.toggle('is-table', !tab.isEditing && tab.kind === 'tabular');
+}
+
+function downloadDraft(tab) {
+  if (!tab?.editable || tab.disposed) return;
+  const bytes = tab.canSave ? encodeTextForDisk(tab.draftText, tab.eol, tab.hadBom) : new TextEncoder().encode(tab.draftText);
+  if (new TextDecoder('utf-8', { ignoreBOM: true }).decode(new TextEncoder().encode(tab.draftText)) !== tab.draftText) {
+    showNotice('UTF-8に正確に変換できない文字があるためダウンロードを中止しました。');
+    return;
+  }
+  const url = URL.createObjectURL(new Blob([bytes], { type: 'application/octet-stream' }));
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = tab.canSave ? tab.name : `${tab.name}.utf8.txt`;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 30000);
+}
+
+function renderEditableTabHeader(tab) {
+  if (!tab || !tab.headerEl) return;
+  const entry = workspaceFiles.get(tab.path);
+  const hasHandle = Boolean(entry && entry.fileHandle && tab.canSave);
+
+  tab.headerEl.textContent = '';
+
+  const leftEl = document.createElement('div');
+  leftEl.className = 'file-header-left';
+
+  const pathEl = document.createElement('div');
+  pathEl.className = 'file-path';
+  pathEl.innerHTML = formatBreadcrumbHtml(tab.path);
+  leftEl.appendChild(pathEl);
+
+  if (tab.isDirty) {
+    const pill = document.createElement('span');
+    pill.className = 'dirty-pill';
+    pill.textContent = '未保存';
+    leftEl.appendChild(pill);
+  }
+
+  const metaEl = document.createElement('div');
+  metaEl.className = 'file-header-meta';
+  const encodingToken = document.createElement('span');
+  encodingToken.className = 'meta-token';
+  encodingToken.textContent = `${tab.encoding || 'UTF-8'}${tab.mixedEol ? ' / 混在改行' : ''}${tab.canSave === false ? ' / 上書き不可' : ''}`;
+  metaEl.appendChild(encodingToken);
+  appendReloadButton(metaEl, tab, entry);
+  if (!hasHandle || tab.isDirty) {
+    const downloadBtn = document.createElement('button');
+    downloadBtn.type = 'button';
+    downloadBtn.className = 'btn-copy';
+    downloadBtn.textContent = tab.canSave ? 'ダウンロード' : 'UTF-8でダウンロード';
+    downloadBtn.addEventListener('click', () => downloadDraft(tab));
+    metaEl.appendChild(downloadBtn);
+  }
+
+  if (!tab.isEditing) {
+    // View Mode Header Controls
+    if (tab.kind === 'tabular' && tab.tabularStats) {
+      const token = document.createElement('span');
+      token.className = 'meta-token';
+      token.textContent = `${tab.tabularStats.rowCount.toLocaleString()} 行 · ${tab.tabularStats.colCount.toLocaleString()} 列 · ${formatBytes(tab.currentByteLength)}`;
+      metaEl.appendChild(token);
+
+      const toggleCsvBtn = document.createElement('button');
+      toggleCsvBtn.type = 'button';
+      toggleCsvBtn.className = 'btn-action';
+      toggleCsvBtn.textContent = tab.csvShowingSource ? 'テーブル表示' : 'ソース表示';
+      toggleCsvBtn.addEventListener('click', () => {
+        tab.csvShowingSource = !tab.csvShowingSource;
+        renderTabularBodyInto(tab, entry, tab.draftText, tab.currentByteLength, tab.renderedWrapEl);
+        renderEditableTabHeader(tab);
+      });
+      metaEl.appendChild(toggleCsvBtn);
+    } else if (tab.kind === 'source') {
+      const token = document.createElement('span');
+      token.className = 'meta-token';
+      const lines = tab.sourceLineCount || countLines(tab.draftText);
+      token.textContent = `${lines.toLocaleString()} 行 · ${formatBytes(tab.currentByteLength)}`;
+      metaEl.appendChild(token);
+    } else if (tab.justSaved) {
+      const savedToken = document.createElement('span');
+      savedToken.className = 'meta-token';
+      savedToken.style.color = 'var(--accent)';
+      savedToken.textContent = '保存済み';
+      metaEl.appendChild(savedToken);
+    }
+
+    const editBtn = document.createElement('button');
+    editBtn.type = 'button';
+    editBtn.className = 'btn-action';
+    editBtn.title = '編集モードに切り替え (Ctrl+E)';
+    editBtn.textContent = '編集';
+    editBtn.addEventListener('click', () => enterEditMode(tab));
+    metaEl.appendChild(editBtn);
+
+    if (tab.isDirty) {
+      const saveBtn = document.createElement('button');
+      saveBtn.type = 'button';
+      saveBtn.className = 'btn-save';
+      saveBtn.title = '上書き保存 (Ctrl+S)';
+      saveBtn.disabled = Boolean(tab.isSaving || !tab.isDirty || !hasHandle);
+      saveBtn.textContent = tab.isSaving ? '保存中...' : '保存';
+      saveBtn.addEventListener('click', () => saveTabToDisk(tab));
+      metaEl.appendChild(saveBtn);
+    }
+
+    const copyBtn = document.createElement('button');
+    copyBtn.type = 'button';
+    copyBtn.className = 'btn-copy';
+    copyBtn.textContent = 'コピー';
+    copyBtn.addEventListener('click', () => copyText(tab.draftText, copyBtn));
+    metaEl.appendChild(copyBtn);
+  } else {
+    // Edit Mode Header Controls
+    const statusSpan = document.createElement('span');
+    statusSpan.className = 'meta-token';
+    if (tab.justSaved) {
+      statusSpan.style.color = 'var(--accent)';
+      statusSpan.textContent = '保存済み';
+    } else if (!hasHandle) {
+      statusSpan.textContent = '直接保存不可（閲覧に戻るとプレビュー反映）';
+    } else {
+      statusSpan.textContent = 'Ctrl+S で上書き保存';
+    }
+    metaEl.appendChild(statusSpan);
+
+    if (tab.isDirty) {
+      const discardBtn = document.createElement('button');
+      discardBtn.type = 'button';
+      discardBtn.className = 'btn-action-danger';
+      discardBtn.textContent = '破棄';
+      discardBtn.disabled = tab.isSaving;
+      discardBtn.addEventListener('click', () => revertTabDraft(tab));
+      metaEl.appendChild(discardBtn);
+    }
+
+    const copyDraftBtn = document.createElement('button');
+    copyDraftBtn.type = 'button';
+    copyDraftBtn.className = 'btn-copy';
+    copyDraftBtn.textContent = 'コピー';
+    copyDraftBtn.addEventListener('click', () => copyText(tab.draftText, copyDraftBtn));
+    metaEl.appendChild(copyDraftBtn);
+
+    const backBtn = document.createElement('button');
+    backBtn.type = 'button';
+    backBtn.className = 'btn-action';
+    backBtn.title = '閲覧表示に戻る (Ctrl+E)';
+    backBtn.textContent = '閲覧に戻る';
+    backBtn.addEventListener('click', () => exitEditMode(tab));
+    metaEl.appendChild(backBtn);
+
+    const saveBtn = document.createElement('button');
+    saveBtn.type = 'button';
+    saveBtn.className = 'btn-save';
+    saveBtn.title = '上書き保存 (Ctrl+S)';
+    saveBtn.disabled = Boolean(tab.isSaving || !tab.isDirty || !hasHandle);
+    saveBtn.textContent = tab.isSaving ? '保存中...' : '保存';
+    saveBtn.addEventListener('click', () => saveTabToDisk(tab));
+    metaEl.appendChild(saveBtn);
+  }
+
+  tab.headerEl.appendChild(leftEl);
+  tab.headerEl.appendChild(metaEl);
+  if (tab.id !== activeTabId) setPanelKeyboardFocusEnabled(tab.headerEl, false);
+}
+
+function attachTextareaEditorShortcuts(textarea, ext, onModified) {
+  const indentUnit = ext === 'tsv' || ext === 'makefile' ? '\t' : '  ';
+
+  let leaveOnTab = false;
+  textarea.addEventListener('keydown', (e) => {
+    if (e.isComposing) return;
+    if (e.key === 'Escape') { leaveOnTab = true; return; }
+    if (leaveOnTab) { leaveOnTab = false; if (e.key === 'Tab') return; }
+
+    if (e.key === 'Tab') {
+      e.preventDefault();
+      const val = textarea.value;
+      const start = textarea.selectionStart;
+      const end = textarea.selectionEnd;
+
+      if (start === end && !e.shiftKey) {
+        textarea.setRangeText(indentUnit, start, end, 'end');
+        onModified();
+        return;
+      }
+
+      const lineStart = val.lastIndexOf('\n', start - 1) + 1;
+      const nextNewline = val.indexOf('\n', end);
+      const lineEnd = nextNewline === -1 ? val.length : nextNewline;
+      const block = val.slice(lineStart, lineEnd);
+      const lines = block.split('\n');
+
+      let deltaFirst = 0;
+      let deltaTotal = 0;
+      const transformed = lines.map((line, idx) => {
+        if (!e.shiftKey) {
+          if (idx === 0) deltaFirst = indentUnit.length;
+          deltaTotal += indentUnit.length;
+          return indentUnit + line;
+        }
+        if (line.startsWith(indentUnit)) {
+          if (idx === 0) deltaFirst = -indentUnit.length;
+          deltaTotal -= indentUnit.length;
+          return line.slice(indentUnit.length);
+        }
+        if (line.startsWith('\t')) {
+          if (idx === 0) deltaFirst = -1;
+          deltaTotal -= 1;
+          return line.slice(1);
+        }
+        if (line.startsWith(' ')) {
+          if (idx === 0) deltaFirst = -1;
+          deltaTotal -= 1;
+          return line.slice(1);
+        }
+        return line;
+      });
+
+      textarea.setRangeText(transformed.join('\n'), lineStart, lineEnd, 'preserve');
+      const nextStart = Math.max(lineStart, start + deltaFirst);
+      const nextEnd = Math.max(nextStart, end + deltaTotal);
+      textarea.setSelectionRange(nextStart, nextEnd);
+      onModified();
+      return;
+    }
+
+    if (e.key === 'Enter' && !e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey) {
+      const val = textarea.value;
+      const start = textarea.selectionStart;
+      const end = textarea.selectionEnd;
+      const lineStart = val.lastIndexOf('\n', start - 1) + 1;
+      const currentLineBeforeCursor = val.slice(lineStart, start);
+      const leadingMatch = currentLineBeforeCursor.match(/^[ \t]+/);
+      if (leadingMatch) {
+        e.preventDefault();
+        const insertion = '\n' + leadingMatch[0];
+        textarea.setRangeText(insertion, start, end, 'end');
+        onModified();
+      }
+    }
+  });
+}
+
+function scheduleLiveDomMirrorUpdate(tab) {
+  if (tab.mirrorTimer) {
+    clearTimeout(tab.mirrorTimer);
+  }
+  tab.mirrorTimer = setTimeout(async () => {
+    tab.mirrorTimer = null;
+    if (tab.disposed) return;
+    try {
+      await renderEditableTabView(tab);
+      if (tab.disposed) return;
+      setPanelKeyboardFocusEnabled(tab.panelEl, tab.id === activeTabId);
+      if (tab.isEditing) setPanelKeyboardFocusEnabled(tab.renderedWrapEl, false);
+    } catch (err) {
+      if (!tab.disposed) showNotice(`プレビューを更新できません: ${err.message}`);
+    }
+    if (tab.id === activeTabId && tab.kind === 'markdown') {
+      buildTocAndScrollSpy(tab);
+    }
+  }, 400);
+}
+
+function ensureEditorTextareaMounted(tab) {
+  if (tab.textareaEl) return;
+
+  const ta = document.createElement('textarea');
+  ta.className = 'editor-textarea';
+  ta.spellcheck = false;
+  ta.maxLength = MAX_TEXT_BYTES;
+  ta.setAttribute('aria-label', `${tab.name} のエディタ（Escを押してからTabで移動）`);
+  ta.value = tab.draftText;
+
+  const handleEditChange = () => {
+    tab.draftText = ta.value;
+    tab.currentByteLength = computeByteLength(tab.draftText, tab.eol, tab.hadBom);
+    const nextDirty = tab.draftText !== tab.savedText;
+    const dirtyChanged = nextDirty !== tab.isDirty;
+    tab.isDirty = nextDirty;
+    tab.justSaved = false;
+
+    if (dirtyChanged) {
+      updateTabSemanticBanner(tab, tab.id === activeTabId);
+      renderEditableTabHeader(tab);
+      renderTabBar();
+      renderTree();
+    }
+    scheduleLiveDomMirrorUpdate(tab);
+  };
+
+  ta.addEventListener('input', handleEditChange);
+  attachTextareaEditorShortcuts(ta, tab.ext, handleEditChange);
+
+  tab.textareaEl = ta;
+  tab.editorWrapEl.appendChild(ta);
+}
+
+function enterEditMode(tab) {
+  if (!tab || !tab.editable || tab.isEditing) return;
+  ensureEditorTextareaMounted(tab);
+  tab.textareaEl.value = tab.draftText;
+  tab.isEditing = true;
+
+  // Visually clip renderedWrapEl while aria-hiding it so Gemini/innerText keeps rendered context without a11y duplication
+  tab.renderedWrapEl.classList.add('is-mirror');
+  tab.renderedWrapEl.setAttribute('aria-hidden', 'true');
+  setPanelKeyboardFocusEnabled(tab.renderedWrapEl, false);
+  tab.editorWrapEl.classList.remove('hidden');
+
+  syncPanelWidthClasses(tab);
+  renderEditableTabHeader(tab);
+  if (tab.id === activeTabId) {
+    buildTocAndScrollSpy(tab);
+    requestAnimationFrame(() => {
+      if (!tab.disposed && tab.id === activeTabId && tab.isEditing) tab.textareaEl.focus();
+    });
+  }
+}
+
+async function exitEditMode(tab) {
+  if (!tab || !tab.editable || !tab.isEditing) return;
+  if (tab.mirrorTimer) {
+    clearTimeout(tab.mirrorTimer);
+    tab.mirrorTimer = null;
+  }
+  if (tab.textareaEl) {
+    tab.draftText = tab.textareaEl.value;
+  }
+  tab.isEditing = false;
+  tab.editorWrapEl.classList.add('hidden');
+  tab.renderedWrapEl.classList.remove('is-mirror');
+  tab.renderedWrapEl.removeAttribute('aria-hidden');
+  setPanelKeyboardFocusEnabled(tab.renderedWrapEl, tab.id === activeTabId);
+
+  try { await renderEditableTabView(tab); } catch (err) { showNotice(`プレビュー更新に失敗しました: ${err.message}`); }
+  if (tab.disposed) return;
+  syncPanelWidthClasses(tab);
+  renderEditableTabHeader(tab);
+  setPanelKeyboardFocusEnabled(tab.panelEl, tab.id === activeTabId);
+  if (tab.id === activeTabId) {
+    buildTocAndScrollSpy(tab);
+  }
+}
+
+async function revertTabDraft(tab) {
+  if (!tab || !tab.isDirty || tab.isSaving) return;
+  const before = tab.draftText;
+  const ok = await requestInlineConfirm(
+    `「${tab.name}」の未保存の変更を破棄して元の内容に戻しますか？`,
+    '変更を破棄'
+  );
+  if (!ok || tab.disposed || tab.isSaving || tab.draftText !== before) return;
+
+  if (tab.mirrorTimer) {
+    clearTimeout(tab.mirrorTimer);
+    tab.mirrorTimer = null;
+  }
+  tab.draftText = tab.savedText;
+  tab.isDirty = false;
+  tab.justSaved = false;
+  if (tab.textareaEl) {
+    tab.textareaEl.value = tab.savedText;
+  }
+
+  try { await renderEditableTabView(tab); } catch (err) { showNotice(`プレビュー更新に失敗しました: ${err.message}`); }
+  if (tab.disposed) return;
+  setPanelKeyboardFocusEnabled(tab.panelEl, tab.id === activeTabId);
+  if (tab.isEditing) setPanelKeyboardFocusEnabled(tab.renderedWrapEl, false);
+  updateTabSemanticBanner(tab, tab.id === activeTabId);
+  renderEditableTabHeader(tab);
+  renderTabBar();
+  renderTree();
+  if (tab.id === activeTabId) {
+    buildTocAndScrollSpy(tab);
+  }
+}
+
+async function saveTabToDisk(tab) {
+  if (!tab || tab.disposed || !tab.editable || tab.isSaving || !tab.isDirty) return;
+  const entry = workspaceFiles.get(tab.path);
+  if (!entry?.fileHandle || !tab.canSave) {
+    showNotice('元の文字コード・改行を安全に維持できないか、書き込み権限のないファイルです。上書きできません。');
+    return;
+  }
+  const textToSave = tab.draftText;
+  const outBytes = encodeTextForDisk(textToSave, tab.eol, tab.hadBom);
+  const epoch = workspaceEpoch;
+  if (decodeTextMetadata(outBytes).text !== textToSave) { showNotice('UTF-8に正確に変換できない文字があるため保存を中止しました。'); return; }
+  let writable = null;
+  tab.isSaving = true;
+  renderEditableTabHeader(tab);
+  try {
+    assertSize(outBytes.byteLength, tab.kind === 'markdown' ? MAX_MARKDOWN_BYTES : tab.kind === 'tabular' ? MAX_TABLE_BYTES : MAX_TEXT_BYTES, '保存サイズ');
+    if (typeof entry.fileHandle.queryPermission === 'function') {
+      // Invoke requestPermission directly from the save gesture, before file I/O.
+      const perm = typeof entry.fileHandle.requestPermission === 'function'
+        ? await entry.fileHandle.requestPermission({ mode: 'readwrite' })
+        : await entry.fileHandle.queryPermission({ mode: 'readwrite' });
+      if (perm !== 'granted') throw new Error('書き込み権限が許可されませんでした。');
+    }
+    const current = await readFileBytes(await entry.fileHandle.getFile());
+    if (!bytesEqual(current, tab.savedBytes)) {
+      showNotice('外部でファイルが変更されています。上書きせずに中止しました。別アプリで変更を確認し、必要に応じて編集内容をコピーしてから再読み込みしてください。');
+      return;
+    }
+    if (tab.disposed || epoch !== workspaceEpoch) return;
+    writable = await entry.fileHandle.createWritable({ mode: 'exclusive' });
+    // Recheck after opening the temporary write stream. External OS changes are not atomically lockable.
+    const latest = await readFileBytes(await entry.fileHandle.getFile());
+    if (!bytesEqual(latest, current)) throw new Error('保存開始中に外部変更を検出しました。');
+    await writable.write(outBytes);
+    const beforeCommit = await readFileBytes(await entry.fileHandle.getFile());
+    if (!bytesEqual(beforeCommit, current)) throw new Error('書き込み中に外部変更を検出しました。');
+    await writable.close();
+    writable = null;
+    tab.savedBytes = outBytes;
+    tab.savedText = textToSave;
+    tab.isDirty = tab.draftText !== textToSave;
+    tab.justSaved = !tab.isDirty;
+    if (tab.disposed || epoch !== workspaceEpoch) return;
+    hideNotice();
+    updateTabSemanticBanner(tab, tab.id === activeTabId);
+    renderTabBar();
+    renderTree();
+    if (tab.isDirty) showNotice('保存中に追加された編集は未保存です。', true);
+    clearTimeout(tab._savedBadgeTimer);
+    tab._savedBadgeTimer = setTimeout(() => {
+      if (!tab.disposed) {
+        tab.justSaved = false;
+        renderEditableTabHeader(tab);
+      }
+    }, 2000);
+  } catch (err) {
+    if (writable) {
+      try { await writable.abort(); } catch (_) { /* already closed or aborted */ }
+    }
+    if (!tab.disposed && epoch === workspaceEpoch) showNotice(`「${tab.name}」の保存を完了できませんでした: ${err.message || err.name}`);
+  } finally {
+    tab.isSaving = false;
+    if (!tab.disposed && epoch === workspaceEpoch) renderEditableTabHeader(tab);
+  }
+}
+
+async function reloadTab(tab) {
+  const epoch = workspaceEpoch;
+  const entry = workspaceFiles.get(tab.path);
+  if (!entry?.fileHandle || tab.disposed || tab.isSaving || tab.isReloading) return;
+  tab.isReloading = true;
+  const generation = openGeneration;
+  const selection = selectionGeneration;
+  try {
+    const replacement = await createTab(entry);
+    if (!replacement) return;
+    const valid = () => epoch === workspaceEpoch && generation === openGeneration && selection === selectionGeneration && !tab.disposed && !tab.isSaving;
+    if (!valid() || !(await confirmDiscard([tab], '未保存の編集を破棄してディスクから再読み込みしますか？', '破棄して再読み込み', valid))) {
+      revokeTabResources(replacement);
+      return;
+    }
+    const otherBytes = openTabs.filter((t) => t !== tab).reduce((sum,t) => sum + t.currentByteLength + (t.imageBytes || 0), 0);
+    if (otherBytes + replacement.currentByteLength + (replacement.imageBytes || 0) > MAX_TAB_BYTES) {
+      revokeTabResources(replacement);
+      showNotice('タブ合計サイズが上限を超えます。');
+      return;
+    }
+    const index = openTabs.indexOf(tab);
+    if (index < 0) { revokeTabResources(replacement); return; }
+    const wasActive = activeTabId === tab.id;
+    tab.panelEl.replaceWith(replacement.panelEl);
+    openTabs[index] = replacement;
+    revokeTabResources(tab);
+    if (wasActive) activateTab(replacement.id, { preserveScroll: false });
+    else syncWorkspaceChrome();
+  } catch (err) {
+    showNotice(`再読み込みに失敗しました: ${err.message}`);
+  } finally { tab.isReloading = false; }
+}
+
+async function setupEditableTextPanel(tab, entry, bytes) {
+  const { text, hadBom, eol, encoding, mixedEol, canSave } = decodeTextMetadata(bytes);
+  tab.encoding = encoding;
+  tab.mixedEol = mixedEol;
+  tab.canSave = canSave;
+  tab.savedBytes = bytes;
+  tab.editable = true;
+  tab.kind = MARKDOWN_EXTS.has(entry.ext)
+    ? 'markdown'
+    : TABULAR_EXTS.has(entry.ext)
+      ? 'tabular'
+      : 'source';
+  tab.savedText = text;
+  tab.draftText = text;
+  tab.eol = eol;
+  tab.hadBom = hadBom;
+  tab.isDirty = false;
+  tab.isEditing = false;
+  tab.csvShowingSource = false;
+  tab.renderSeq = 0;
+
+  const headerEl = document.createElement('div');
+  headerEl.className = 'file-header';
+
+  const renderedWrapEl = document.createElement('div');
+  renderedWrapEl.className = 'rendered-wrap';
+
+  const editorWrapEl = document.createElement('div');
+  editorWrapEl.className = 'editor-wrap hidden';
+
+  tab.headerEl = headerEl;
+  tab.renderedWrapEl = renderedWrapEl;
+  tab.editorWrapEl = editorWrapEl;
+
+  tab.bodyEl.appendChild(headerEl);
+  tab.bodyEl.appendChild(renderedWrapEl);
+  tab.bodyEl.appendChild(editorWrapEl);
+
+  await renderEditableTabView(tab);
+  syncPanelWidthClasses(tab);
+  renderEditableTabHeader(tab);
+}
+
+function appendReloadButton(container, tab, entry) {
+  if (!entry?.fileHandle) return;
+  const reload = document.createElement('button');
+  reload.type = 'button';
+  reload.className = 'btn-action';
+  reload.textContent = '再読み込み';
+  reload.disabled = tab.isSaving || Boolean(tab.isReloading);
+  reload.addEventListener('click', () => reloadTab(tab));
+  container.appendChild(reload);
+}
+
+function populateImagePanel(tab, entry, bytes) {
+  tab.kind = 'image';
+  tab.editable = false;
+  tab.panelEl.classList.add('is-code');
+  const host = tab.bodyEl;
+
+  const mime = IMAGE_MIMES[entry.ext];
+  const url = getTabBlobUrl(tab, entry.path, bytes, mime);
+
+  const header = document.createElement('div');
+  header.className = 'file-header';
+  header.innerHTML = `
+    <div class="file-path">${formatBreadcrumbHtml(entry.path)}</div>
+    <div class="file-header-meta">
+      <span class="meta-token">${formatBytes(bytes.byteLength)}</span>
+    </div>
+  `;
+
+  appendReloadButton(header.querySelector('.file-header-meta'), tab, entry);
+
+  const previewBox = document.createElement('div');
+  previewBox.className = 'image-preview-box';
+  const img = document.createElement('img');
+  img.src = url;
+  img.alt = entry.name;
+  previewBox.appendChild(img);
+
+  // For .svg: show safe <img src="blob:..."> preview above + XML source code block below
+  if (entry.ext === 'svg' && !hasNullByte(bytes)) {
+    const svgSource = decodeTextBytes(bytes);
+    const copyBtn = document.createElement('button');
+    copyBtn.type = 'button';
+    copyBtn.className = 'btn-copy';
+    copyBtn.textContent = 'コピー';
+    copyBtn.addEventListener('click', () => copyText(svgSource, copyBtn));
+    header.querySelector('.file-header-meta').appendChild(copyBtn);
+
+    host.appendChild(header);
+    host.appendChild(previewBox);
+    host.appendChild(buildSourceCodeBlock(svgSource, bytes.byteLength, 'svg').frag);
+    return;
+  }
+
+  host.appendChild(header);
+  host.appendChild(previewBox);
+}
+
+function populateBinaryPanel(tab, entry, byteLength) {
+  tab.kind = 'binary';
+  tab.editable = false;
+  tab.panelEl.classList.remove('is-code');
+  const host = tab.bodyEl;
+
+  const header = document.createElement('div');
+  header.className = 'file-header';
+  header.innerHTML = `<div class="file-path">${formatBreadcrumbHtml(entry.path)}</div><div class="file-header-meta"></div>`;
+  appendReloadButton(header.querySelector('.file-header-meta'), tab, entry);
+
+  const card = document.createElement('div');
+  card.className = 'binary-card';
+  card.innerHTML = `
+    <p class="binary-card-title">このバイナリファイルはプレビューに対応していません</p>
+    <p class="binary-card-meta">${escapeHtml(entry.name)} · ${formatBytes(byteLength)}</p>
+  `;
+
+  host.appendChild(header);
+  host.appendChild(card);
+}
+
+async function createTab(entry) {
+  if (activeLoads >= MAX_PENDING_LOADS) throw new Error('同時読み込みの上限に達しています。');
+  activeLoads++;
+  try {
+    return await loadTab(entry);
+  } finally { activeLoads--; }
+}
+
+async function loadTab(entry) {
+  const epochAtStart = workspaceEpoch;
+  if (entry.size != null) assertSize(entry.size, MAX_FILE_BYTES, 'ファイルサイズ');
+  const bytes = await withLoadingBar(() => entry.loadBytes());
+  assertSize(bytes.byteLength, MAX_FILE_BYTES, 'ファイルサイズ');
+  if (epochAtStart !== workspaceEpoch) return null;
+
+  const tabId = `t${nextTabNumericId++}`;
+  const fullPath = getFullDisplayPath(entry.path);
+
+  const panelEl = document.createElement('article');
+  panelEl.className = 'tab-panel is-inactive';
+  panelEl.dataset.tabId = tabId;
+  panelEl.dataset.filePath = fullPath;
+  panelEl.setAttribute('aria-label', `タブファイル: ${fullPath}`);
+
+  // Visually-hidden semantic file boundary header so Gemini in Chrome clearly identifies each tab's path & state
+  const semanticBannerEl = document.createElement('div');
+  semanticBannerEl.className = 'sr-only';
+
+  const bodyEl = document.createElement('div');
+  bodyEl.className = 'tab-panel-body';
+
+  panelEl.appendChild(semanticBannerEl);
+  panelEl.appendChild(bodyEl);
+
+  const tab = {
+    id: tabId,
+    epoch: epochAtStart,
+    path: entry.path,
+    name: entry.name,
+    ext: entry.ext,
+    kind: 'source',
+    editable: false,
+    isEditing: false,
+    isDirty: false,
+    isSaving: false,
+    justSaved: false,
+    savedText: '',
+    draftText: '',
+    eol: '\n',
+    hadBom: false,
+    currentByteLength: bytes.byteLength,
+    panelEl,
+    semanticBannerEl,
+    bodyEl,
+    headerEl: null,
+    renderedWrapEl: null,
+    editorWrapEl: null,
+    textareaEl: null,
+    headings: [],
+    blobUrls: new Map(),
+    scrollTop: 0,
+    lastActiveTick: 0,
+    mirrorTimer: null,
+    disposed: false,
+  };
+  updateTabSemanticBanner(tab, false);
+
+  if (Object.prototype.hasOwnProperty.call(IMAGE_MIMES, entry.ext)) {
+    populateImagePanel(tab, entry, bytes);
+  } else if (BINARY_EXTS.has(entry.ext) || (hasNullByte(bytes) && !(bytes[0] === 0xff && bytes[1] === 0xfe) && !(bytes[0] === 0xfe && bytes[1] === 0xff))) {
+    populateBinaryPanel(tab, entry, bytes.byteLength);
+  } else {
+    const limit = MARKDOWN_EXTS.has(entry.ext) ? MAX_MARKDOWN_BYTES : TABULAR_EXTS.has(entry.ext) ? MAX_TABLE_BYTES : MAX_TEXT_BYTES;
+    assertSize(bytes.byteLength, limit, 'テキストプレビューサイズ');
+    try { await setupEditableTextPanel(tab, entry, bytes); }
+    catch (err) { revokeTabResources(tab); throw err; }
+    if (epochAtStart !== workspaceEpoch || tab.disposed) {
+      revokeTabResources(tab);
+      return null;
+    }
+  }
+
+  return tab;
+}
+
+async function openFile(relPath, targetHash = '') {
+  const entry = workspaceFiles.get(relPath);
+  if (!entry) return;
+  const selection = ++selectionGeneration;
+  const generation = openGeneration;
+  const epoch = workspaceEpoch;
+  const mode = tabMode;
+  const valid = () => epoch === workspaceEpoch && generation === openGeneration && mode === tabMode;
+  const existing = findTabByPath(relPath);
+  if (existing) {
+    activateTab(existing.id, { targetHash, preserveScroll: !targetHash });
+    return;
+  }
+  if (mode === 'multi' && pendingOpenPromises.has(relPath)) {
+    const inflight = await pendingOpenPromises.get(relPath);
+    if (valid() && selection === selectionGeneration && inflight && !inflight.disposed) activateTab(inflight.id, { targetHash });
+    return;
+  }
+  if (mode === 'multi' && openTabs.length + pendingOpenPromises.size >= MAX_TABS) {
+    showNotice(`タブ数の上限（${MAX_TABS}件）に達しています。`);
+    return;
+  }
+  const loadPromise = (async () => {
+    let tab;
+    try {
+      tab = await createTab(entry);
+      if (!tab) return null;
+      if (!valid() || (mode === 'single' && selection !== selectionGeneration)) {
+        revokeTabResources(tab); return null;
+      }
+      if (mode === 'single') {
+        const previous = [...openTabs];
+        const stillValid = () => valid() && selection === selectionGeneration && previous.length === openTabs.length && previous.every((t,i) => t === openTabs[i]);
+        if (!(await confirmDiscard(previous, '現在のファイルに未保存の変更があります。破棄して別のファイルを開きますか？', '破棄して開く', stillValid)) || !stillValid()) {
+          revokeTabResources(tab); return null;
+        }
+        if (hasSavingTabs()) { revokeTabResources(tab); return null; }
+        for (const old of openTabs) revokeTabResources(old);
+        openTabs = [];
+        activeTabId = null;
+        clearToc();
+      }
+      const total = openTabs.reduce((sum,t) => sum + t.currentByteLength + (t.imageBytes || 0), 0) + tab.currentByteLength + (tab.imageBytes || 0);
+      assertSize(total, MAX_TAB_BYTES, '開いているタブの合計サイズ');
+      tabPanelsEl.appendChild(tab.panelEl);
+      openTabs.push(tab);
+      if (selection === selectionGeneration || !getActiveTab()) activateTab(tab.id, { targetHash, preserveScroll: false });
+      else syncWorkspaceChrome();
+      return tab;
+    } catch (err) {
+      if (tab && !openTabs.includes(tab)) revokeTabResources(tab);
+      if (valid() && selection === selectionGeneration) showNotice(`「${entry.name}」を読み込めません: ${err.message}`);
+      return null;
+    }
+  })();
+  pendingOpenPromises.set(relPath, loadPromise);
+  try { await loadPromise; }
+  finally { if (pendingOpenPromises.get(relPath) === loadPromise) pendingOpenPromises.delete(relPath); }
+}
+
+// File System Access API, fallback folder, drag and drop, ZIP
+function checkCollection(out, depth, state) {
+  if (++state.visited > MAX_TREE_ENTRIES || out.length >= MAX_FILES || depth > MAX_PATH_DEPTH) throw new Error('フォルダの項目数または階層が上限を超えています。');
+}
+
+async function collectFromFsHandle(handle, parentPath, out, state = { visited: 0 }, depth = 0) {
+  if (!handle) return;
+  checkCollection(out, depth, state);
+  if (handle.kind === 'directory') {
+    if (isIgnoredDirName(handle.name, true)) return;
+    const prefix = parentPath ? `${parentPath}/${handle.name}` : handle.name;
+    // Enumeration failure aborts instead of replacing the workspace with incomplete data.
+    for await (const [, child] of handle.entries()) await collectFromFsHandle(child, prefix, out, state, depth + 1);
+  } else if (handle.kind === 'file' && !isIgnoredFileName(handle.name, true)) {
+    out.push({ rawPath: parentPath ? `${parentPath}/${handle.name}` : handle.name, fileHandle: handle,
+      loadBytes: async () => readFileBytes(await handle.getFile()) });
+  }
+}
+
+async function loadDirectory(dirHandle, request, preferredRelPath = null) {
+  return withLoadingBar(async () => {
+    try {
+      const collected = [];
+      const state = { visited: 0 };
+      for await (const [, child] of dirHandle.entries()) {
+        if (request !== workspaceRequest) return;
+        await collectFromFsHandle(child, dirHandle.name, collected, state);
+      }
+      await applyWorkspaceEntries(collected, dirHandle.name, { dirHandle, writable: true, request, preferredRelPath });
+    } catch (err) { if (request === workspaceRequest) showNotice(`フォルダを読み込めません: ${err.message}`); }
+  });
+}
+
+async function openFolderDialog() {
+  const request = ++workspaceRequest;
+  if (window.self === window.top && typeof window.showDirectoryPicker === 'function') {
+    let dirHandle;
+    try { dirHandle = await window.showDirectoryPicker({ mode: 'read' }); }
+    catch (err) {
+      if (err.name === 'AbortError' || request !== workspaceRequest) return;
+      folderInputEl.click();
+      return;
+    }
+    if (request === workspaceRequest) await loadDirectory(dirHandle, request);
+  } else folderInputEl.click();
+}
+
+async function ingestFileList(fileList, request = ++workspaceRequest) {
+  if (!fileList?.length) return;
+  if (fileList.length === 1 && fileList[0].name.toLowerCase().endsWith('.zip')) return ingestZipFile(fileList[0], request);
+  if (fileList.length > MAX_FILES) { showNotice('ファイル数が上限を超えています。'); return; }
+  const entries = Array.from(fileList, (file) => ({ rawPath: file.webkitRelativePath || file.name, size: file.size, loadBytes: () => readFileBytes(file) }));
+  await withLoadingBar(() => applyWorkspaceEntries(entries, 'ローカルフォルダ', { request }));
+}
+
+// Read the standard ZIP central directory before JSZip parses or expands it.
+// ZIP64, multi-volume and ambiguous layouts are refused by design.
+
+
+async function ingestZipFile(zipFile, request = ++workspaceRequest) {
+  if (!window.JSZip) { showNotice('ZIP展開ライブラリが同梱されていません。正式版をビルドしてください。'); return; }
+  await withLoadingBar(async () => {
+    try {
+      assertSize(zipFile.size, MAX_ZIP_BYTES, 'ZIPサイズ');
+      const bytes = new Uint8Array(await zipFile.arrayBuffer());
+      const count = inspectZip(bytes);
+      const zip = await window.JSZip.loadAsync(bytes, { createFolders: false });
+      if (Object.keys(zip.files).length !== count) throw new Error('ZIP内の重複または正規化されたファイル名を検出しました。');
+      const entries = [];
+      for (const zipObj of Object.values(zip.files)) {
+        if (zipObj.dir) continue;
+        if (zipObj.unsafeOriginalName && zipObj.unsafeOriginalName !== zipObj.name) throw new Error('ZIP内に不正な相対パスがあります。');
+        if (zipObj.name.startsWith('/') || zipObj.name.includes('\\') || /^[a-z]:/i.test(zipObj.name)) throw new Error('ZIP内に不正なパスがあります。');
+        // Per-entry streaming cap; central-directory aggregate was checked before parsing.
+        entries.push({ rawPath: zipObj.name, loadBytes: () => readZipEntry(zipObj) });
+      }
+      await applyWorkspaceEntries(entries, zipFile.name.replace(/\.zip$/i, ''), { request });
+    } catch (err) { if (request === workspaceRequest) showNotice(`ZIPを読み込めません: ${err.message}`); }
+  });
+}
+
+async function readAllDirEntries(dirEntry) {
+  const reader = dirEntry.createReader();
+  const all = [];
+  while (true) {
+    const batch = await new Promise((resolve, reject) => reader.readEntries(resolve, reject));
+    if (!batch?.length) break;
+    all.push(...batch);
+    if (all.length > MAX_TREE_ENTRIES) throw new Error('ディレクトリ項目数が上限を超えています。');
+  }
+  return all;
+}
+
+async function collectFromFsEntry(entry, parentPath, out, state, depth = 0) {
+  if (!entry) return;
+  checkCollection(out, depth, state);
+  if (entry.isDirectory) {
+    if (isIgnoredDirName(entry.name, true)) return;
+    const prefix = parentPath ? `${parentPath}/${entry.name}` : entry.name;
+    for (const child of await readAllDirEntries(entry)) await collectFromFsEntry(child, prefix, out, state, depth + 1);
+  } else if (entry.isFile && !isIgnoredFileName(entry.name, true)) {
+    const file = await new Promise((resolve, reject) => entry.file(resolve, reject));
+    out.push({ rawPath: parentPath ? `${parentPath}/${entry.name}` : entry.name, size: file.size, loadBytes: () => readFileBytes(file) });
+  }
+}
+
+async function handleDroppedData(dataTransfer) {
+  const request = ++workspaceRequest;
+  const files = Array.from(dataTransfer.files || []);
+  const items = Array.from(dataTransfer.items || []).filter((item) => item.kind === 'file');
+  const handlePromises = items.map((item) => typeof item.getAsFileSystemHandle === 'function' ? item.getAsFileSystemHandle().catch(() => null) : Promise.resolve(null));
+  const legacyEntries = items.map((item) => item.webkitGetAsEntry?.()).filter(Boolean);
+  try {
+    if (files.length === 1 && files[0].name.toLowerCase().endsWith('.zip')) return await ingestZipFile(files[0], request);
+    const handles = await Promise.all(handlePromises);
+    if (request !== workspaceRequest) return;
+    if (handles.length && handles.every(Boolean)) {
+      if (handles.length === 1 && handles[0].kind === 'directory') return await loadDirectory(handles[0], request);
+      if (handles.length === 1 && handles[0].kind === 'file' && handles[0].name.toLowerCase().endsWith('.zip')) return await ingestZipFile(await handles[0].getFile(), request);
+      const out = [];
+      const state = { visited: 0 };
+      await withLoadingBar(async () => {
+        for (const handle of handles) await collectFromFsHandle(handle, '', out, state);
+        await applyWorkspaceEntries(out, 'ドロップフォルダ', { writable: true, request });
+      });
+    } else if (legacyEntries.length && legacyEntries.length === items.length) {
+      const out = [];
+      const state = { visited: 0 };
+      await withLoadingBar(async () => {
+        for (const entry of legacyEntries) await collectFromFsEntry(entry, '', out, state);
+        await applyWorkspaceEntries(out, 'ドロップフォルダ', { request });
+      });
+    } else if (files.length) await ingestFileList(files, request);
+  } catch (err) { if (request === workspaceRequest) showNotice(`ドロップしたファイルを読み込めません: ${err.message}`); }
+}
+
+renderModeSwitch();
+if (location.protocol === "https:" || location.protocol === "http:") {
+  document.getElementById("btn-download-app").classList.remove("hidden");
+}
+
+const mobileQuery = window.matchMedia("(max-width: 819px)");
+function syncDrawerFocus() {
+  sidebarEl.inert = mobileQuery.matches && !sidebarEl.classList.contains("is-open");
+}
+mobileQuery.addEventListener("change", syncDrawerFocus);
+syncDrawerFocus();
+
+function openDrawer() {
+  sidebarEl.classList.add('is-open');
+  backdropEl.classList.remove('hidden');
+  mobileMenuBtn.setAttribute('aria-expanded', 'true');
+  syncDrawerFocus();
+  sidebarEl.querySelector('button')?.focus();
+}
+
+function closeDrawer() {
+  const wasOpen = sidebarEl.classList.contains('is-open');
+  if (wasOpen && mobileQuery.matches && sidebarEl.contains(document.activeElement)) mobileMenuBtn.focus();
+  sidebarEl.classList.remove('is-open');
+  backdropEl.classList.add('hidden');
+  mobileMenuBtn.setAttribute('aria-expanded', 'false');
+  syncDrawerFocus();
+}
+
+const folderInputEl = /** @type {HTMLInputElement} */ (document.getElementById('folder-input'));
+const zipInputEl = /** @type {HTMLInputElement} */ (document.getElementById('zip-input'));
+
+document.getElementById('btn-sidebar-open').addEventListener('click', openFolderDialog);
+document.getElementById('btn-sidebar-zip').addEventListener('click', () => zipInputEl.click());
+document.getElementById('btn-refresh-workspace').addEventListener('click', () => {
+  if (workspaceDirHandle) loadDirectory(workspaceDirHandle, ++workspaceRequest, getActiveTab()?.path);
+});
+document.getElementById('btn-mobile-open').addEventListener('click', openFolderDialog);
+document.getElementById('btn-empty-open').addEventListener('click', openFolderDialog);
+document.getElementById('btn-zip-open').addEventListener('click', () => zipInputEl.click());
+document.getElementById('btn-notice-close').addEventListener('click', hideNotice);
+confirmProceedBtn.addEventListener('click', () => resolveInlineConfirm(true));
+confirmCancelBtn.addEventListener('click', () => resolveInlineConfirm(false));
+
+modeMultiBtn.addEventListener('click', () => setTabMode('multi'));
+modeSingleBtn.addEventListener('click', () => setTabMode('single'));
+closeAllTabsBtn.addEventListener('click', closeAllTabs);
+
+// Smooth horizontal wheel scrolling across the VSCode-like tab strip
+tabStripEl.addEventListener(
+  'wheel',
+  (e) => {
+    if (Math.abs(e.deltaY) > Math.abs(e.deltaX)) {
+      tabStripEl.scrollLeft += e.deltaY;
+      e.preventDefault();
+    }
+  },
+  { passive: false }
+);
+
+folderInputEl.addEventListener('change', () => {
+  ingestFileList(folderInputEl.files);
+  folderInputEl.value = '';
+});
+
+zipInputEl.addEventListener('change', () => {
+  if (zipInputEl.files && zipInputEl.files[0]) {
+    ingestZipFile(zipInputEl.files[0]);
+  }
+  zipInputEl.value = '';
+});
+
+// Single delegated click listener for the entire file tree
+fileTreeEl.addEventListener('click', (e) => {
+  if (!(e.target instanceof Element)) return;
+  const dirBtn = /** @type {HTMLElement|null} */ (e.target.closest('[data-dir-key]'));
+  if (dirBtn) {
+    const key = dirBtn.dataset.dirKey;
+    if (expandedDirs.has(key)) expandedDirs.delete(key);
+    else expandedDirs.add(key);
+    renderTree();
+    return;
+  }
+
+  const fileBtn = /** @type {HTMLElement|null} */ (e.target.closest('[data-file-path]'));
+  if (fileBtn) {
+    openFile(fileBtn.dataset.filePath);
+    closeDrawer();
+  }
+});
+
+filterInputEl.addEventListener('input', () => {
+  filterQuery = filterInputEl.value;
+  renderTree();
+});
+
+mobileMenuBtn.addEventListener('click', () => {
+  if (sidebarEl.classList.contains('is-open')) closeDrawer();
+  else openDrawer();
+});
+backdropEl.addEventListener('click', closeDrawer);
+window.addEventListener('keydown', (e) => {
+  if (e.isComposing) return;
+  const mod = e.ctrlKey || e.metaKey;
+  if (mod && !e.altKey && !e.shiftKey) {
+    const key = e.key.toLowerCase();
+    if (key === 's') {
+      const active = getActiveTab();
+      if (active && active.editable) {
+        e.preventDefault();
+        saveTabToDisk(active);
+        return;
+      }
+    } else if (key === 'e') {
+      const active = getActiveTab();
+      if (active && active.editable) {
+        e.preventDefault();
+        if (active.isEditing) {
+          exitEditMode(active);
+        } else {
+          enterEditMode(active);
+        }
+        return;
+      }
+    }
+  }
+
+  if (e.key === 'Escape') {
+    if (!confirmBarEl.classList.contains('hidden')) {
+      resolveInlineConfirm(false);
+      return;
+    }
+    closeDrawer();
+  }
+});
+
+window.addEventListener('beforeunload', (e) => {
+  if (hasAnyDirtyTabs() || hasSavingTabs()) {
+    e.preventDefault();
+    e.returnValue = '';
+  }
+});
+
+// Full-window Drag & Drop with counter (ignores text-selection drags)
+let dragCounter = 0;
+const dropOverlayEl = document.getElementById('drop-overlay');
+
+function isFileDrag(e) {
+  return Boolean(e.dataTransfer && Array.from(e.dataTransfer.types || []).includes('Files'));
+}
+
+window.addEventListener('dragenter', (e) => {
+  if (!isFileDrag(e)) return;
+  e.preventDefault();
+  dragCounter++;
+  dropOverlayEl.classList.remove('hidden');
+});
+
+window.addEventListener('dragover', (e) => {
+  if (!isFileDrag(e)) return;
+  e.preventDefault();
+});
+
+window.addEventListener('dragleave', (e) => {
+  if (dragCounter === 0) return;
+  e.preventDefault();
+  dragCounter = Math.max(0, dragCounter - 1);
+  if (dragCounter === 0) dropOverlayEl.classList.add('hidden');
+});
+
+window.addEventListener('drop', (e) => {
+  if (dragCounter === 0 && !isFileDrag(e)) return;
+  e.preventDefault();
+  dragCounter = 0;
+  dropOverlayEl.classList.add('hidden');
+  if (e.dataTransfer) handleDroppedData(e.dataTransfer);
+});
+
+window.addEventListener('blur', () => {
+  dragCounter = 0;
+  dropOverlayEl.classList.add('hidden');
+});

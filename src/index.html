@@ -1,0 +1,135 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>フォルダビューアー</title>
+
+  <!-- CSP and bundled dependencies are inserted by scripts/build.mjs. -->
+  <!-- BUILD_CSP -->
+  <!-- BUILD_VENDOR -->
+  <!-- BUILD_STYLE -->
+</head>
+<body>
+
+  <!-- 150ms Delayed Top Loading Bar -->
+  <div id="loading-bar" aria-hidden="true"></div>
+
+  <!-- Hidden File Inputs -->
+  <input type="file" id="folder-input" webkitdirectory directory multiple class="hidden" />
+  <input type="file" id="zip-input" accept=".zip,application/zip" class="hidden" />
+
+  <!-- Drag & Drop Overlay -->
+  <div id="drop-overlay" class="drop-overlay hidden" aria-hidden="true">
+    <div class="drop-frame">
+      <p class="drop-label">ドロップしてフォルダまたは .zip を開く</p>
+    </div>
+  </div>
+
+  <!-- Mobile Drawer Backdrop -->
+  <div id="drawer-backdrop" class="drawer-backdrop hidden" aria-hidden="true"></div>
+
+  <!-- Application Shell -->
+  <div id="app">
+
+    <!-- Left Column: Sidebar (256px) -->
+    <aside id="sidebar" class="sidebar" aria-label="ファイル一覧">
+      <div class="sidebar-header">
+        <button id="btn-sidebar-open" type="button" class="btn-open-folder">フォルダを開く</button>
+        <button id="btn-refresh-workspace" type="button" class="btn-open-folder" title="一覧を再取得します。開いているタブは閉じ、現在のファイルを再度開きます。" disabled>フォルダを再読み込み</button>
+        <button id="btn-sidebar-zip" type="button" class="btn-open-folder">ZIPを開く</button>
+        <a id="btn-download-app" class="btn-open-folder hidden" href="./local-folder-viewer.html" download="local-folder-viewer.html">オフライン版をダウンロード</a>
+
+        <label class="developer-files-label"><input type="checkbox" id="developer-files" /> 開発用の隠しファイルも表示（次回読み込み時）</label>
+        <div class="mode-switch" role="group" aria-label="タブ表示モード">
+          <button id="btn-mode-multi" type="button" class="mode-switch-btn" aria-pressed="true">マルチタブ</button>
+          <button id="btn-mode-single" type="button" class="mode-switch-btn" aria-pressed="false">シングル</button>
+        </div>
+      </div>
+
+      <div id="sidebar-filter-box" class="sidebar-filter hidden">
+        <label for="filter-input" class="sr-only">ファイル名で絞り込み</label>
+        <input id="filter-input" type="text" class="filter-input" placeholder="ファイル名で絞り込み..." autocomplete="off" />
+      </div>
+
+      <div id="workspace-root-bar" class="workspace-root-bar hidden" aria-label="読み込みフォルダ">
+        <svg class="workspace-root-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
+          <path d="M2 4.2A1.2 1.2 0 013.2 3h3.1l1.4 1.6h5.1A1.2 1.2 0 0114 5.8v6A1.2 1.2 0 0112.8 13H3.2A1.2 1.2 0 012 11.8V4.2z" stroke-linejoin="round" />
+        </svg>
+        <span id="workspace-root-name" class="workspace-root-name"></span>
+        <span id="workspace-access-badge" class="workspace-access-badge hidden" title="ブラウザ制限またはZIP読み込みのため直接上書き保存はできません。変更内容はダウンロードできます。">読み取り専用</span>
+      </div>
+
+      <nav id="file-tree" class="file-tree" aria-label="フォルダツリー">
+        <p class="tree-empty">フォルダを読み込むと、ファイル一覧がここに表示されます。</p>
+      </nav>
+    </aside>
+
+    <!-- Mobile Top Bar (< 820px) -->
+    <header class="mobile-bar">
+      <button id="btn-mobile-menu" type="button" class="btn-open-folder" aria-controls="sidebar" aria-expanded="false">一覧</button>
+      <span id="mobile-file-label" class="mobile-bar-title">フォルダビューアー</span>
+      <button id="btn-mobile-open" type="button" class="btn-open-folder">フォルダを開く</button>
+    </header>
+
+    <!-- Right Workspace Column (VSCode-Like Tab Bar + Main Scroll Area) -->
+    <div class="workspace-col">
+      <!-- Multi-Tab Strip (Visible in Multi-tab mode when >= 1 tab is open) -->
+      <div id="tab-bar" class="tab-bar hidden" role="region" aria-label="開いているタブ">
+        <div id="tab-strip" class="tab-strip"></div>
+        <div class="tab-bar-meta">
+          <span id="tab-dom-status" class="tab-dom-status" title="開いているタブの描画済み内容をDOMに保持します。Geminiの取得範囲は保証できません。">DOM保持: 0件</span>
+          <button id="btn-close-all-tabs" type="button" class="btn-close-all hidden">すべて閉じる</button>
+        </div>
+      </div>
+
+      <main id="main-scroll" class="main-scroll">
+        <div id="confirm-bar" class="confirm-bar hidden" role="region" aria-label="未保存の確認">
+          <span id="confirm-bar-text"></span>
+          <div class="confirm-actions">
+            <button id="btn-confirm-proceed" type="button" class="btn-confirm-proceed">破棄して続行</button>
+            <button id="btn-confirm-cancel" type="button" class="btn-confirm-cancel">キャンセル</button>
+          </div>
+        </div>
+
+        <div id="notice-banner" class="notice-banner hidden" role="alert">
+          <span id="notice-text"></span>
+          <button id="btn-notice-close" type="button" class="notice-close">閉じる</button>
+        </div>
+
+        <div class="content-grid">
+          <!-- Center Column -->
+          <div class="article-col">
+            <!-- Initial Empty State (Shown when 0 tabs are open) -->
+            <div id="empty-wrap" class="doc-container">
+              <section id="empty-state" class="empty-state">
+                <h2 class="empty-heading">ローカルのフォルダをブラウザで開く</h2>
+                <p class="empty-lead">
+                  Markdownは読みやすい文書と目次に整え、CSV/TSVはテーブル、ソースコードは構文ハイライト付きで表示します。対応するChromeでフォルダを開き、保存時に許可すると直接編集・上書き保存（Ctrl+S）が可能で、マルチタブの描画済み内容をDOMに保持します。Geminiが取得する範囲は保証されません。外部画像は読み込みません。Geminiに共有する際は、機密資料を含むタブを閉じてください。
+                </p>
+                <div class="empty-actions">
+                  <button id="btn-empty-open" type="button" class="btn-primary">フォルダを開く</button>
+                </div>
+                <p class="empty-sub">
+                  フォルダや .zip の画面ドロップにも対応しています（<button id="btn-zip-open" type="button" class="btn-inline-link">または .zip を選択</button>）。
+                </p>
+              </section>
+            </div>
+
+            <!-- Mounted Tab Panels (Active & Visually-Clipped Inactive Tabs) -->
+            <div id="tabPanels"></div>
+          </div>
+
+          <!-- Right Column: Sticky TOC Rail (256px on >= 1180px) -->
+          <aside id="toc-rail" class="toc-rail" aria-label="目次">
+            <div id="toc-sticky" class="toc-sticky"></div>
+          </aside>
+        </div>
+      </main>
+    </div>
+
+  </div>
+
+  <!-- BUILD_APP -->
+</body>
+</html>
