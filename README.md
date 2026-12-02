@@ -64,7 +64,7 @@ Chromeを主な対応ブラウザとする。File System Access APIが使える�
 
 ## 開発
 
-Node.js 26.14.0以降の26 LTSとnpmを使用する。Pythonは不要。DependabotのモックテストはBashとjqが利用可能な環境で実行し、LinuxのCIでは必須とする。
+Node.js 26.14.0以降の26 LTSとnpmを使用する。CIは `.node-version` で指定した26.14.0に固定し、`.npmrc` の `engine-strict=true` により `engines.node` を満たさない環境での依存関係インストールを拒否する。Pythonは不要。DependabotのモックテストはBashとjqが利用可能な環境で実行し、LinuxのCIでは必須とする。
 
 ```bash
 npm ci

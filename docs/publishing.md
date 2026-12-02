@@ -4,7 +4,7 @@
 
 - コード、テストデータ、履歴、設定ファイルに業務データ・個人情報・認証情報・非公開資料が含まれないことを確認する。
 - コードを公開する権利とMIT Licenseを付与する権利を確認する。`LICENSE` の権利者表記は権利者の承認を得る。
-- Node.js 26.14.0以降の26 LTSを用意する。lockfileは登録済み。
+- Node.js 26.14.0以降の26 LTSを用意する。CIでは `.node-version` の26.14.0を使用する。Node.jsの更新時は `.node-version` と `package.json` のバージョン要件を確認し、要件を変更する場合は `package-lock.json` も更新する。lockfileは登録済み。
 
 ```bash
 npm ci
