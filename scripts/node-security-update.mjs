@@ -120,7 +120,8 @@ function verifyTree(api, ancestor, head) {
   if (before.size !== after.size) throw new Error('Unexpected Git tree changes');
   for (const [path, old] of before) {
     const next = after.get(path);
-    if (!next || next.mode !== old.mode || next.type !== old.type) throw new Error('Unexpected Git file mode or type');
+    if (!next || next.mode !== old.mode || next.type !== old.type)
+      throw new Error('Unexpected Git file mode or type');
     if (files.includes(path)) {
       if (next.mode !== '100644' || next.type !== 'blob') throw new Error('Expected a regular file');
     } else if (next.sha !== old.sha) throw new Error('Unexpected Git tree changes');
@@ -166,15 +167,23 @@ function noteObsoleteUpdates(api, writeApi, repo, owner, current, target) {
   for (const pr of pulls) {
     const branch = pr.head?.ref || '';
     const version = branch.slice(prefix.length);
-    if (!branch.startsWith(prefix) || !versionPattern.test(version) || !eligible(pr, repo, owner, branch)) continue;
+    if (!branch.startsWith(prefix) || !versionPattern.test(version) || !eligible(pr, repo, owner, branch))
+      continue;
     if (compareVersions(version, current) > 0 && (!target || compareVersions(version, target) >= 0)) continue;
     const replacement = target || current;
     const marker = '<!-- node-security-superseded:' + replacement + ' -->';
     const path = 'issues/' + pr.number + '/comments';
     const comments = api(path + '?per_page=100');
-    if (!Array.isArray(comments) || comments.length >= 100) throw new Error('Too many comments to inspect safely');
+    if (!Array.isArray(comments) || comments.length >= 100)
+      throw new Error('Too many comments to inspect safely');
     if (!comments.some((comment) => comment.user?.login === owner && comment.body?.includes(marker))) {
-      writeApi(path, 'POST', { body: marker + '\nNode.js ' + replacement + ' が優先されるため、このPRは自動マージ対象外です。手動で確認してください。' });
+      writeApi(path, 'POST', {
+        body:
+          marker +
+          '\nNode.js ' +
+          replacement +
+          ' が優先されるため、このPRは自動マージ対象外です。手動で確認してください。',
+      });
     }
   }
 }
@@ -282,13 +291,25 @@ export async function mergeVerifiedUpdate({ api, releases, repo, owner, run, dis
 
 // The recovery job has no PAT. It inspects exact-revision CI runs and uses the same merge guard.
 function workflowRuns(api, branch, sha, event) {
-  const query = 'branch=' + encodeURIComponent(branch) + '&head_sha=' + sha + '&per_page=100' + (event ? '&event=' + event : '');
+  const query =
+    'branch=' +
+    encodeURIComponent(branch) +
+    '&head_sha=' +
+    sha +
+    '&per_page=100' +
+    (event ? '&event=' + event : '');
   const result = api('actions/workflows/ci.yml/runs?' + query);
   if (!Array.isArray(result.workflow_runs) || result.total_count !== result.workflow_runs.length) {
     throw new Error('Incomplete CI run list');
   }
   const id = api('actions/workflows/ci.yml').id;
-  return result.workflow_runs.filter((run) => run.head_branch === branch && run.head_sha === sha && run.workflow_id === id && (!event || run.event === event));
+  return result.workflow_runs.filter(
+    (run) =>
+      run.head_branch === branch &&
+      run.head_sha === sha &&
+      run.workflow_id === id &&
+      (!event || run.event === event),
+  );
 }
 
 function latestRun(runs) {
@@ -305,8 +326,13 @@ function retryCi(api, runs, label) {
     if (!Number.isInteger(item.run_attempt) || item.run_attempt < 1) throw new Error('Invalid CI attempt');
     return sum + item.run_attempt;
   }, 0);
-  if (!['failure', 'cancelled', 'timed_out', 'startup_failure', 'stale'].includes(run.conclusion) || attempts >= maxCiAttempts) {
-    throw new Error(label + ': CI cannot be retried automatically; inspect Actions (attempts: ' + attempts + ')');
+  if (
+    !['failure', 'cancelled', 'timed_out', 'startup_failure', 'stale'].includes(run.conclusion) ||
+    attempts >= maxCiAttempts
+  ) {
+    throw new Error(
+      label + ': CI cannot be retried automatically; inspect Actions (attempts: ' + attempts + ')',
+    );
   }
   api('actions/runs/' + run.id + '/rerun', 'POST');
   return label + ': requested CI retry ' + (attempts + 1) + '/' + maxCiAttempts;
@@ -319,11 +345,18 @@ export async function recoverUpdates({ api, releases, repo, owner, dispatch }) {
 
   // Recover a missing or failed main deployment after a security PR was squash-merged.
   const merged = getPulls(api, owner, prefix + current).filter(
-    (pr) => pr.merged_at && pr.merge_commit_sha === base && pr.user?.login === owner && pr.base?.ref === 'main' && pr.head?.repo?.full_name === repo,
+    (pr) =>
+      pr.merged_at &&
+      pr.merge_commit_sha === base &&
+      pr.user?.login === owner &&
+      pr.base?.ref === 'main' &&
+      pr.head?.repo?.full_name === repo,
   );
   if (merged.length > 1) throw new Error('Ambiguous merged Node.js update');
   if (merged.length === 1) {
-    const runs = workflowRuns(api, 'main', base).filter((run) => ['push', 'workflow_dispatch'].includes(run.event));
+    const runs = workflowRuns(api, 'main', base).filter((run) =>
+      ['push', 'workflow_dispatch'].includes(run.event),
+    );
     if (!runs.length) {
       if (mainSha(api) !== base) return 'Main changed; check on next run';
       await dispatch();
@@ -351,7 +384,12 @@ export async function recoverUpdates({ api, releases, repo, owner, dispatch }) {
 
 function client(token, repo) {
   return (path, method = 'GET', body) => {
-    const args = ['api', '--method', method, path === 'user' ? 'user' : 'repos/' + repo + (path ? '/' + path : '')];
+    const args = [
+      'api',
+      '--method',
+      method,
+      path === 'user' ? 'user' : 'repos/' + repo + (path ? '/' + path : ''),
+    ];
     if (body) args.push('--input', '-');
     const output = execFileSync('gh', args, {
       encoding: 'utf8',
@@ -385,7 +423,12 @@ async function run() {
       : null;
     console.log(checkForUpdate({ ...context, writeApi, dryRun: process.env.DRY_RUN === 'true' }));
   } else if (process.argv[2] === 'recover') {
-    console.log(await recoverUpdates({ ...context, dispatch: () => api('actions/workflows/ci.yml/dispatches', 'POST', { ref: 'main' }) }));
+    console.log(
+      await recoverUpdates({
+        ...context,
+        dispatch: () => api('actions/workflows/ci.yml/dispatches', 'POST', { ref: 'main' }),
+      }),
+    );
   } else if (process.argv[2] === 'merge') {
     const { readFileSync } = await import('node:fs');
     const event = JSON.parse(readFileSync(GITHUB_EVENT_PATH, 'utf8'));
