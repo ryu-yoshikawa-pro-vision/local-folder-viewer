@@ -123,6 +123,12 @@ let workspaceEpoch = 0;
 let openGeneration = 0;
 let selectionGeneration = 0;
 let workspaceRequest = 0;
+let workspaceAbortController = new AbortController();
+function nextWorkspaceRequest() {
+  workspaceAbortController.abort();
+  workspaceAbortController = new AbortController();
+  return ++workspaceRequest;
+}
 let loadingCount = 0;
 let loadingTimer = null;
 let activeLoads = 0;
@@ -295,7 +301,16 @@ function resolveWorkspacePath(baseFilePath, rawHref) {
 
 /** @type {Map<TabRecord, Map<string, number>>} */
 const imagePixelReservations = new Map();
+const imageByteReservations = new Map();
 let totalReservedImagePixels = 0;
+
+function releaseImageReservation(tab, path) {
+  const reservations = imagePixelReservations.get(tab);
+  const pixels = reservations?.get(path) || 0;
+  if (pixels) totalReservedImagePixels = Math.max(0, totalReservedImagePixels - pixels);
+  reservations?.delete(path);
+  if (reservations?.size === 0) imagePixelReservations.delete(tab);
+}
 
 function reserveImagePixels(tab, path, pixels) {
   if (!Number.isSafeInteger(pixels) || pixels <= 0 || pixels > MAX_IMAGE_PIXELS)
@@ -308,52 +323,79 @@ function reserveImagePixels(tab, path, pixels) {
   totalReservedImagePixels = total;
 }
 
+function releaseTabImage(tab, path, url) {
+  if (tab.blobUrls.get(path) !== url) return;
+  releaseImageReservation(tab, path);
+  const bytes = imageByteReservations.get(tab)?.get(path) || 0;
+  if (bytes) tab.imageBytes = Math.max(0, (tab.imageBytes || 0) - bytes);
+  const byteMap = imageByteReservations.get(tab);
+  byteMap?.delete(path);
+  if (byteMap?.size === 0) imageByteReservations.delete(tab);
+  tab.blobUrls.delete(path);
+  URL.revokeObjectURL(url);
+}
+
 function getTabBlobUrl(tab, keyPath, bytes, mimeType, ext) {
-  if (tab.blobUrls.has(keyPath)) {
-    return tab.blobUrls.get(keyPath);
-  }
+  if (tab.blobUrls.has(keyPath)) return tab.blobUrls.get(keyPath);
   const pixels = rasterImagePixels(bytes, ext);
-  if (pixels !== null) reserveImagePixels(tab, keyPath, pixels);
-  const blob = new Blob([bytes], { type: mimeType || 'application/octet-stream' });
-  const url = URL.createObjectURL(blob);
-  tab.blobUrls.set(keyPath, url);
-  return url;
+  if (pixels === null)
+    throw new Error('画像の寸法を安全に確認できないため表示しません。');
+  reserveImagePixels(tab, keyPath, pixels);
+  try {
+    const url = URL.createObjectURL(new Blob([bytes], { type: mimeType || 'application/octet-stream' }));
+    tab.blobUrls.set(keyPath, url);
+    return url;
+  } catch (err) {
+    releaseImageReservation(tab, keyPath);
+    throw err;
+  }
 }
 
 function attachTabImage(tab, img, path, url) {
-  // Some formats cannot be bounded by a simple raster header. Check the browser's dimensions too.
-  img.addEventListener(
-    'load',
-    () => {
-      if (tab.disposed || tab.blobUrls.get(path) !== url || !tab.panelEl.contains(img)) return;
-      try {
-        reserveImagePixels(tab, path, img.naturalWidth * img.naturalHeight);
-      } catch (err) {
-        for (const candidate of tab.panelEl.querySelectorAll('img')) {
-          if (candidate.getAttribute('src') !== url) continue;
-          candidate.removeAttribute('src');
-          candidate.replaceWith(document.createTextNode(`[${err.message}: ${candidate.alt || path}]`));
-        }
-        URL.revokeObjectURL(url);
-        tab.blobUrls.delete(path);
-        const reservations = imagePixelReservations.get(tab);
-        totalReservedImagePixels -= reservations?.get(path) || 0;
-        reservations?.delete(path);
-        if (reservations?.size === 0) imagePixelReservations.delete(tab);
-      }
-    },
-    { once: true },
-  );
+  const fail = (err) => {
+    if (tab.blobUrls.get(path) !== url) return;
+    for (const candidate of tab.panelEl.querySelectorAll('img')) {
+      if (candidate.getAttribute('src') !== url) continue;
+      candidate.removeAttribute('src');
+      candidate.replaceWith(document.createTextNode(
+        `[画像を表示できません: ${candidate.alt || path}${err ? ` (${err.message || err.name})` : ''}]`,
+      ));
+    }
+    releaseTabImage(tab, path, url);
+  };
+  img.addEventListener('error', () => fail(new Error('画像のデコードに失敗しました。')), { once: true });
+  img.addEventListener('load', () => {
+    if (tab.disposed || tab.blobUrls.get(path) !== url || !tab.panelEl.contains(img)) return;
+    const naturalPixels = img.naturalWidth * img.naturalHeight;
+    const headerPixels = imagePixelReservations.get(tab)?.get(path) || 0;
+    try {
+      reserveImagePixels(tab, path, Math.max(headerPixels, naturalPixels));
+    } catch (err) {
+      fail(err);
+    }
+  }, { once: true });
   img.decoding = 'async';
   img.src = url;
 }
 
 function releaseTabImages(tab) {
-  for (const count of imagePixelReservations.get(tab)?.values() || []) totalReservedImagePixels -= count;
+  for (const [path, url] of [...tab.blobUrls]) releaseTabImage(tab, path, url);
+  for (const [path] of imagePixelReservations.get(tab) || []) releaseImageReservation(tab, path);
   imagePixelReservations.delete(tab);
-  for (const url of tab.blobUrls.values()) URL.revokeObjectURL(url);
+  imageByteReservations.delete(tab);
   tab.blobUrls.clear();
   tab.imageBytes = 0;
+  if (tab.pendingImageLoads) tab.pendingImageLoads.length = 0;
+}
+
+async function hydrateDeferredImages(tab) {
+  const pending = tab.pendingImageLoads || [];
+  tab.pendingImageLoads = [];
+  tab.deferImageLoading = false;
+  for (const load of pending) {
+    if (tab.disposed || tab.epoch !== workspaceEpoch) break;
+    await load();
+  }
 }
 
 function tabRetainedBytes(tab) {
@@ -380,6 +422,9 @@ function editExceedsTabBudget() {
 function revokeTabResources(tab) {
   if (!tab) return;
   tab.disposed = true;
+  tab.renderSeq = (tab.renderSeq || 0) + 1;
+  tab.pendingImageLoads = [];
+  tab.editableHeadingCache = null;
   clearTimeout(tab._savedBadgeTimer);
   if (tab.mirrorTimer) {
     clearTimeout(tab.mirrorTimer);
@@ -566,7 +611,7 @@ async function applyWorkspaceEntries(rawEntries, fallbackTitle, options = {}) {
     dirHandle = null,
     writable = false,
     fromZip = false,
-    request = ++workspaceRequest,
+    request = nextWorkspaceRequest(),
   } = options;
   if (request !== workspaceRequest) return false;
   const includeDeveloperFiles = developerFilesEl.checked;
@@ -923,7 +968,7 @@ function updateTreeDirectory(btn) {
  * =========================================================================
  */
 const FOCUSABLE_SELECTOR =
-  'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), summary, [tabindex]';
+  'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), summary, iframe, object, embed, audio[controls], video[controls], [contenteditable]:not([contenteditable="false"]), [tabindex], .csv-table-wrap, .table-wrap, .source-pre, .md-body pre';
 
 /**
  * Prevent keyboard Tab focus from entering visually-clipped inactive tabs
@@ -1247,8 +1292,8 @@ function activateTab(tabId, options = {}) {
   buildTocAndScrollSpy(nextTab);
   if (nextTab.previewSuppressed && retainedTabBytes() <= MAX_TAB_BYTES) {
     renderEditableTabView(nextTab)
-      .then(() => {
-        if (!nextTab.disposed && getActiveTab() === nextTab) {
+      .then((rendered) => {
+        if (rendered && !nextTab.disposed && getActiveTab() === nextTab) {
           setTabPanelFocus(nextTab, true);
           buildTocAndScrollSpy(nextTab);
         }
@@ -1393,7 +1438,8 @@ function findHeadingByHash(tab, rawHash) {
 }
 
 /** Use marked's own top-level heading tokens to locate source offsets. */
-function getEditableHeadings(text) {
+function getEditableHeadings(tab, text) {
+  if (tab.editableHeadingCache?.text === text) return tab.editableHeadingCache.headings;
   const { body } = parseFrontmatter(text);
   const headings = [];
   let offset = 0;
@@ -1406,6 +1452,7 @@ function getEditableHeadings(text) {
     }
     offset = index + token.raw.length;
   }
+  tab.editableHeadingCache = { text, headings };
   return headings;
 }
 
@@ -1425,7 +1472,7 @@ function buildTocAndScrollSpy(tab) {
     if (!tab.headings?.length) return;
     let sourceHeadings;
     try {
-      sourceHeadings = getEditableHeadings(tab.draftText);
+      sourceHeadings = getEditableHeadings(tab, tab.draftText);
     } catch (_) {
       return;
     }
@@ -1541,12 +1588,51 @@ function buildTocAndScrollSpy(tab) {
   };
 }
 
-async function renderMarkdownBodyInto(tab, entry, text, container) {
-  const renderSeq = tab.renderSeq;
+async function attachMarkdownImage(tab, entry, img, src, isCurrent) {
+  if (!isCurrent()) return;
+  if (!src || /^(?:[a-z][a-z0-9+.-]*:|\/\/)/i.test(src)) {
+    img.replaceWith(document.createTextNode(`[外部画像は読み込みません: ${img.alt || '画像'}]`));
+    return;
+  }
+  const resolved = resolveWorkspacePath(entry.path, src);
+  if (!resolved) {
+    img.replaceWith(document.createTextNode(`[画像が見つかりません: ${img.alt || src}]`));
+    return;
+  }
+  const imgEntry = workspaceFiles.get(resolved.path);
+  const mime = imgEntry && IMAGE_MIMES[imgEntry.ext];
+  if (!imgEntry || !mime) {
+    img.replaceWith(document.createTextNode(`[非対応の画像: ${img.alt || src}]`));
+    return;
+  }
+  try {
+    if (imgEntry.size != null) assertSize(imgEntry.size, MAX_FILE_BYTES, '画像サイズ');
+    if (tab.blobUrls.has(imgEntry.path)) {
+      attachTabImage(tab, img, imgEntry.path, tab.blobUrls.get(imgEntry.path));
+      return;
+    }
+    const imgBytes = await imgEntry.loadBytes();
+    if (!isCurrent()) return;
+    assertSize(imgBytes.byteLength, MAX_FILE_BYTES, '画像サイズ');
+    const previous = tab.imageBytes || 0;
+    assertSize(previous + imgBytes.byteLength, MAX_FILE_BYTES, 'タブ内画像合計');
+    const retained = openTabs.filter((t) => t !== tab).reduce((sum, t) => sum + tabRetainedBytes(t), 0);
+    assertSize(retained + updateTabByteLength(tab) + previous + imgBytes.byteLength, MAX_TAB_BYTES, 'タブ合計サイズ');
+    const url = getTabBlobUrl(tab, imgEntry.path, imgBytes, mime, imgEntry.ext);
+    tab.imageBytes = previous + imgBytes.byteLength;
+    if (!imageByteReservations.has(tab)) imageByteReservations.set(tab, new Map());
+    imageByteReservations.get(tab).set(imgEntry.path, imgBytes.byteLength);
+    attachTabImage(tab, img, imgEntry.path, url);
+  } catch (err) {
+    if (img.parentNode) img.replaceWith(document.createTextNode(`[画像を表示できません: ${img.alt || src} (${err.message})]`));
+  }
+}
+
+async function renderMarkdownBodyInto(tab, entry, text, container, isCurrent) {
   releaseTabImages(tab);
   if (text.length >= 65536) {
     await new Promise((resolve) => setTimeout(resolve, 0));
-    if (tab.disposed || renderSeq !== tab.renderSeq || tab.epoch !== workspaceEpoch) return;
+    if (!isCurrent()) return;
   }
   const frag = document.createDocumentFragment();
 
@@ -1581,6 +1667,10 @@ async function renderMarkdownBodyInto(tab, entry, text, container) {
   }
 
   const rawHtml = window.marked.parse(body, { gfm: true, breaks: false });
+  if (text.length >= 65536) {
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    if (!isCurrent()) return;
+  }
   let tagCount = 0;
   for (let pos = rawHtml.indexOf('<'); pos >= 0; pos = rawHtml.indexOf('<', pos + 1)) {
     if (++tagCount > MAX_MARKDOWN_NODES * 2) break;
@@ -1654,6 +1744,10 @@ async function renderMarkdownBodyInto(tab, entry, text, container) {
     RETURN_DOM_FRAGMENT: true,
   });
 
+  if (text.length >= 65536) {
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    if (!isCurrent()) return;
+  }
   const article = document.createElement('div');
   article.className = 'md-body';
   const sanitizedElements = cleanHtml.querySelectorAll('*');
@@ -1712,16 +1806,25 @@ async function renderMarkdownBodyInto(tab, entry, text, container) {
   );
   const usedIds = new Set();
   const nextSuffix = new Map();
-  headings.forEach((h, idx) => {
+  let headingWorkStart = performance.now();
+  for (let idx = 0; idx < headings.length; idx++) {
+    const h = headings[idx];
     const { id, rawSlug } = slugifyScopedHeading(tab.id, h.textContent, idx, usedIds, nextSuffix);
     h.id = id;
     h.dataset.headingSlug = rawSlug;
-  });
+    if ((idx + 1) % 256 === 0 && performance.now() - headingWorkStart >= 8) {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      if (!isCurrent()) return;
+      headingWorkStart = performance.now();
+    }
+  }
 
   // 4. Highlight fenced code blocks & wrap with quiet copy bar
   let remainingHighlightElements = Math.max(0, availablePreviewElements(tab) - sanitizedCount);
   let remainingHighlightChars = MD_CODE_HIGHLIGHT_LIMIT;
-  for (const codeEl of Array.from(article.querySelectorAll('pre > code'))) {
+  let codeWorkStart = performance.now();
+  let codeBlockIndex = 0;
+  for (const codeEl of article.querySelectorAll('pre > code')) {
     const preEl = codeEl.parentElement;
     const rawCode = codeEl.textContent || '';
     const match = (codeEl.className || '').match(/language-([\w+-]+)/);
@@ -1773,12 +1876,17 @@ async function renderMarkdownBodyInto(tab, entry, text, container) {
     preEl.parentNode.insertBefore(wrap, preEl);
     wrap.appendChild(bar);
     wrap.appendChild(preEl);
+    if (++codeBlockIndex % 32 === 0 && performance.now() - codeWorkStart >= 8) {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      if (!isCurrent()) return;
+      codeWorkStart = performance.now();
+    }
   }
 
   // 5. Intercept links (external -> _blank, #hash -> scoped smooth scroll, relative -> openFile)
-  for (const a of Array.from(
-    /** @type {NodeListOf<HTMLAnchorElement>} */ (article.querySelectorAll('a[href]')),
-  )) {
+  let linkWorkStart = performance.now();
+  let linkIndex = 0;
+  for (const a of article.querySelectorAll('a[href]')) {
     const href = a.getAttribute('href');
     if (!href) continue;
     a.removeAttribute('href');
@@ -1817,6 +1925,11 @@ async function renderMarkdownBodyInto(tab, entry, text, container) {
     } else {
       a.addEventListener('click', () => showNotice('ワークスペース内でリンク先を解決できません。'));
     }
+    if (++linkIndex % 256 === 0 && performance.now() - linkWorkStart >= 8) {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      if (!isCurrent()) return;
+      linkWorkStart = performance.now();
+    }
   }
 
   if (!reservePreviewElements(tab, frag.querySelectorAll('*').length)) {
@@ -1828,46 +1941,16 @@ async function renderMarkdownBodyInto(tab, entry, text, container) {
   if (tab.id !== activeTabId || tab.isEditing) setPanelKeyboardFocusEnabled(container, false);
   tab.headings = headings;
 
-  // 6. Resolve relative images inside Markdown
+  // 6. Resolve local images after the sanitized DOM has been mounted.
   for (const [img, src] of imageSources) {
-    if (tab.disposed || renderSeq !== tab.renderSeq || tab.epoch !== workspaceEpoch) return;
-    if (!src || /^(?:[a-z][a-z0-9+.-]*:|\/\/)/i.test(src)) {
-      img.replaceWith(document.createTextNode(`[外部画像は読み込みません: ${img.alt || '画像'}]`));
-      continue;
-    }
-    const resolved = resolveWorkspacePath(entry.path, src);
-    if (!resolved) {
-      img.replaceWith(document.createTextNode(`[画像が見つかりません: ${img.alt || src}]`));
-      continue;
-    }
-    const imgEntry = workspaceFiles.get(resolved.path);
-    const mime = imgEntry && IMAGE_MIMES[imgEntry.ext];
-    if (!imgEntry || !mime) {
-      img.replaceWith(document.createTextNode(`[非対応の画像: ${img.alt || src}]`));
-      continue;
-    }
-    try {
-      if (imgEntry.size != null) assertSize(imgEntry.size, MAX_FILE_BYTES, '画像サイズ');
-      if (tab.blobUrls.has(imgEntry.path)) {
-        attachTabImage(tab, img, imgEntry.path, tab.blobUrls.get(imgEntry.path));
-        continue;
-      }
-      const imgBytes = await imgEntry.loadBytes();
-      if (tab.disposed || renderSeq !== tab.renderSeq || tab.epoch !== workspaceEpoch) return;
-      assertSize(imgBytes.byteLength, MAX_FILE_BYTES, '画像サイズ');
-      const previous = tab.imageBytes || 0;
-      assertSize(previous + imgBytes.byteLength, MAX_FILE_BYTES, 'タブ内画像合計');
-      const retained = openTabs.filter((t) => t !== tab).reduce((sum, t) => sum + tabRetainedBytes(t), 0);
-      assertSize(
-        retained + updateTabByteLength(tab) + previous + imgBytes.byteLength,
-        MAX_TAB_BYTES,
-        'タブ合計サイズ',
-      );
-      const url = getTabBlobUrl(tab, imgEntry.path, imgBytes, mime, imgEntry.ext);
-      tab.imageBytes = previous + imgBytes.byteLength;
-      attachTabImage(tab, img, imgEntry.path, url);
-    } catch (err) {
-      img.replaceWith(document.createTextNode(`[画像を表示できません: ${img.alt || src} (${err.message})]`));
+    if (!isCurrent()) return;
+    if (tab.deferImageLoading) {
+      const renderSeq = tab.renderSeq;
+      tab.pendingImageLoads.push(() => attachMarkdownImage(tab, entry, img, src, () =>
+        !tab.disposed && renderSeq === tab.renderSeq && tab.epoch === workspaceEpoch,
+      ));
+    } else {
+      await attachMarkdownImage(tab, entry, img, src, isCurrent);
     }
   }
 }
@@ -1882,9 +1965,13 @@ function updateTabByteLength(tab) {
 
 async function renderEditableTabView(tab) {
   const entry = workspaceFiles.get(tab.path);
-  if (!entry || !tab.renderedWrapEl) return;
-  if (tab.disposed) return;
+  if (!entry || !tab.renderedWrapEl || tab.disposed) return false;
   const seq = ++tab.renderSeq;
+  const isCurrent = () =>
+    !tab.disposed &&
+    seq === tab.renderSeq &&
+    tab.epoch === workspaceEpoch &&
+    (!tab.pendingOpen || tab.openGeneration === openGeneration);
   tab.previewText = undefined;
   tab.renderedWrapEl.replaceChildren();
   releasePreviewElements(tab);
@@ -1899,23 +1986,24 @@ async function renderEditableTabView(tab) {
     releaseTabImages(tab);
     tab.renderedWrapEl.textContent = '表示上限を超えています。編集内容は保持されています。';
     tab.headings = [];
-    return;
+    return true;
   }
 
   tab.previewSuppressed = false;
   if (tab.kind === 'markdown') {
-    await renderMarkdownBodyInto(tab, entry, text, tab.renderedWrapEl);
+    await renderMarkdownBodyInto(tab, entry, text, tab.renderedWrapEl, isCurrent);
   } else if (tab.kind === 'tabular') {
-    await renderTabularBodyInto(tab, entry, text, byteLen, tab.renderedWrapEl, () =>
-      renderEditableTabHeader(tab),
+    await renderTabularBodyInto(
+      tab, entry, text, byteLen, tab.renderedWrapEl,
+      () => renderEditableTabHeader(tab), isCurrent,
     );
   } else {
     renderSourceBodyInto(tab, entry, text, byteLen, tab.renderedWrapEl);
   }
-  if (!tab.disposed && seq === tab.renderSeq) {
-    tab.previewText = text;
-    setTabPreviewFocus(tab, tab.id === activeTabId && !tab.isEditing);
-  }
+  if (!isCurrent()) return false;
+  tab.previewText = text;
+  setTabPreviewFocus(tab, tab.id === activeTabId && !tab.isEditing);
+  return true;
 }
 
 function syncPanelWidthClasses(tab) {
@@ -1994,8 +2082,8 @@ function renderEditableTabHeader(tab) {
       setActionIcon(retry, 'retry', 'プレビュー再試行');
       retry.addEventListener('click', async () => {
         try {
-          await renderEditableTabView(tab);
-          if (tab.disposed) return;
+          const rendered = await renderEditableTabView(tab);
+          if (!rendered || tab.disposed) return;
           renderEditableTabHeader(tab);
           if (tab.id === activeTabId) buildTocAndScrollSpy(tab);
         } catch (err) {
@@ -2019,8 +2107,8 @@ function renderEditableTabHeader(tab) {
       toggleCsvBtn.addEventListener('click', async () => {
         tab.csvShowingSource = !(tab.csvShowingSource || tab.previewBudgetFallback);
         try {
-          await renderEditableTabView(tab);
-          if (!tab.disposed) renderEditableTabHeader(tab);
+          const rendered = await renderEditableTabView(tab);
+          if (rendered && !tab.disposed) renderEditableTabHeader(tab);
         } catch (err) {
           showNotice(`プレビューを更新できません: ${err.message}`);
         }
@@ -2207,8 +2295,8 @@ function scheduleLiveDomMirrorUpdate(tab) {
     tab.mirrorTimer = null;
     if (tab.disposed) return;
     try {
-      await renderEditableTabView(tab);
-      if (tab.disposed) return;
+      const rendered = await renderEditableTabView(tab);
+      if (!rendered || tab.disposed) return;
       setTabPanelFocus(tab, tab.id === activeTabId);
     } catch (err) {
       if (!tab.disposed) showNotice(`プレビューを更新できません: ${err.message}`);
@@ -2232,6 +2320,7 @@ function ensureEditorTextareaMounted(tab) {
   const handleEditChange = () => {
     if (tab.draftText === ta.value) return;
     tab.draftText = ta.value;
+    tab.editableHeadingCache = null;
     const nextDirty = tab.draftText !== tab.savedText;
     const dirtyChanged = nextDirty !== tab.isDirty;
     tab.isDirty = nextDirty;
@@ -2293,6 +2382,7 @@ async function exitEditMode(tab) {
   tab.renderedWrapEl.removeAttribute('aria-hidden');
   setTabPreviewFocus(tab, tab.id === activeTabId);
 
+  let rendered = true;
   try {
     if (
       tab.previewText !== tab.draftText ||
@@ -2300,11 +2390,12 @@ async function exitEditMode(tab) {
       tab.previewBudgetFallback ||
       retainedTabBytes() > MAX_TAB_BYTES
     )
-      await renderEditableTabView(tab);
+      rendered = await renderEditableTabView(tab);
   } catch (err) {
+    rendered = false;
     showNotice(`プレビュー更新に失敗しました: ${err.message}`);
   }
-  if (tab.disposed) return;
+  if (!rendered || tab.disposed) return;
   syncPanelWidthClasses(tab);
   renderEditableTabHeader(tab);
   setTabPanelFocus(tab, tab.id === activeTabId);
@@ -2333,12 +2424,13 @@ async function revertTabDraft(tab) {
     tab.textareaEl.value = tab.savedText;
   }
 
+  let rendered = false;
   try {
-    await renderEditableTabView(tab);
+    rendered = await renderEditableTabView(tab);
   } catch (err) {
     showNotice(`プレビュー更新に失敗しました: ${err.message}`);
   }
-  if (tab.disposed) return;
+  if (!rendered || tab.disposed) return;
   setTabPanelFocus(tab, tab.id === activeTabId);
   updateTabSemanticBanner(tab, tab.id === activeTabId);
   renderEditableTabHeader(tab);
@@ -2451,7 +2543,7 @@ async function reloadTab(tab) {
   const generation = openGeneration;
   const selection = selectionGeneration;
   try {
-    const replacement = await createTab(entry);
+    const replacement = await createTab(entry, { deferImageLoading: true });
     if (!replacement) return;
     const valid = () =>
       epoch === workspaceEpoch &&
@@ -2484,11 +2576,13 @@ async function reloadTab(tab) {
       return;
     }
     const wasActive = activeTabId === tab.id;
+    replacement.pendingOpen = false;
     tab.panelEl.replaceWith(replacement.panelEl);
     openTabs[index] = replacement;
     revokeTabResources(tab);
     if (wasActive) activateTab(replacement.id, { preserveScroll: false });
     else syncWorkspaceChrome();
+    await hydrateDeferredImages(replacement);
   } catch (err) {
     showNotice(`再読み込みに失敗しました: ${err.message}`);
   } finally {
@@ -2531,9 +2625,11 @@ async function setupEditableTextPanel(tab, entry, bytes) {
   tab.bodyEl.appendChild(renderedWrapEl);
   tab.bodyEl.appendChild(editorWrapEl);
 
-  await renderEditableTabView(tab);
+  const rendered = await renderEditableTabView(tab);
+  if (!rendered) return false;
   syncPanelWidthClasses(tab);
   renderEditableTabHeader(tab);
+  return true;
 }
 
 function syncReloadHeader(tab) {
@@ -2597,12 +2693,16 @@ function populateImagePanel(tab, entry, bytes) {
   const img = document.createElement('img');
   img.alt = entry.name;
   previewBox.appendChild(img);
-  try {
-    const url = getTabBlobUrl(tab, entry.path, bytes, mime, entry.ext);
-    attachTabImage(tab, img, entry.path, url);
-  } catch (err) {
-    img.replaceWith(document.createTextNode(`[画像を表示できません: ${err.message}]`));
-  }
+  const loadImage = () => {
+    try {
+      const url = getTabBlobUrl(tab, entry.path, bytes, mime, entry.ext);
+      attachTabImage(tab, img, entry.path, url);
+    } catch (err) {
+      if (img.parentNode) img.replaceWith(document.createTextNode(`[画像を表示できません: ${err.message}]`));
+    }
+  };
+  if (tab.deferImageLoading) tab.pendingImageLoads.push(loadImage);
+  else loadImage();
 
   // For .svg: show safe <img src="blob:..."> preview above + XML source code block below
   if (entry.ext === 'svg' && !hasNullByte(bytes)) {
@@ -2646,17 +2746,17 @@ function populateBinaryPanel(tab, entry, byteLength) {
   host.appendChild(card);
 }
 
-async function createTab(entry) {
+async function createTab(entry, options = {}) {
   if (activeLoads >= MAX_PENDING_LOADS) throw new Error('同時読み込みの上限に達しています。');
   activeLoads++;
   try {
-    return await withLoadingBar(() => loadTab(entry));
+    return await withLoadingBar(() => loadTab(entry, options));
   } finally {
     activeLoads--;
   }
 }
 
-async function loadTab(entry) {
+async function loadTab(entry, options = {}) {
   const epochAtStart = workspaceEpoch;
   if (entry.size != null) assertSize(entry.size, MAX_FILE_BYTES, 'ファイルサイズ');
   const metadataOnly = BINARY_EXTS.has(entry.ext) && (entry.fileHandle || entry.metadataOnly);
@@ -2716,6 +2816,10 @@ async function loadTab(entry) {
     lastActiveTick: 0,
     mirrorTimer: null,
     disposed: false,
+    pendingOpen: true,
+    openGeneration,
+    deferImageLoading: Boolean(options.deferImageLoading),
+    pendingImageLoads: [],
   };
   updateTabSemanticBanner(tab, false);
 
@@ -2737,17 +2841,22 @@ async function loadTab(entry) {
         : MAX_TEXT_BYTES;
     assertSize(byteLength, limit, 'テキストプレビューサイズ');
     try {
-      await setupEditableTextPanel(tab, entry, bytes);
+      const ready = await setupEditableTextPanel(tab, entry, bytes);
+      if (!ready) {
+        revokeTabResources(tab);
+        return null;
+      }
     } catch (err) {
       revokeTabResources(tab);
       throw err;
     }
-    if (epochAtStart !== workspaceEpoch || tab.disposed) {
-      revokeTabResources(tab);
-      return null;
-    }
   }
 
+  if (epochAtStart !== workspaceEpoch || tab.disposed ||
+    (tab.pendingOpen && tab.openGeneration !== openGeneration)) {
+    revokeTabResources(tab);
+    return null;
+  }
   return tab;
 }
 
@@ -2817,6 +2926,7 @@ async function openFile(relPath, targetHash = '') {
       }
       const total = retainedTabBytes() + tabRetainedBytes(tab);
       assertSize(total, MAX_TAB_BYTES, '開いているタブの合計サイズ');
+      tab.pendingOpen = false;
       tabPanelsEl.appendChild(tab.panelEl);
       openTabs.push(tab);
       if (selection === selectionGeneration || !getActiveTab())
@@ -2894,7 +3004,7 @@ async function loadDirectory(dirHandle, request, preferredRelPath = null) {
 }
 
 async function openFolderDialog() {
-  const request = ++workspaceRequest;
+  const request = nextWorkspaceRequest();
   if (window.self === window.top && typeof window.showDirectoryPicker === 'function') {
     let dirHandle;
     try {
@@ -2908,7 +3018,7 @@ async function openFolderDialog() {
   } else folderInputEl.click();
 }
 
-async function ingestFileList(fileList, request = ++workspaceRequest) {
+async function ingestFileList(fileList, request = nextWorkspaceRequest()) {
   if (!fileList?.length) return;
   if (fileList.length === 1 && fileList[0].name.toLowerCase().endsWith('.zip'))
     return ingestZipFile(fileList[0], request);
@@ -2928,7 +3038,9 @@ async function ingestFileList(fileList, request = ++workspaceRequest) {
 // Read the standard ZIP central directory before JSZip parses or expands it.
 // ZIP64, multi-volume and ambiguous layouts are refused by design.
 
-async function ingestZipFile(zipFile, request = ++workspaceRequest) {
+async function ingestZipFile(zipFile, request = nextWorkspaceRequest()) {
+  const signal = workspaceAbortController.signal;
+  if (request !== workspaceRequest) return;
   if (!window.JSZip) {
     showNotice('ZIP展開ライブラリが同梱されていません。正式版をビルドしてください。');
     return;
@@ -2937,13 +3049,16 @@ async function ingestZipFile(zipFile, request = ++workspaceRequest) {
     try {
       assertSize(zipFile.size, MAX_ZIP_BYTES, 'ZIPサイズ');
       const bytes = new Uint8Array(await zipFile.arrayBuffer());
+      if (request !== workspaceRequest || signal.aborted) return;
       const metadata = new Map();
       const count = inspectZip(bytes, metadata);
       const zip = await window.JSZip.loadAsync(bytes, { createFolders: false });
+      if (request !== workspaceRequest || signal.aborted) return;
       if (Object.keys(zip.files).length !== count)
         throw new Error('ZIP内の重複または正規化されたファイル名を検出しました。');
       const entries = [];
       for (const zipObj of Object.values(zip.files)) {
+        if (request !== workspaceRequest || signal.aborted) return;
         if (zipObj.dir) continue;
         if (zipObj.unsafeOriginalName && zipObj.unsafeOriginalName !== zipObj.name)
           throw new Error('ZIP内に不正な相対パスがあります。');
@@ -2955,7 +3070,7 @@ async function ingestZipFile(zipFile, request = ++workspaceRequest) {
         entries.push({
           rawPath: zipObj.name,
           size: expected.size,
-          loadBytes: () => readZipEntry(zipObj, expected),
+          loadBytes: () => readZipEntry(zipObj, expected, signal),
         });
       }
       await applyWorkspaceEntries(entries, zipFile.name.replace(/\.zip$/i, ''), { request, fromZip: true });
@@ -2965,11 +3080,12 @@ async function ingestZipFile(zipFile, request = ++workspaceRequest) {
   });
 }
 
-async function readAllDirEntries(dirEntry) {
+async function readAllDirEntries(dirEntry, request) {
   const reader = dirEntry.createReader();
   const all = [];
-  while (true) {
+  while (request === workspaceRequest) {
     const batch = await new Promise((resolve, reject) => reader.readEntries(resolve, reject));
+    if (request !== workspaceRequest) return [];
     if (!batch?.length) break;
     all.push(...batch);
     if (all.length > MAX_TREE_ENTRIES) throw new Error('ディレクトリ項目数が上限を超えています。');
@@ -2983,8 +3099,10 @@ async function collectFromFsEntry(entry, parentPath, out, state, depth = 0, requ
   if (entry.isDirectory) {
     if (isIgnoredDirName(entry.name, true)) return;
     const prefix = parentPath ? `${parentPath}/${entry.name}` : entry.name;
-    for (const child of await readAllDirEntries(entry))
+    for (const child of await readAllDirEntries(entry, request)) {
+      if (request !== workspaceRequest) return;
       await collectFromFsEntry(child, prefix, out, state, depth + 1, request);
+    }
   } else if (entry.isFile && !isIgnoredFileName(entry.name, true)) {
     const file = await new Promise((resolve, reject) => entry.file(resolve, reject));
     out.push({
@@ -2997,7 +3115,7 @@ async function collectFromFsEntry(entry, parentPath, out, state, depth = 0, requ
 }
 
 async function handleDroppedData(dataTransfer) {
-  const request = ++workspaceRequest;
+  const request = nextWorkspaceRequest();
   const files = Array.from(dataTransfer.files || []);
   const items = Array.from(dataTransfer.items || []).filter((item) => item.kind === 'file');
   const handlePromises = items.map((item) =>
@@ -3090,7 +3208,7 @@ const zipInputEl = /** @type {HTMLInputElement} */ (document.getElementById('zip
 document.getElementById('btn-sidebar-open').addEventListener('click', openFolderDialog);
 document.getElementById('btn-sidebar-zip').addEventListener('click', () => zipInputEl.click());
 document.getElementById('btn-refresh-workspace').addEventListener('click', () => {
-  if (workspaceDirHandle) loadDirectory(workspaceDirHandle, ++workspaceRequest, getActiveTab()?.path);
+  if (workspaceDirHandle) loadDirectory(workspaceDirHandle, nextWorkspaceRequest(), getActiveTab()?.path);
 });
 document.getElementById('btn-mobile-open').addEventListener('click', openFolderDialog);
 document.getElementById('btn-empty-open').addEventListener('click', openFolderDialog);
