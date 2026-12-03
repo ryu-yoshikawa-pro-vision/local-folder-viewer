@@ -103,7 +103,7 @@ interface TabRecord {
   disposed: boolean;
   pendingOpen?: boolean;
   openGeneration?: number;
-  openMode?: 'single' | 'multi';
+  openMode?: string;
   selectionGeneration?: number;
   workspaceSignal?: AbortSignal;
   deferImageLoading?: boolean;
