@@ -890,7 +890,10 @@ const regressionCases = {
     tab.csvShowingSource = true;
     await renderEditableTabView(tab);
     await new Promise((resolve) => setTimeout(resolve, 20));
-    t.assert(oldTable.tBodies[0].rows.length === before && !tab.renderedWrapEl.querySelector('table'), 'obsolete batch committed');
+    t.assert(
+      oldTable.tBodies[0].rows.length === before && !tab.renderedWrapEl.querySelector('table'),
+      'obsolete batch committed',
+    );
     t.assert(tab.renderedWrapEl.querySelector('pre').textContent === text, 'source changed');
     t.assert(availablePreviewElements(null) === MAX_PREVIEW_ELEMENTS, 'cancelled batch retained reservation');
   },
@@ -965,7 +968,10 @@ const regressionCases = {
     t.assert(loadCapacityWaiters.size === 1 && imageReads === 0, 'closed image wait retained capacity');
     gate1.resolve();
     await d;
-    t.assert(imageReads === 1 && dTab.blobUrls.has('pixel.svg'), 'image did not retry after capacity returned');
+    t.assert(
+      imageReads === 1 && dTab.blobUrls.has('pixel.svg'),
+      'image did not retry after capacity returned',
+    );
     gate2.resolve();
     await Promise.all([b, c]);
     t.assert(pendingReadBytes === 0 && loadCapacityWaiters.size === 0, 'capacity leaked');
@@ -1387,9 +1393,15 @@ const regressionCases = {
     syncWorkspaceChrome();
     t.assert(totalReservedImagePixels === 0, 'initial workspace image reservation was not released');
     const detached = await createTab(workspaceFiles.get('doc-0.md'));
-    t.assert(detached.pendingImageLoads.length === 1 && detached.blobUrls.size === 0, 'image decoded before commit');
+    t.assert(
+      detached.pendingImageLoads.length === 1 && detached.blobUrls.size === 0,
+      'image decoded before commit',
+    );
     revokeTabResources(detached);
-    t.assert(detached.pendingImageLoads.length === 0 && totalReservedImagePixels === 0, 'uncommitted image retained');
+    t.assert(
+      detached.pendingImageLoads.length === 0 && totalReservedImagePixels === 0,
+      'uncommitted image retained',
+    );
     for (let i = 0; i < 20; i++) {
       await openFile('doc-' + i + '.md');
       const tab = getActiveTab();
