@@ -182,6 +182,7 @@ async function confirmDiscard(tabs, message, label, valid = () => true) {
 
 let filterQuery = '';
 let cleanupScrollSpy = null;
+let tocGeneration = 0;
 let pendingConfirmResolver = null;
 
 // DOM References
@@ -1498,6 +1499,7 @@ async function closeAllTabs() {
 }
 
 function clearToc() {
+  tocGeneration++;
   if (cleanupScrollSpy) {
     cleanupScrollSpy();
     cleanupScrollSpy = null;
@@ -1565,7 +1567,176 @@ function jumpTextareaToOffset(tab, offset) {
   ta.scrollTop = Math.max(0, beforeLines * 23.2 - 48);
 }
 
-function buildTocAndScrollSpy(tab) {
+async function buildTocAndScrollSpy(tab) {
+  clearToc();
+  if (!tab || tab.previewSuppressed) return;
+  const generation = tocGeneration;
+  const isCurrent = () => generation === tocGeneration && !tab.disposed && tab.id === activeTabId;
+
+  if (tab.isEditing && tab.kind === 'markdown') {
+    if (!tab.headings?.length) return;
+    let sourceHeadings;
+    try {
+      sourceHeadings = getEditableHeadings(tab, tab.draftText);
+    } catch (_) {
+      return;
+    }
+    if (!sourceHeadings.length) return;
+    const label = document.createElement('p');
+    label.className = 'toc-heading';
+    label.textContent =
+      sourceHeadings.length > MAX_TOC_HEADINGS ? '目次（本文・先頭1,000件）' : '目次（本文の見出し）';
+    const list = document.createElement('ul');
+    list.className = 'toc-list';
+    const visibleHeadings = sourceHeadings.slice(0, MAX_TOC_HEADINGS);
+    for (let i = 0; i < visibleHeadings.length; i++) {
+      const heading = visibleHeadings[i];
+      const li = document.createElement('li');
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = `toc-btn level-${heading.level}`;
+      btn.textContent = heading.text;
+      btn.addEventListener('click', () => jumpTextareaToOffset(tab, heading.offset));
+      li.appendChild(btn);
+      list.appendChild(li);
+      if ((i + 1) % 128 === 0) {
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        if (!isCurrent()) return;
+      }
+    }
+    if (!isCurrent()) return;
+    tocStickyEl.append(label, list);
+    tocRailEl.classList.add('has-toc');
+    return;
+  }
+
+  const headings = (tab.headings || []).slice(0, MAX_TOC_HEADINGS);
+  if (headings.length === 0) return;
+
+  const headingLabel = document.createElement('p');
+  headingLabel.className = 'toc-heading';
+  headingLabel.textContent = tab.headings.length > MAX_TOC_HEADINGS ? '目次（先頭1,000件）' : '目次';
+
+  const ul = document.createElement('ul');
+  ul.className = 'toc-list';
+  const buttons = [];
+  for (let i = 0; i < headings.length; i++) {
+    const h = headings[i];
+    const level = Number(h.tagName.slice(1));
+    const li = document.createElement('li');
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = `toc-btn level-${level}`;
+    btn.dataset.targetId = h.id;
+    btn.textContent = (h.textContent || '').trim();
+    btn.addEventListener('click', () => {
+      scrollMainToElement(h, true);
+      setActiveId(h.id);
+    });
+    li.appendChild(btn);
+    ul.appendChild(li);
+    buttons.push(btn);
+    if ((i + 1) % 128 === 0) {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      if (!isCurrent()) return;
+    }
+  }
+  if (!isCurrent()) return;
+  tocStickyEl.append(headingLabel, ul);
+  tocRailEl.classList.add('has-toc');
+
+  const buttonsById = new Map(buttons.map((btn) => [btn.dataset.targetId, btn]));
+  let activeButton = null;
+  const setActiveId = (activeId) => {
+    const next = buttonsById.get(activeId);
+    if (activeButton === next) return;
+    activeButton?.classList.remove('is-active');
+    next?.classList.add('is-active');
+    activeButton = next;
+  };
+
+  let scrollFrame = 0;
+  let positions = null;
+  let positionsBuilding = false;
+  let positionsVersion = 0;
+  const buildPositions = async () => {
+    if (positionsBuilding || !isCurrent()) return;
+    positionsBuilding = true;
+    const version = positionsVersion;
+    const next = [];
+    const scrollerTop = mainScrollEl.getBoundingClientRect().top;
+    for (let i = 0; i < headings.length; i++) {
+      const h = headings[i];
+      const rect = h.getBoundingClientRect();
+      if (rect.width || rect.height) {
+        next.push({ id: h.id, top: rect.top - scrollerTop + mainScrollEl.scrollTop });
+      }
+      if ((i + 1) % 128 === 0) {
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        if (!isCurrent() || version !== positionsVersion) {
+          positionsBuilding = false;
+          if (isCurrent()) onScroll();
+          return;
+        }
+      }
+    }
+    if (!isCurrent() || version !== positionsVersion) {
+      positionsBuilding = false;
+      if (isCurrent()) onScroll();
+      return;
+    }
+    next.sort((a, b) => a.top - b.top);
+    positions = next;
+    positionsBuilding = false;
+    onScroll();
+  };
+  const onScroll = () => {
+    if (scrollFrame) return;
+    scrollFrame = requestAnimationFrame(() => {
+      scrollFrame = 0;
+      if (!isCurrent()) return;
+      const scrollTop = mainScrollEl.scrollTop;
+      if (!positions) {
+        if (!positionsBuilding) void buildPositions();
+        return;
+      }
+      if (scrollTop < 24 || !positions.length) {
+        setActiveId(positions[0]?.id || headings[0].id);
+        return;
+      }
+      let low = 0;
+      let high = positions.length;
+      while (low < high) {
+        const mid = (low + high) >>> 1;
+        if (positions[mid].top <= scrollTop + 96) low = mid + 1;
+        else high = mid;
+      }
+      setActiveId(positions[Math.max(0, low - 1)].id);
+    });
+  };
+  const invalidate = () => {
+    positionsVersion++;
+    positions = null;
+    onScroll();
+  };
+  const resizeObserver = new ResizeObserver(invalidate);
+  resizeObserver.observe(mainScrollEl);
+  resizeObserver.observe(tab.panelEl);
+  tab.panelEl.addEventListener('load', invalidate, true);
+  tab.panelEl.addEventListener('toggle', invalidate, true);
+  mainScrollEl.addEventListener('scroll', onScroll, { passive: true });
+  onScroll();
+
+  cleanupScrollSpy = () => {
+    positionsVersion++;
+    positionsBuilding = false;
+    resizeObserver.disconnect();
+    tab.panelEl.removeEventListener('load', invalidate, true);
+    tab.panelEl.removeEventListener('toggle', invalidate, true);
+    mainScrollEl.removeEventListener('scroll', onScroll);
+    cancelAnimationFrame(scrollFrame);
+  };
+}
   clearToc();
   if (!tab || tab.previewSuppressed) return;
   if (tab.isEditing && tab.kind === 'markdown') {

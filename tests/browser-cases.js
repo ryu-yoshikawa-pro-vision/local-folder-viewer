@@ -804,6 +804,11 @@ const regressionCases = {
     scroll.parentNode.insertBefore(sentinel, scroll);
     window.__lfvFocusTest = { sentinel, scroll };
   },
+  toc_large_render_completes: async () => {
+    await t.ws([t.entry('README.md', '# Heading\\n\\n'.repeat(1200))]);
+    await t.until(() => tocStickyEl.querySelectorAll('.toc-btn').length === 1000);
+    t.assert(tocStickyEl.textContent.includes('先頭1,000件'), 'large TOC truncation label missing');
+  },
   toc_cache_reuse: async () => {
     await t.ws([t.entry('README.md', '# One\n\n## Two')]);
     const tab = getActiveTab();
