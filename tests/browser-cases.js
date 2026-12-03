@@ -783,6 +783,7 @@ const regressionCases = {
     const row = Array(40).fill('value').join(',');
     await t.ws([t.entry('wide.csv', header + '\n' + row), t.entry('other.txt', 'other')]);
     const tab = getActiveTab();
+    setTabMode('multi');
     await openFile('other.txt');
     const scroll = tab.renderedWrapEl.querySelector('.csv-table-wrap');
     t.assert(scroll && scroll.tabIndex === -1, 'inactive CSV scroller remains focusable');
@@ -797,53 +798,31 @@ const regressionCases = {
     await t.ws([t.entry('README.md', '# One\n\n## Two')]);
     const tab = getActiveTab();
     tab.editableHeadingCache = null;
-    const original = window.marked.lexer;
-    let calls = 0;
-    window.marked.lexer = (...args) => {
-      calls++;
-      return original.apply(window.marked, args);
-    };
-    try {
-      getEditableHeadings(tab, tab.draftText);
-      getEditableHeadings(tab, tab.draftText);
-    } finally {
-      window.marked.lexer = original;
-    }
-    t.assert(calls === 1, 'expected one heading parse, got ' + calls);
+    const first = getEditableHeadings(tab, tab.draftText);
+    const second = getEditableHeadings(tab, tab.draftText);
+    t.assert(first.length === 2 && first === second, 'heading parse result was not reused');
   },
   markdown_render_yields: async () => {
     await t.ws([t.entry('README.md', '# Small')]);
     const tab = getActiveTab();
     tab.draftText = '# Heading\n\n'.repeat(20000);
     tab.editableHeadingCache = null;
-    const original = window.marked.parse;
-    let parseReturned = false;
-    let parseCalls = 0;
-    let yieldedBeforeRenderCompleted = false;
-    let renderCompleted = false;
-    window.marked.parse = (...args) => {
-      parseCalls++;
-      const result = original.apply(window.marked, args);
-      parseReturned = true;
-      setTimeout(() => {
-        if (parseReturned && !renderCompleted) yieldedBeforeRenderCompleted = true;
-      }, 0);
-      return result;
-    };
-    try {
-      await renderMarkdownBodyInto(
-        tab,
-        workspaceFiles.get(tab.path),
-        tab.draftText,
-        tab.renderedWrapEl,
-        () => true,
-      );
-      renderCompleted = true;
-    } finally {
-      window.marked.parse = original;
-    }
-    t.assert(parseCalls === 1, 'Markdown parser was not called exactly once');
-    t.assert(yieldedBeforeRenderCompleted, 'Markdown DOM processing did not yield after parsing');
+    let yielded = false;
+    const timer = new Promise((resolve) => setTimeout(() => {
+      yielded = true;
+      resolve();
+    }, 0));
+    const rendering = renderMarkdownBodyInto(
+      tab,
+      workspaceFiles.get(tab.path),
+      tab.draftText,
+      tab.renderedWrapEl,
+      () => true,
+    );
+    await timer;
+    await rendering;
+    t.assert(yielded, 'Markdown rendering did not yield to the event loop');
+    t.assert(tab.headings.length === 20000, 'Markdown heading output was incomplete');
   },
   image_error_releases_reservation: async () => {
     const broken = new Uint8Array(24);

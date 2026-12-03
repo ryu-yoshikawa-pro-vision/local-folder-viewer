@@ -193,7 +193,7 @@ export async function renderTabularBodyInto(
       onBudgetFallback();
       return false;
     }
-    let frag = document.createDocumentFragment();
+    const frag = document.createDocumentFragment();
     let chunkCells = 0;
     let chunkStart = performance.now();
     for (let r = renderedRows; r < end; r++) {
@@ -206,11 +206,7 @@ export async function renderTabularBodyInto(
       }
       frag.appendChild(tr);
       chunkCells += colCount;
-      if (chunkCells >= 512 || performance.now() - chunkStart >= 6) {
-        if (!valid()) return false;
-        tbody.appendChild(frag);
-        renderedRows = r + 1;
-        frag = document.createDocumentFragment();
+      if (chunkCells >= 2048 || performance.now() - chunkStart >= 12) {
         await new Promise((resolve) => setTimeout(resolve, 0));
         if (!valid()) return false;
         chunkCells = 0;
