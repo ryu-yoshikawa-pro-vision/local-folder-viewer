@@ -739,6 +739,7 @@ async function applyWorkspaceEntries(rawEntries, fallbackTitle, options = {}) {
   }
 
   syncWorkspaceChrome();
+  await renderTree();
   if (initialPath) await openFile(initialPath);
   else showNotice('表示できるファイルがありません。', true);
   return true;
@@ -880,61 +881,154 @@ function buildTreeDom(
   return frag;
 }
 
+async function buildTreeDomChunked(node, depth, forceExpand, activePath, openTabByPath, generation) {
+  const stack = [{ node, depth, parent: fileTreeEl }];
+  let created = 0;
+  let chunkStart = performance.now();
+  while (stack.length) {
+    if (generation !== treeRenderGeneration) return false;
+    const task = stack.pop();
+    const childTasks = [];
+    for (const dir of task.node.dirs.values()) {
+      const isOpen = forceExpand || expandedDirs.has(dir.key);
+      const group = document.createElement('div');
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'tree-dir-btn';
+      btn.dataset.dirKey = dir.key;
+      btn.setAttribute('aria-expanded', String(isOpen));
+      btn.style.paddingLeft = `${14 + task.depth * 14}px`;
+      btn.innerHTML = `${isOpen ? ICON_CHEVRON_D : ICON_CHEVRON_R}${iconSvg(isOpen ? 'folder' : 'folderClosed', 'tree-icon')}<span class="tree-name"></span>`;
+      btn.querySelector('.tree-name').textContent = dir.name;
+      treeDirButtons.set(dir.key, btn);
+      group.appendChild(btn);
+      task.parent.appendChild(group);
+      if (isOpen) childTasks.push({ node: dir, depth: task.depth + 1, parent: group });
+      created++;
+      if (created % 256 === 0 || performance.now() - chunkStart >= 8) {
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        if (generation !== treeRenderGeneration) return false;
+        chunkStart = performance.now();
+      }
+    }
+    for (const file of task.node.files) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'tree-file-btn';
+      btn.dataset.filePath = file.path;
+      btn.style.paddingLeft = `${14 + task.depth * 14 + 20}px`;
+      btn.innerHTML = `${getFileIconSvg(file.ext)}<span class="tree-name"></span>`;
+      btn.querySelector('.tree-name').textContent = file.name;
+      updateTreeFileState(btn, activePath, openTabByPath);
+      treeFileButtons.set(file.path, btn);
+      task.parent.appendChild(btn);
+      created++;
+      if (created % 256 === 0 || performance.now() - chunkStart >= 8) {
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        if (generation !== treeRenderGeneration) return false;
+        chunkStart = performance.now();
+      }
+    }
+    for (let i = childTasks.length - 1; i >= 0; i--) stack.push(childTasks[i]);
+  }
+  return generation === treeRenderGeneration;
+}
+
 let renderedTreeWorkspace = null;
 let renderedTreeKey = '';
+let treeRenderGeneration = 0;
+let treeRenderPending = false;
+let pendingTreeWorkspace = null;
+let pendingTreeKey = '';
+let treeRenderPromise = Promise.resolve();
 
 function renderTree() {
   const q = filterQuery.trim().toLowerCase();
   const key = JSON.stringify([q, q ? 0 : treeRevision]);
-  const activePath = getActiveTab()?.path;
-  const byPath = new Map(openTabs.map((tab) => [tab.path, tab]));
-  const nextPaths = new Set(byPath.keys());
-  if (renderedTreeWorkspace === workspaceFiles && renderedTreeKey === key) {
-    for (const path of new Set([...previousTreePaths, ...nextPaths])) {
-      const btn = treeFileButtons.get(path);
-      if (btn) updateTreeFileState(btn, activePath, byPath);
+  if (treeRenderPending && pendingTreeWorkspace === workspaceFiles && pendingTreeKey === key)
+    return treeRenderPromise;
+  treeRenderPromise = renderTreeInternal(q, key);
+  return treeRenderPromise;
+}
+
+async function renderTreeInternal(q, key) {
+  const generation = ++treeRenderGeneration;
+  treeRenderPending = true;
+  pendingTreeWorkspace = workspaceFiles;
+  pendingTreeKey = key;
+  try {
+    const activePath = getActiveTab()?.path;
+    const byPath = new Map(openTabs.map((tab) => [tab.path, tab]));
+    const nextPaths = new Set(byPath.keys());
+    if (renderedTreeWorkspace === workspaceFiles && renderedTreeKey === key) {
+      for (const path of new Set([...previousTreePaths, ...nextPaths])) {
+        const btn = treeFileButtons.get(path);
+        if (btn) updateTreeFileState(btn, activePath, byPath);
+      }
+      previousTreePaths = nextPaths;
+      treeRenderPending = false;
+      pendingTreeWorkspace = null;
+      pendingTreeKey = '';
+      return;
     }
-    previousTreePaths = nextPaths;
-    return;
-  }
-  previousTreePaths = nextPaths;
-  treeFileButtons.clear();
-  treeDirButtons.clear();
-  const focused = document.activeElement;
-  const focusedButton = focused instanceof HTMLElement && fileTreeEl.contains(focused) ? focused : null;
-  const focusedPath = focusedButton?.dataset.filePath;
-  const focusedDir = focusedButton?.dataset.dirKey;
-  renderedTreeWorkspace = workspaceFiles;
-  renderedTreeKey = key;
-  fileTreeEl.textContent = '';
-  if (workspaceFiles.size === 0) {
-    const p = document.createElement('p');
-    p.className = 'tree-empty';
-    p.textContent = 'フォルダを読み込むと、ファイル一覧がここに表示されます。';
-    fileTreeEl.appendChild(p);
-    return;
-  }
 
-  const matched = [];
-  if (q) {
-    for (const { path, lower } of workspaceSearchPaths) {
-      if (lower.includes(q)) matched.push(path);
+    treeFileButtons.clear();
+    treeDirButtons.clear();
+    const focused = document.activeElement;
+    const focusedButton = focused instanceof HTMLElement && fileTreeEl.contains(focused) ? focused : null;
+    const focusedPath = focusedButton?.dataset.filePath;
+    const focusedDir = focusedButton?.dataset.dirKey;
+    fileTreeEl.textContent = '';
+
+    if (workspaceFiles.size === 0) {
+      const p = document.createElement('p');
+      p.className = 'tree-empty';
+      p.textContent = 'フォルダを読み込むと、ファイル一覧がここに表示されます。';
+      fileTreeEl.appendChild(p);
+    } else {
+      const matched = [];
+      if (q) {
+        for (const { path, lower } of workspaceSearchPaths) {
+          if (lower.includes(q)) matched.push(path);
+        }
+      }
+      if (q && matched.length === 0) {
+        const p = document.createElement('p');
+        p.className = 'tree-empty';
+        p.textContent = '一致するファイルがありません。';
+        fileTreeEl.appendChild(p);
+      } else {
+        const tree = q ? buildTreeModel(matched) : workspaceTree;
+        const count = q ? matched.length : workspaceFiles.size;
+        if (count > 1000) {
+          if (!(await buildTreeDomChunked(tree, 0, q.length > 0, activePath, byPath, generation))) return;
+        } else {
+          fileTreeEl.appendChild(buildTreeDom(tree, 0, q.length > 0, activePath, byPath));
+        }
+      }
     }
-  }
 
-  if (q && matched.length === 0) {
-    const p = document.createElement('p');
-    p.className = 'tree-empty';
-    p.textContent = '一致するファイルがありません。';
-    fileTreeEl.appendChild(p);
-    return;
-  }
-
-  const tree = q ? buildTreeModel(matched) : workspaceTree;
-  fileTreeEl.appendChild(buildTreeDom(tree, 0, q.length > 0, activePath, byPath));
-  if (focusedPath || focusedDir) {
-    const replacement = focusedPath ? treeFileButtons.get(focusedPath) : treeDirButtons.get(focusedDir);
-    replacement?.focus({ preventScroll: true });
+    if (generation !== treeRenderGeneration) return;
+    const currentActivePath = getActiveTab()?.path;
+    const currentByPath = new Map(openTabs.map((tab) => [tab.path, tab]));
+    for (const btn of treeFileButtons.values()) updateTreeFileState(btn, currentActivePath, currentByPath);
+    previousTreePaths = new Set(currentByPath.keys());
+    renderedTreeWorkspace = workspaceFiles;
+    renderedTreeKey = key;
+    if (focusedPath || focusedDir) {
+      const replacement = focusedPath ? treeFileButtons.get(focusedPath) : treeDirButtons.get(focusedDir);
+      replacement?.focus({ preventScroll: true });
+    }
+    treeRenderPending = false;
+    pendingTreeWorkspace = null;
+    pendingTreeKey = '';
+  } catch (err) {
+    if (generation === treeRenderGeneration) {
+      treeRenderPending = false;
+      pendingTreeWorkspace = null;
+      pendingTreeKey = '';
+      showNotice(`ファイル一覧を描画できません: ${err.message}`);
+    }
   }
 }
 
@@ -949,6 +1043,10 @@ function updateTreeDirectory(btn) {
   let node = workspaceTree;
   for (const part of parts) node = node?.dirs.get(part);
   if (!node) {
+    renderTree();
+    return;
+  }
+  if (node.files.length + node.dirs.size > 1000) {
     renderTree();
     return;
   }
