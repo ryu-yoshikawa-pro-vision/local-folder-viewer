@@ -808,10 +808,12 @@ const regressionCases = {
     tab.draftText = '# Heading\n\n'.repeat(20000);
     tab.editableHeadingCache = null;
     let yielded = false;
-    const timer = new Promise((resolve) => setTimeout(() => {
-      yielded = true;
-      resolve();
-    }, 0));
+    const timer = new Promise((resolve) =>
+      setTimeout(() => {
+        yielded = true;
+        resolve();
+      }, 0),
+    );
     const rendering = renderMarkdownBodyInto(
       tab,
       workspaceFiles.get(tab.path),
