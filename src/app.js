@@ -1777,8 +1777,14 @@ async function renderMarkdownBodyInto(tab, entry, text, container, isCurrent) {
     if (!isCurrent()) return;
   }
   let tagCount = 0;
+  let tagScanStart = performance.now();
   for (let pos = rawHtml.indexOf('<'); pos >= 0; pos = rawHtml.indexOf('<', pos + 1)) {
     if (++tagCount > MAX_MARKDOWN_NODES * 2) break;
+    if (tagCount % 4096 === 0 && performance.now() - tagScanStart >= 8) {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      if (!isCurrent()) return;
+      tagScanStart = performance.now();
+    }
   }
   if (tagCount > MAX_MARKDOWN_NODES * 2 || rawHtml.length > MAX_TEXT_BYTES) {
     const note = document.createElement('p');
@@ -1872,6 +1878,8 @@ async function renderMarkdownBodyInto(tab, entry, text, container, isCurrent) {
     return;
   }
   const imageSources = new Map();
+  let sanitizeWorkStart = performance.now();
+  let sanitizedIndex = 0;
   for (const el of sanitizedElements) {
     const language =
       el.localName === 'code'
@@ -1883,25 +1891,44 @@ async function renderMarkdownBodyInto(tab, entry, text, container, isCurrent) {
       imageSources.set(el, el.getAttribute('src') || '');
       el.removeAttribute('src');
     }
+    if (++sanitizedIndex % 256 === 0 && performance.now() - sanitizeWorkStart >= 8) {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      if (!isCurrent()) return;
+      sanitizeWorkStart = performance.now();
+    }
   }
   article.appendChild(cleanHtml);
   frag.appendChild(article);
 
   // 1. Wrap every <table> in <div class="table-wrap">
-  for (const table of Array.from(article.querySelectorAll('table'))) {
+  let tableWorkStart = performance.now();
+  let tableIndex = 0;
+  for (const table of article.querySelectorAll('table')) {
     const wrap = document.createElement('div');
     wrap.className = 'table-wrap';
     table.parentNode.insertBefore(wrap, table);
     wrap.appendChild(table);
+    if (++tableIndex % 64 === 0 && performance.now() - tableWorkStart >= 8) {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      if (!isCurrent()) return;
+      tableWorkStart = performance.now();
+    }
   }
 
   // 2. Ensure only disabled checkboxes remain among <input> elements
-  for (const input of Array.from(article.querySelectorAll('input'))) {
+  let inputWorkStart = performance.now();
+  let inputIndex = 0;
+  for (const input of article.querySelectorAll('input')) {
     if ((input.getAttribute('type') || '').toLowerCase() !== 'checkbox') {
       input.remove();
     } else {
       input.disabled = true;
       input.setAttribute('disabled', '');
+    }
+    if (++inputIndex % 128 === 0 && performance.now() - inputWorkStart >= 8) {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      if (!isCurrent()) return;
+      inputWorkStart = performance.now();
     }
   }
 

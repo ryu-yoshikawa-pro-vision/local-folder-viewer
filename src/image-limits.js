@@ -99,8 +99,9 @@ function avifPixels(bytes, view, matches) {
   for (let pos = 16; pos + 4 <= ftypSize; pos += 4)
     brands.push(String.fromCharCode(...bytes.subarray(pos, pos + 4)));
   if (brands.includes('avis') || !brands.includes('avif')) return null;
+  let maxPixels = 0;
   function scan(start, end, depth) {
-    if (depth > 4) return null;
+    if (depth > 4) return false;
     for (let pos = start; pos + 8 <= end;) {
       let size = view.getUint32(pos);
       const type = String.fromCharCode(bytes[pos + 4], bytes[pos + 5], bytes[pos + 6], bytes[pos + 7]);
@@ -116,21 +117,20 @@ function avifPixels(bytes, view, matches) {
       const boxEnd = pos + size,
         dataStart = pos + header;
       if (type === 'ispe') {
-        if (size < header + 12) return null;
-        return pixels(view.getUint32(dataStart + 4), view.getUint32(dataStart + 8));
-      }
-      if (type === 'meta' && size >= header + 4) {
-        const result = scan(dataStart + 4, boxEnd, depth + 1);
-        if (result !== null) return result;
+        if (size < header + 12) return false;
+        const value = pixels(view.getUint32(dataStart + 4), view.getUint32(dataStart + 8));
+        if (value === null) return false;
+        maxPixels = Math.max(maxPixels, value);
+      } else if (type === 'meta' && size >= header + 4) {
+        if (!scan(dataStart + 4, boxEnd, depth + 1)) return false;
       } else if (type === 'iprp' || type === 'ipco') {
-        const result = scan(dataStart, boxEnd, depth + 1);
-        if (result !== null) return result;
+        if (!scan(dataStart, boxEnd, depth + 1)) return false;
       }
       pos = boxEnd;
     }
-    return null;
+    return true;
   }
-  return scan(0, bytes.length, 0);
+  return scan(0, bytes.length, 0) && maxPixels > 0 ? maxPixels : null;
 }
 function svgPixels(bytes) {
   let source;
@@ -148,14 +148,14 @@ function svgPixels(bytes) {
   let elements = 0;
   const tagPattern = /<([a-z][\w:-]*)\b/gi;
   while (tagPattern.exec(source)) if (++elements > 10000) return null;
-  if (/\bon[a-z]+\s*=|\b(?:href|xlink:href)\s*=\s*["'](?!#)|url\(\s*["']?(?!#)/i.test(source)) return null;
+  if (/\bon[a-z]+\s*=|\b(?:href|xlink:href)\s*=\s*["'](?!#)|url\(\s*["']?(?!#)|@import\b/i.test(source)) return null;
   const attribute = (name) => {
     const match = root[1].match(new RegExp('(?:^|\\s)' + name + '\\s*=\\s*[\'"]([^\'"]+)[\'"]', 'i'));
     return match ? match[1].trim() : null;
   };
   const length = (value) => {
     if (!value) return null;
-    const match = value.match(/^([+]?(?:\d+(?:\.\d*)?|\.\d+))(px|pt|pc|in|cm|mm|q)?$/i);
+    const match = value.match(/^([+]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?)(px|pt|pc|in|cm|mm|q)?$/i);
     if (!match) return null;
     const factors = { px: 1, pt: 96 / 72, pc: 16, in: 96, cm: 96 / 2.54, mm: 96 / 25.4, q: 96 / 101.6 };
     return Math.ceil(Number(match[1]) * (factors[(match[2] || 'px').toLowerCase()] || 1));
