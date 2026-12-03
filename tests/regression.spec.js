@@ -26,7 +26,9 @@ for (const name of cases) {
     await page.evaluate((enabled) => {
       window.__lfvPerfStrict = enabled;
     }, strict);
-    const cdp = ['performance_profile', 'memory_lifecycle'].includes(name) ? await page.context().newCDPSession(page) : null;
+    const cdp = ['performance_profile', 'memory_lifecycle'].includes(name)
+      ? await page.context().newCDPSession(page)
+      : null;
     const logMemory = async (label) => {
       if (!cdp) return;
       await cdp.send('HeapProfiler.collectGarbage');
@@ -87,9 +89,15 @@ for (const name of cases) {
         }
         try {
           const { detachedNodes } = await cdp.send('DOM.getDetachedDomNodes');
-          console.log('LFV_PERF detached=' + JSON.stringify(detachedNodes.map(({treeNode, retainedNodeIds}) => ({
-            name: treeNode.nodeName, retained: retainedNodeIds.length,
-          }))));
+          console.log(
+            'LFV_PERF detached=' +
+              JSON.stringify(
+                detachedNodes.map(({ treeNode, retainedNodeIds }) => ({
+                  name: treeNode.nodeName,
+                  retained: retainedNodeIds.length,
+                })),
+              ),
+          );
         } catch (error) {
           console.log('LFV_PERF detached-unavailable=' + error.message);
         }

@@ -1089,10 +1089,11 @@ const regressionCases = {
     );
   },
   image_reload_aggregate_limit: async () => {
-    const source = '<svg xmlns="http://www.w3.org/2000/svg" width="4000" height="4000"><rect width="4000" height="4000" fill="red"/></svg>';
-    const first = t.file(source, {name:'a.svg'});
-    const second = t.file(source, {name:'b.svg'});
-    await t.ws([first.entry, second.entry], {writable:true});
+    const source =
+      '<svg xmlns="http://www.w3.org/2000/svg" width="4000" height="4000"><rect width="4000" height="4000" fill="red"/></svg>';
+    const first = t.file(source, { name: 'a.svg' });
+    const second = t.file(source, { name: 'b.svg' });
+    await t.ws([first.entry, second.entry], { writable: true });
     await openFile('b.svg');
     const old = getActiveTab();
     await t.until(() => old.bodyEl.querySelector('img')?.naturalWidth === 4000);
@@ -1100,7 +1101,10 @@ const regressionCases = {
     await reloadTab(old);
     const replacement = getActiveTab();
     await t.until(() => replacement.bodyEl.querySelector('img')?.naturalWidth === 4000);
-    t.assert(old.disposed && totalReservedImagePixels === MAX_TOTAL_IMAGE_PIXELS && imagePixelReservations.size === 2, 'reload lost image at aggregate limit');
+    t.assert(
+      old.disposed && totalReservedImagePixels === MAX_TOTAL_IMAGE_PIXELS && imagePixelReservations.size === 2,
+      'reload lost image at aggregate limit',
+    );
   },
   resource_lifecycle: async () => {
     const pixel = Uint8Array.from(
@@ -1161,7 +1165,10 @@ const regressionCases = {
         t.ws([t.entry('a.md', markdown), t.entry('b.csv', csv), t.entry('a.txt', 'sample')]),
       );
       const csvMs = await measure('csv-render', () => openFile('b.csv'));
-      t.assert(csvMs < (window.__lfvPerfStrict ? 350 : 500), 'CSV initial render exceeded budget: ' + csvMs.toFixed(1) + 'ms');
+      t.assert(
+        csvMs < (window.__lfvPerfStrict ? 350 : 500),
+        'CSV initial render exceeded budget: ' + csvMs.toFixed(1) + 'ms',
+      );
       const csvTable = getActiveTab().renderedWrapEl.querySelector('table');
       const more = getActiveTab().renderedWrapEl.querySelector('.csv-more-bar button');
       const rowsBefore = csvTable.tBodies[0].rows.length;
@@ -1169,9 +1176,15 @@ const regressionCases = {
         more.click();
         await t.until(() => csvTable.tBodies[0].rows.length > rowsBefore);
       });
-      t.assert(csvBatchMs < (window.__lfvPerfStrict ? 350 : 500), 'CSV batch exceeded budget: ' + csvBatchMs.toFixed(1) + 'ms');
+      t.assert(
+        csvBatchMs < (window.__lfvPerfStrict ? 350 : 500),
+        'CSV batch exceeded budget: ' + csvBatchMs.toFixed(1) + 'ms',
+      );
       const switchMs = await measure('multi-tab-switch', () => openFile('a.md'));
-      t.assert(switchMs < (window.__lfvPerfStrict ? 300 : 500), 'tab switch exceeded budget: ' + switchMs.toFixed(1) + 'ms');
+      t.assert(
+        switchMs < (window.__lfvPerfStrict ? 300 : 500),
+        'tab switch exceeded budget: ' + switchMs.toFixed(1) + 'ms',
+      );
       await measure('markdown-scroll', () => {
         mainScrollEl.scrollTop = mainScrollEl.scrollHeight;
       });
@@ -1190,14 +1203,18 @@ const regressionCases = {
         'closed previews retained',
       );
       const maxLongTask = Math.max(0, ...longTasks);
-      t.assert(maxLongTask < (window.__lfvPerfStrict ? 300 : 750), 'long task exceeded budget: ' + maxLongTask.toFixed(1) + 'ms');
+      t.assert(
+        maxLongTask < (window.__lfvPerfStrict ? 300 : 750),
+        'long task exceeded budget: ' + maxLongTask.toFixed(1) + 'ms',
+      );
       console.log('LFV_PERF longtasks=' + longTasks.length + ' max=' + maxLongTask.toFixed(1) + 'ms');
     } finally {
       observer.disconnect();
     }
   },
   full_csv_performance: async () => {
-    const frames = () => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    const frames = () =>
+      new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
     const measure = async (name, action) => {
       const start = performance.now();
       await action();
@@ -1211,7 +1228,10 @@ const regressionCases = {
     await openFile('b.csv');
     const tab = getActiveTab();
     await measure('fill', () => t.fillCsv(tab));
-    t.assert(tab.renderedWrapEl.querySelectorAll('td,th').length === MAX_TABLE_CELLS, 'full table incomplete');
+    t.assert(
+      tab.renderedWrapEl.querySelectorAll('td,th').length === MAX_TABLE_CELLS,
+      'full table incomplete',
+    );
     const away = await measure('switch-away', () => openFile('a.txt'));
     const back = await measure('switch-back', () => openFile('b.csv'));
     const scroll = await measure('scroll', () => {
@@ -1238,7 +1258,13 @@ const regressionCases = {
     closeAllTabsInternal();
     syncWorkspaceChrome();
     await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
-    t.assert(tabPanelsEl.children.length === 0 && availablePreviewElements(null) === MAX_PREVIEW_ELEMENTS && totalReservedImagePixels === 0 && pendingReadBytes === 0, 'lifecycle resources retained');
+    t.assert(
+      tabPanelsEl.children.length === 0 &&
+        availablePreviewElements(null) === MAX_PREVIEW_ELEMENTS &&
+        totalReservedImagePixels === 0 &&
+        pendingReadBytes === 0,
+      'lifecycle resources retained',
+    );
   },
   image_pixel_budget: async () => {
     const png = Uint8Array.from(
