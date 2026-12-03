@@ -148,7 +148,8 @@ function svgPixels(bytes) {
   let elements = 0;
   const tagPattern = /<([a-z][\w:-]*)\b/gi;
   while (tagPattern.exec(source)) if (++elements > 10000) return null;
-  if (/\bon[a-z]+\s*=|\b(?:href|xlink:href)\s*=\s*["'](?!#)|url\(\s*["']?(?!#)|@import\b/i.test(source)) return null;
+  if (/\bon[a-z]+\s*=|\b(?:href|xlink:href)\s*=\s*["'](?!#)|url\(\s*["']?(?!#)|@import\b/i.test(source))
+    return null;
   const attribute = (name) => {
     const match = root[1].match(new RegExp('(?:^|\\s)' + name + '\\s*=\\s*[\'"]([^\'"]+)[\'"]', 'i'));
     return match ? match[1].trim() : null;
