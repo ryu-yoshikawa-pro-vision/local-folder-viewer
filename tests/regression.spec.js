@@ -60,6 +60,21 @@ for (const name of cases) {
       console.log('LFV_PERF metrics=' + label + ' ' + JSON.stringify({ ...snapshot, connectedElements }));
     };
     if (cdp) await cdp.send('Performance.enable');
+    const csvCdp = name === 'full_csv_performance' ? await page.context().newCDPSession(page) : null;
+    if (csvCdp) {
+      await csvCdp.send('Performance.enable');
+      let previous;
+      await page.exposeFunction('__lfvPerfMetrics', async (label) => {
+        const { metrics } = await csvCdp.send('Performance.getMetrics');
+        const values = Object.fromEntries(metrics.map(({ name, value }) => [name, value]));
+        const fields = ['ScriptDuration', 'LayoutDuration', 'RecalcStyleDuration', 'TaskDuration'];
+        if (previous) {
+          const delta = Object.fromEntries(fields.map((field) => [field, Math.round((values[field] - previous[field]) * 1000)]));
+          console.log('LFV_PERF full-csv-cdp=' + label + ' ' + JSON.stringify(delta));
+        }
+        previous = values;
+      });
+    }
     await logMemory('before');
     const runCase = () =>
       page.evaluate(async (caseName) => {
@@ -120,6 +135,7 @@ for (const name of cases) {
       }
       await cdp.detach();
     }
+    if (csvCdp) await csvCdp.detach();
     expect(errors).toEqual([]);
     // startup_csp intentionally attempts a blocked fetch; CSP must prevent a network request.
     expect(outgoing).toEqual([]);

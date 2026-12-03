@@ -1,5 +1,6 @@
 // Bound metadata loops independently of the encoded file-size limit.
 const MAX_METADATA_RECORDS = 100000;
+const MAX_SVG_SOURCE_CHARS = 1024 * 1024;
 
 function pngPixels(bytes, view, matches) {
   if (
@@ -205,7 +206,7 @@ function svgPixels(bytes) {
   // XML parsing is performed in a detached document. Never mount the parsed SVG.
   // CSS and external resources can change intrinsic sizing; refuse these when sizing is not provable.
   if (
-    source.length > 1024 * 1024 ||
+    source.length > MAX_SVG_SOURCE_CHARS ||
     /<!DOCTYPE|<!ENTITY|<\?xml-stylesheet/i.test(source) ||
     typeof DOMParser === 'undefined'
   )
@@ -222,6 +223,9 @@ function svgPixels(bytes) {
   if (elements.length > 10000) return null;
   const ids = new Map();
   const uses = [];
+  const gradients = [];
+  const geometryLength = (el) => (el.getAttribute('d')?.length || 0) + (el.getAttribute('points')?.length || 0);
+  let expandedGeometry = 0;
   const safeStyle =
     /^(fill|fill-opacity|fill-rule|stroke|stroke-width|stroke-opacity|stroke-linecap|stroke-linejoin|stroke-miterlimit|stroke-dasharray|stroke-dashoffset|opacity|color|stop-color|stop-opacity|font-family|font-size|font-weight|font-style|text-anchor|display|visibility)$/i;
   for (const el of elements) {
@@ -238,6 +242,8 @@ function svgPixels(bytes) {
       ids.set(id, el);
     }
     if (el.localName === 'use') uses.push(el);
+    if (['linearGradient', 'radialGradient'].includes(el.localName)) gradients.push(el);
+    expandedGeometry += geometryLength(el);
     for (const attr of el.attributes) {
       if (
         /^on/i.test(attr.localName) ||
@@ -260,15 +266,40 @@ function svgPixels(bytes) {
       }
     }
   }
-  // Bound the expanded DOM for local, nonrecursive use references.
+  const localTarget = (el) => {
+    const href = el.getAttribute('href') || el.getAttributeNS('http://www.w3.org/1999/xlink', 'href');
+    return href?.startsWith('#') ? ids.get(href.slice(1)) : null;
+  };
+  // Reject cycles and excessive gradient inheritance; do not expand an arbitrary reference graph.
+  for (const gradient of gradients) {
+    const seen = new Set([gradient]);
+    let current = gradient;
+    while (current.hasAttribute('href') || current.hasAttributeNS('http://www.w3.org/1999/xlink', 'href')) {
+      current = localTarget(current);
+      if (!current || !['linearGradient', 'radialGradient'].includes(current.localName) || seen.has(current) || seen.size >= 64)
+        return null;
+      seen.add(current);
+    }
+  }
+  // Repeated use of a single long path can be expensive even with few elements.
+  // Apply the existing source-length limit to expanded path/point attributes too.
   let expanded = elements.length;
+  const costs = new Map();
   for (const use of uses) {
-    const href = use.getAttribute('href') || use.getAttributeNS('http://www.w3.org/1999/xlink', 'href');
-    const target = href?.startsWith('#') ? ids.get(href.slice(1)) : null;
-    if (!target || target.localName === 'use' || target.querySelector('use') || target.contains(use))
-      return null;
-    expanded += 1 + target.getElementsByTagName('*').length;
-    if (expanded > 10000) return null;
+    const target = localTarget(use);
+    if (!target || target.localName === 'use' || target.contains(use)) return null;
+    let cost = costs.get(target);
+    if (!cost) {
+      const children = target.getElementsByTagName('*');
+      if (target.querySelector('use')) return null;
+      let geometry = geometryLength(target);
+      for (const child of children) geometry += geometryLength(child);
+      cost = { elements: 1 + children.length, geometry };
+      costs.set(target, cost);
+    }
+    expanded += cost.elements;
+    expandedGeometry += cost.geometry;
+    if (expanded > 10000 || expandedGeometry > MAX_SVG_SOURCE_CHARS) return null;
   }
   const length = (value) => {
     if (!value) return null;

@@ -948,7 +948,15 @@ function buildTreeDom(
   return frag;
 }
 
-async function buildTreeDomChunked(node, depth, forceExpand, activePath, openTabByPath, generation, destination = fileTreeEl) {
+async function buildTreeDomChunked(
+  node,
+  depth,
+  forceExpand,
+  activePath,
+  openTabByPath,
+  generation,
+  destination = fileTreeEl,
+) {
   const fragment = document.createDocumentFragment();
   const stack = [{ node, depth, parent: fragment }];
   let created = 0;
@@ -1126,7 +1134,8 @@ function updateTreeDirectory(btn) {
     renderedTreeKey = '';
     treeRenderPromise = (async () => {
       try {
-        if (!(await buildTreeDomChunked(node, parts.length, false, activePath, byPath, generation, group))) return;
+        if (!(await buildTreeDomChunked(node, parts.length, false, activePath, byPath, generation, group)))
+          return;
         if (generation !== treeRenderGeneration) return;
         const currentByPath = new Map(openTabs.map((tab) => [tab.path, tab]));
         for (const path of new Set([...previousTreePaths, ...byPath.keys(), ...currentByPath.keys()])) {
@@ -1869,11 +1878,9 @@ async function attachMarkdownImage(tab, entry, img, src, isCurrent) {
     const reservation = file?.size ?? imgEntry.size ?? MAX_FILE_BYTES;
     assertSize(reservation, MAX_FILE_BYTES, '画像サイズ');
     // Markdown images are hydrated only after the initial file reservation has been returned.
-    if (pendingReadBytes + reservation > MAX_TAB_BYTES) {
-      await waitForLoadCapacity(
-        () => pendingReadBytes + reservation <= MAX_TAB_BYTES,
-        imageSignal,
-      );
+    while (pendingReadBytes + reservation > MAX_TAB_BYTES) {
+      await waitForLoadCapacity(() => pendingReadBytes + reservation <= MAX_TAB_BYTES, imageSignal);
+      if (!isCurrent()) return;
     }
     if (!isCurrent()) return;
     assertSize(pendingReadBytes + reservation, MAX_TAB_BYTES, '同時読み込みサイズ');
@@ -1918,6 +1925,7 @@ async function renderMarkdownBodyInto(tab, entry, text, container, isCurrent, pr
       note.className = 'subtle-note';
       note.textContent = 'プレビュー更新中のためソースを表示しています。';
       container.replaceChildren(note, buildSourceCodeBlock(source, source.length, '').frag);
+      releaseTabImages(tab);
       tab.headings = [];
       releasePreviewElements(tab);
       if (tab.id === activeTabId) clearToc();
@@ -2406,24 +2414,24 @@ async function renderEditableTabView(tab) {
 
   tab.previewSuppressed = false;
   try {
-  if (tab.kind === 'markdown') {
-    await renderMarkdownBodyInto(tab, entry, text, tab.renderedWrapEl, isCurrent, previousText);
-  } else if (tab.kind === 'tabular') {
-    await renderTabularBodyInto(
-      tab,
-      entry,
-      text,
-      byteLen,
-      tab.renderedWrapEl,
-      () => {
-        setTabPreviewFocus(tab, tab.id === activeTabId && !tab.isEditing);
-        renderEditableTabHeader(tab);
-      },
-      isCurrent,
-    );
-  } else {
-    renderSourceBodyInto(tab, entry, text, byteLen, tab.renderedWrapEl);
-  }
+    if (tab.kind === 'markdown') {
+      await renderMarkdownBodyInto(tab, entry, text, tab.renderedWrapEl, isCurrent, previousText);
+    } else if (tab.kind === 'tabular') {
+      await renderTabularBodyInto(
+        tab,
+        entry,
+        text,
+        byteLen,
+        tab.renderedWrapEl,
+        () => {
+          setTabPreviewFocus(tab, tab.id === activeTabId && !tab.isEditing);
+          renderEditableTabHeader(tab);
+        },
+        isCurrent,
+      );
+    } else {
+      renderSourceBodyInto(tab, entry, text, byteLen, tab.renderedWrapEl);
+    }
   } catch (err) {
     if (!isCurrent()) return false;
     releaseTabImages(tab);
