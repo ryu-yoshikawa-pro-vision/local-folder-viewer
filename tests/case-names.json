@@ -62,5 +62,11 @@
   "image_pixel_budget",
   "tree_model_entry_cap",
   "performance_profile",
-  "inactive_table_width_and_focus"
+  "inactive_table_width_and_focus",
+  "inactive_scroll_focus",
+  "toc_cache_reuse",
+  "markdown_render_yields",
+  "image_error_releases_reservation",
+  "image_reload_reservation",
+  "resource_lifecycle"
 ]

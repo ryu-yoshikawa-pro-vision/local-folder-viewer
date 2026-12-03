@@ -27,7 +27,13 @@ for (const name of cases) {
       await cdp.send('HeapProfiler.collectGarbage');
       const { metrics } = await cdp.send('Performance.getMetrics');
       const values = Object.fromEntries(metrics.map(({ name, value }) => [name, value]));
-      console.log(`LFV_PERF memory=${label} heap=${values.JSHeapUsedSize} nodes=${values.Nodes}`);
+      const names = [
+        'JSHeapUsedSize', 'JSHeapTotalSize', 'Nodes', 'Documents', 'Frames',
+        'LayoutCount', 'RecalcStyleCount', 'ScriptDuration', 'TaskDuration',
+        'LayoutDuration', 'RecalcStyleDuration',
+      ];
+      const snapshot = Object.fromEntries(names.filter((name) => values[name] !== undefined).map((name) => [name, values[name]]));
+      console.log('LFV_PERF metrics=' + label + ' ' + JSON.stringify(snapshot));
     };
     if (cdp) await cdp.send('Performance.enable');
     await logMemory('before');
@@ -38,6 +44,11 @@ for (const name of cases) {
         await window.__lfvRegression[caseName]();
       }, name);
     await runCase();
+    if (name === 'inactive_scroll_focus') {
+      await page.evaluate(() => window.__lfvFocusTest.sentinel.focus());
+      await page.keyboard.press('Tab');
+      expect(await page.evaluate(() => document.activeElement !== window.__lfvFocusTest.scroll)).toBeTruthy();
+    }
     await logMemory('after');
     if (cdp) {
       await runCase();
