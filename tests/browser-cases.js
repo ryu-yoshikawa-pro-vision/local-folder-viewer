@@ -2003,7 +2003,14 @@ const regressionCases = {
       'local image broken',
     );
     t.assert(
-      ![...body.querySelectorAll('a')].some((a) => a.getAttribute('href')?.startsWith('javascript:')),
+      ![...body.querySelectorAll('a')].some((a) => {
+        const href = a.getAttribute('href')?.trim().toLowerCase();
+        return (
+          href?.startsWith('javascript:') ||
+          href?.startsWith('data:') ||
+          href?.startsWith('vbscript:')
+        );
+      }),
       'javascript URL',
     );
     t.assert(body.querySelector('.md-pre-copy'), 'code copy missing');
