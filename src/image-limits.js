@@ -1,3 +1,43 @@
+// Bound metadata loops independently of the encoded file-size limit.
+const MAX_METADATA_RECORDS = 100000;
+
+function pngPixels(bytes, view, matches) {
+  if (bytes.length < 45 || !matches(1, 'PNG') || bytes[0] !== 0x89 ||
+      view.getUint32(4) !== 0x0d0a1a0a || view.getUint32(8) !== 13 || !matches(12, 'IHDR'))
+    return null;
+  const width = view.getUint32(16);
+  const height = view.getUint32(20);
+  let frameCount = 0;
+  let declaredFrames = null;
+  let seenData = false;
+  let records = 0;
+  for (let pos = 8; pos + 12 <= bytes.length;) {
+    if (++records > MAX_METADATA_RECORDS) return null;
+    const size = view.getUint32(pos);
+    const data = pos + 8;
+    if (size > bytes.length - data - 4) return null;
+    if (matches(pos + 4, 'acTL')) {
+      if (declaredFrames !== null || seenData || size !== 8) return null;
+      declaredFrames = view.getUint32(data);
+      if (!declaredFrames) return null;
+    } else if (matches(pos + 4, 'fcTL')) {
+      if (!declaredFrames || size !== 26 || ++frameCount > declaredFrames) return null;
+      const w = view.getUint32(data + 4), h = view.getUint32(data + 8);
+      const x = view.getUint32(data + 12), y = view.getUint32(data + 16);
+      if (!w || !h || x + w > width || y + h > height) return null;
+    } else if (matches(pos + 4, 'IDAT')) {
+      seenData = true;
+    } else if (matches(pos + 4, 'fdAT')) {
+      if (!declaredFrames || !frameCount || !seenData || size < 4) return null;
+    } else if (matches(pos + 4, 'IEND')) {
+      if (size || !seenData || (declaredFrames !== null && declaredFrames !== frameCount)) return null;
+      return pixels(width, height, declaredFrames || 1);
+    }
+    pos = data + size + 4;
+  }
+  return null;
+}
+
 function pixels(width, height, multiplier = 1) {
   const value = width * height * multiplier;
   return Number.isSafeInteger(width) &&
@@ -27,9 +67,11 @@ function gifPixels(bytes, view) {
   let pos = 13;
   if (packed & 0x80) pos += 3 * (1 << ((packed & 7) + 1));
   if (pos > bytes.length) return null;
+  let records = 0;
   let frames = 0,
     ended = false;
   while (pos < bytes.length) {
+    if (++records > MAX_METADATA_RECORDS) return null;
     const marker = bytes[pos++];
     if (marker === 0x3b) {
       ended = true;
@@ -61,7 +103,9 @@ function webpPixels(bytes, view, matches) {
     height = 0,
     animated = false,
     frames = 0;
+  let records = 0;
   for (let pos = 12; pos + 8 <= riffEnd;) {
+    if (++records > MAX_METADATA_RECORDS) return null;
     const type = String.fromCharCode(bytes[pos], bytes[pos + 1], bytes[pos + 2], bytes[pos + 3]);
     const size = view.getUint32(pos + 4, true),
       data = pos + 8;
@@ -95,14 +139,19 @@ function avifPixels(bytes, view, matches) {
   if (bytes.length < 16 || !matches(4, 'ftyp')) return null;
   const ftypSize = view.getUint32(0);
   if (ftypSize < 16 || ftypSize > bytes.length || (ftypSize - 16) % 4 !== 0) return null;
-  const brands = [String.fromCharCode(...bytes.subarray(8, 12))];
-  for (let pos = 16; pos + 4 <= ftypSize; pos += 4)
-    brands.push(String.fromCharCode(...bytes.subarray(pos, pos + 4)));
-  if (brands.includes('avis') || !brands.includes('avif')) return null;
+  if (ftypSize > 16 + MAX_METADATA_RECORDS * 4 || matches(8, 'avis')) return null;
+  let isAvif = matches(8, 'avif');
+  for (let pos = 16; pos + 4 <= ftypSize; pos += 4) {
+    if (matches(pos, 'avis')) return null;
+    if (matches(pos, 'avif')) isAvif = true;
+  }
+  if (!isAvif) return null;
+  let records = 0;
   let maxPixels = 0;
   function scan(start, end, depth) {
     if (depth > 4) return false;
     for (let pos = start; pos + 8 <= end;) {
+      if (++records > MAX_METADATA_RECORDS) return false;
       let size = view.getUint32(pos);
       const type = String.fromCharCode(bytes[pos + 4], bytes[pos + 5], bytes[pos + 6], bytes[pos + 7]);
       let header = 8;
@@ -139,39 +188,35 @@ function svgPixels(bytes) {
   } catch (_) {
     return null;
   }
-  const root = source.match(/<svg\b([^>]*)>/i);
-  if (
-    !root ||
-    /<!DOCTYPE|<!ENTITY|<(?:script|foreignObject|animate|animateMotion|animateTransform|set)\b/i.test(source)
-  )
-    return null;
-  let elements = 0;
-  const tagPattern = /<([a-z][\w:-]*)\b/gi;
-  while (tagPattern.exec(source)) if (++elements > 10000) return null;
-  if (/\bon[a-z]+\s*=|\b(?:href|xlink:href)\s*=\s*["'](?!#)|url\(\s*["']?(?!#)|@import\b/i.test(source))
-    return null;
-  const attribute = (name) => {
-    const match = root[1].match(new RegExp('(?:^|\\s)' + name + '\\s*=\\s*[\'"]([^\'"]+)[\'"]', 'i'));
-    return match ? match[1].trim() : null;
-  };
+  // XML parsing is performed in a detached document. Never mount the parsed SVG.
+  // CSS and external resources can change intrinsic sizing; refuse these when sizing is not provable.
+  if (source.length > 1024 * 1024 || /<!DOCTYPE|<!ENTITY|<\?xml-stylesheet/i.test(source) ||
+      typeof DOMParser === 'undefined') return null;
+  const doc = new DOMParser().parseFromString(source, 'image/svg+xml');
+  const root = doc.documentElement;
+  if (root.localName !== 'svg' || root.namespaceURI !== 'http://www.w3.org/2000/svg' ||
+      doc.getElementsByTagName('parsererror').length) return null;
+  const elements = doc.getElementsByTagName('*');
+  if (elements.length > 10000) return null;
+  for (const el of elements) {
+    if (el.namespaceURI !== root.namespaceURI ||
+        /^(script|foreignObject|animate|animateMotion|animateTransform|set|style|image|feImage)$/i.test(el.localName))
+      return null;
+    for (const attr of el.attributes) {
+      if (/^on/i.test(attr.localName) || attr.localName === 'style' ||
+          (attr.localName === 'href' && !attr.value.startsWith('#')) ||
+          /url\(\s*["']?(?!#)/i.test(attr.value)) return null;
+    }
+  }
   const length = (value) => {
     if (!value) return null;
-    const match = value.match(/^([+]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?)(px|pt|pc|in|cm|mm|q)?$/i);
+    const match = value.trim().match(/^([+]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?)(px|pt|pc|in|cm|mm|q)?$/i);
     if (!match) return null;
     const factors = { px: 1, pt: 96 / 72, pc: 16, in: 96, cm: 96 / 2.54, mm: 96 / 25.4, q: 96 / 101.6 };
     return Math.ceil(Number(match[1]) * (factors[(match[2] || 'px').toLowerCase()] || 1));
   };
-  const viewBox = attribute('viewBox')
-    ?.split(/[\s,]+/)
-    .map(Number);
-  const boxWidth =
-    viewBox?.length === 4 && viewBox.every(Number.isFinite) && viewBox[2] > 0 ? Math.ceil(viewBox[2]) : null;
-  const boxHeight =
-    viewBox?.length === 4 && viewBox.every(Number.isFinite) && viewBox[3] > 0 ? Math.ceil(viewBox[3]) : null;
-  return pixels(
-    length(attribute('width')) || boxWidth || 300,
-    length(attribute('height')) || boxHeight || 150,
-  );
+  // viewBox specifies user coordinates, not intrinsic pixel dimensions.
+  return pixels(length(root.getAttribute('width')), length(root.getAttribute('height')));
 }
 export function rasterImagePixels(bytes, ext) {
   if (!(bytes instanceof Uint8Array) || bytes.length < 2) return null;
@@ -181,8 +226,7 @@ export function rasterImagePixels(bytes, ext) {
     has(offset, ascii.length) && [...ascii].every((ch, i) => bytes[offset + i] === ch.charCodeAt(0));
   if (ext === 'svg') return svgPixels(bytes);
   if (ext === 'avif') return avifPixels(bytes, view, matches);
-  if (ext === 'png' && has(0, 24) && bytes[0] === 0x89 && matches(1, 'PNG') && matches(12, 'IHDR'))
-    return pixels(view.getUint32(16), view.getUint32(20));
+  if (ext === 'png') return pngPixels(bytes, view, matches);
   if (ext === 'gif' && has(0, 10) && matches(0, 'GIF')) return gifPixels(bytes, view);
   if (ext === 'bmp' && has(0, 26) && matches(0, 'BM')) {
     const size = view.getUint32(14, true);

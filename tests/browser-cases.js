@@ -900,6 +900,17 @@ const regressionCases = {
     t.assert(yielded, 'Markdown rendering did not yield to the event loop');
     t.assert(tab.headings.length === 20000, 'Markdown heading output was incomplete');
   },
+  svg_intrinsic_dimensions: async () => {
+    const svg = (attrs, body = '') => new TextEncoder().encode('<svg xmlns="http://www.w3.org/2000/svg" ' + attrs + '>' + body + '</svg>');
+    t.assert(rasterImagePixels(svg('width="20" height="10" viewBox="0 0 100000 100000"'), 'svg') === 200, 'viewBox was counted as pixels');
+    for (const input of [
+      svg('viewBox="0 0 20 10"'),
+      svg('width="20" height="10" style="width:100000px"'),
+      svg('width="20" height="10"', '<style>svg { width: 100000px }</style>'),
+      svg('width="20" height="10"', '<image href="https://example.invalid/x"/>'),
+      svg('width="20" height="10"', '<g>'),
+    ]) t.assert(rasterImagePixels(input, 'svg') === null, 'unsafe or indeterminate SVG accepted');
+  },
   image_error_releases_reservation: async () => {
     const broken = new Uint8Array(24);
     broken.set([0x89, 0x50, 0x4e, 0x47], 0);

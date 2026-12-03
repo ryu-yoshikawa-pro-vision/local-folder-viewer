@@ -71,5 +71,6 @@
   "resource_lifecycle",
   "toc_large_render_completes",
   "zip_rejected_replacement",
-  "large_tree_filter_cancellation"
+  "large_tree_filter_cancellation",
+  "svg_intrinsic_dimensions"
 ]
