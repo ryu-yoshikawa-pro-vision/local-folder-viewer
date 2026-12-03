@@ -142,6 +142,27 @@ let loadingCount = 0;
 let loadingTimer = null;
 let activeLoads = 0;
 let pendingReadBytes = 0;
+const loadCapacityWaiters = new Set();
+
+function notifyLoadCapacity() {
+  for (const wake of loadCapacityWaiters) wake();
+}
+
+async function waitForLoadCapacity(ready, signal) {
+  while (!ready()) {
+    signal.throwIfAborted();
+    await new Promise((resolve) => {
+      const wake = () => {
+        loadCapacityWaiters.delete(wake);
+        signal.removeEventListener('abort', wake);
+        resolve(undefined);
+      };
+      loadCapacityWaiters.add(wake);
+      signal.addEventListener('abort', wake, { once: true });
+    });
+  }
+  signal.throwIfAborted();
+}
 
 function invalidatePendingOpens() {
   openGeneration++;
@@ -793,6 +814,20 @@ function buildTreeModel(paths, files = workspaceFiles) {
   return root;
 }
 
+function countVisibleTreeEntries(node, forceExpand, limit = 1000) {
+  let count = 0;
+  const pending = [node];
+  while (pending.length && count <= limit) {
+    const current = pending.pop();
+    count += current.files.length + current.dirs.size;
+    if (count > limit) break;
+    for (const dir of current.dirs.values()) {
+      if (forceExpand || expandedDirs.has(dir.key)) pending.push(dir);
+    }
+  }
+  return count;
+}
+
 function flattenTree(node, out = []) {
   for (const d of node.dirs.values()) flattenTree(d, out);
   for (const f of node.files) out.push(f);
@@ -1025,7 +1060,7 @@ async function renderTreeInternal(q, key) {
         fileTreeEl.appendChild(p);
       } else {
         const tree = q ? buildTreeModel(matched) : workspaceTree;
-        const count = q ? matched.length : workspaceFiles.size;
+        const count = countVisibleTreeEntries(tree, Boolean(q));
         if (count > 1000) {
           if (!(await buildTreeDomChunked(tree, 0, q.length > 0, activePath, byPath, generation))) return;
         } else {
@@ -1075,22 +1110,12 @@ function updateTreeDirectory(btn) {
     renderTree();
     return;
   }
-  // Count visible descendants, not just the immediate children.
-  let visibleCount = 0;
-  const pending = [node];
-  while (pending.length && visibleCount <= 1000) {
-    const current = pending.pop();
-    visibleCount += current.files.length + current.dirs.size;
-    for (const dir of current.dirs.values()) {
-      if (expandedDirs.has(dir.key)) pending.push(dir);
-    }
-  }
-  if (visibleCount > 1000) {
+  const group = btn.parentElement;
+  const isOpen = expandedDirs.has(key);
+  if (isOpen && countVisibleTreeEntries(node, false) > 1000) {
     renderTree();
     return;
   }
-  const group = btn.parentElement;
-  const isOpen = expandedDirs.has(key);
   for (const child of group.querySelectorAll('.tree-file-btn, .tree-dir-btn')) {
     if (child === btn) continue;
     if (child.hasAttribute('data-file-path')) treeFileButtons.delete(child.getAttribute('data-file-path'));
@@ -1825,6 +1850,7 @@ async function attachMarkdownImage(tab, entry, img, src, isCurrent) {
       imgBytes = file ? await readFileBytes(file, imageSignal) : await imgEntry.loadBytes(imageSignal);
     } finally {
       pendingReadBytes -= reservation;
+      notifyLoadCapacity();
     }
     if (!isCurrent()) return;
     assertSize(imgBytes.byteLength, MAX_FILE_BYTES, '画像サイズ');
@@ -3126,22 +3152,28 @@ function populateBinaryPanel(tab, entry, byteLength) {
 }
 
 async function createTab(entry, options = {}) {
+  const single = tabMode === 'single';
+  const signal = AbortSignal.any([
+    workspaceContentController.signal,
+    openController.signal,
+    ...(single || options.deferImageLoading ? [selectionController.signal] : []),
+  ]);
+  // Only the newest single-mode selection waits; superseded waiters abort.
+  if (single && activeLoads >= MAX_PENDING_LOADS)
+    await waitForLoadCapacity(() => activeLoads < MAX_PENDING_LOADS, signal);
   if (activeLoads >= MAX_PENDING_LOADS) throw new Error('同時読み込みの上限に達しています。');
+  signal.throwIfAborted();
   activeLoads++;
   try {
-    return await withLoadingBar(() => loadTab(entry, options));
+    return await withLoadingBar(() => loadTab(entry, options, signal));
   } finally {
     activeLoads--;
+    notifyLoadCapacity();
   }
 }
 
-async function loadTab(entry, options = {}) {
+async function loadTab(entry, options, workspaceSignalAtStart) {
   const epochAtStart = workspaceEpoch;
-  const workspaceSignalAtStart = AbortSignal.any([
-    workspaceContentController.signal,
-    openController.signal,
-    ...(tabMode === 'single' || options.deferImageLoading ? [selectionController.signal] : []),
-  ]);
   const openGenerationAtStart = openGeneration;
   const selectionGenerationAtStart = selectionGeneration;
   const openModeAtStart = tabMode;
@@ -3155,6 +3187,8 @@ async function loadTab(entry, options = {}) {
       assertSize(retainedTabBytes() + knownSize, MAX_TAB_BYTES, '開いているタブの合計サイズ');
   }
   const reservedBytes = metadataOnly ? 0 : (knownSize ?? MAX_FILE_BYTES);
+  if (openModeAtStart === 'single' && pendingReadBytes + reservedBytes > MAX_TAB_BYTES)
+    await waitForLoadCapacity(() => pendingReadBytes + reservedBytes <= MAX_TAB_BYTES, workspaceSignalAtStart);
   assertSize(pendingReadBytes + reservedBytes, MAX_TAB_BYTES, '同時読み込みサイズ');
   pendingReadBytes += reservedBytes;
   try {
@@ -3272,6 +3306,7 @@ async function loadTab(entry, options = {}) {
     return tab;
   } finally {
     pendingReadBytes -= reservedBytes;
+    notifyLoadCapacity();
   }
 }
 
@@ -3360,7 +3395,7 @@ async function openFile(relPath, targetHash = '') {
       return tab;
     } catch (err) {
       if (tab && !openTabs.includes(tab)) revokeTabResources(tab);
-      if (valid() && selection === selectionGeneration)
+      if (err.name !== 'AbortError' && valid() && selection === selectionGeneration)
         showNotice(`「${entry.name}」を読み込めません: ${err.message}`);
       return null;
     }

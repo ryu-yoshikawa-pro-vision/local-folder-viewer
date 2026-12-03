@@ -57,9 +57,10 @@ function pixels(width, height, multiplier = 1) {
     ? value
     : null;
 }
-function skipGifSubBlocks(bytes, start) {
+function skipGifSubBlocks(bytes, start, budget) {
   let pos = start;
   while (pos < bytes.length) {
+    if (++budget.records > MAX_METADATA_RECORDS) return null;
     const size = bytes[pos++];
     if (size === 0) return pos;
     if (pos + size > bytes.length) return null;
@@ -75,11 +76,11 @@ function gifPixels(bytes, view) {
   let pos = 13;
   if (packed & 0x80) pos += 3 * (1 << ((packed & 7) + 1));
   if (pos > bytes.length) return null;
-  let records = 0;
+  const budget = { records: 0 };
   let frames = 0,
     ended = false;
   while (pos < bytes.length) {
-    if (++records > MAX_METADATA_RECORDS) return null;
+    if (++budget.records > MAX_METADATA_RECORDS) return null;
     const marker = bytes[pos++];
     if (marker === 0x3b) {
       ended = true;
@@ -87,17 +88,22 @@ function gifPixels(bytes, view) {
     }
     if (marker === 0x21) {
       if (pos >= bytes.length) return null;
-      pos = skipGifSubBlocks(bytes, pos + 1);
+      pos = skipGifSubBlocks(bytes, pos + 1, budget);
       if (pos === null) return null;
       continue;
     }
     if (marker !== 0x2c || pos + 9 > bytes.length) return null;
+    const left = view.getUint16(pos, true);
+    const top = view.getUint16(pos + 2, true);
+    const frameWidth = view.getUint16(pos + 4, true);
+    const frameHeight = view.getUint16(pos + 6, true);
+    if (!frameWidth || !frameHeight || left + frameWidth > width || top + frameHeight > height) return null;
     const localPacked = bytes[pos + 8];
     pos += 9;
     if (localPacked & 0x80) pos += 3 * (1 << ((localPacked & 7) + 1));
     if (pos >= bytes.length) return null;
     pos++;
-    pos = skipGifSubBlocks(bytes, pos);
+    pos = skipGifSubBlocks(bytes, pos, budget);
     if (pos === null) return null;
     frames++;
   }
@@ -274,8 +280,13 @@ export function rasterImagePixels(bytes, ext) {
   }
   if ((ext === 'jpg' || ext === 'jpeg') && has(0, 2) && view.getUint16(0) === 0xffd8) {
     let pos = 2;
+    let records = 0;
     while (has(pos, 4) && bytes[pos] === 0xff) {
-      while (pos < bytes.length && bytes[pos] === 0xff) pos++;
+      if (++records > MAX_METADATA_RECORDS) return null;
+      while (pos < bytes.length && bytes[pos] === 0xff) {
+        if (++records > MAX_METADATA_RECORDS) return null;
+        pos++;
+      }
       const marker = bytes[pos++];
       if (marker === 0xda || marker === 0xd9 || !has(pos, 2)) break;
       if (marker === 0x01 || (marker >= 0xd0 && marker <= 0xd7)) continue;

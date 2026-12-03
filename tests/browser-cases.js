@@ -758,6 +758,19 @@ const regressionCases = {
     await rendering;
     t.assert(document.activeElement === filterInputEl, 'tree restored outdated focus');
   },
+  directory_heavy_search_yields: async () => {
+    const entries = Array.from({ length: 200 }, (_, i) =>
+      t.entry('group' + i + '/a/b/c/d/e/file.txt', 'sample'),
+    );
+    await t.ws(entries);
+    filterQuery = 'file.txt';
+    let done = false;
+    const rendering = renderTree().then(() => { done = true; });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    t.assert(!done, 'directory-heavy search did not yield');
+    await rendering;
+    t.assert(fileTreeEl.querySelectorAll('.tree-file-btn').length === 200, 'directory-heavy search lost files');
+  },
   nested_tree_expansion_yields: async () => {
     const entries = Array.from({ length: 5000 }, (_, i) =>
       t.entry('parent/child/file-' + i + '.txt', 'sample'),
@@ -976,6 +989,23 @@ const regressionCases = {
       'cancelled read retained capacity',
     );
   },
+  latest_selection_waits_for_capacity: async () => {
+    const gates = Array.from({ length: 4 }, () => t.gate());
+    await t.ws([
+      t.entry('a.txt', 'a'),
+      ...gates.map((gate, i) => t.entry('b' + i + '.txt', 'b', gate.promise)),
+      t.entry('z.txt', 'latest'),
+    ]);
+    await setTabMode('single');
+    const pending = gates.map((_, i) => openFile('b' + i + '.txt'));
+    await t.until(() => activeLoads === MAX_PENDING_LOADS);
+    const latest = openFile('z.txt');
+    gates[0].resolve();
+    await latest;
+    for (const gate of gates) gate.resolve();
+    await Promise.all(pending);
+    t.assert(getActiveTab().path === 'z.txt' && activeLoads === 0 && pendingReadBytes === 0, 'latest selection lost at capacity');
+  },
   reload_preview_budget: async () => {
     const text = 'paragraph\n\n'.repeat(45000);
     const a = t.file(text, { name: 'a.md' });
@@ -1072,14 +1102,16 @@ const regressionCases = {
       atob('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+Wk3sAAAAASUVORK5CYII='),
       (c) => c.charCodeAt(0),
     );
-    // Corrupt the compressed data, but leave the PNG structure and dimensions intact.
-    broken.fill(0, 41, 52);
     t.assert(rasterImagePixels(broken, 'png') === 1, 'fixture does not pass header validation');
     await t.ws([
       t.entry('README.md', '![broken](broken.png)'),
       { rawPath: 'root/broken.png', loadBytes: async () => broken },
     ]);
     const tab = getActiveTab();
+    const img = tab.renderedWrapEl.querySelector('img');
+    t.assert(img && tab.blobUrls.size === 1, 'image was not reserved before error');
+    // Exercise the application's error listener, independent of decoder tolerance.
+    img.dispatchEvent(new Event('error'));
     await t.until(() => tab.renderedWrapEl.textContent.includes('[画像を表示できません'));
     t.assert(
       tab.blobUrls.size === 0 &&

@@ -82,5 +82,7 @@
   "full_csv_performance",
   "memory_lifecycle",
   "image_reload_aggregate_limit",
-  "reused_image_budget_and_stale_error"
+  "reused_image_budget_and_stale_error",
+  "latest_selection_waits_for_capacity",
+  "directory_heavy_search_yields"
 ]
