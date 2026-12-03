@@ -765,11 +765,16 @@ const regressionCases = {
     await t.ws(entries);
     filterQuery = 'file.txt';
     let done = false;
-    const rendering = renderTree().then(() => { done = true; });
+    const rendering = renderTree().then(() => {
+      done = true;
+    });
     await new Promise((resolve) => setTimeout(resolve, 0));
     t.assert(!done, 'directory-heavy search did not yield');
     await rendering;
-    t.assert(fileTreeEl.querySelectorAll('.tree-file-btn').length === 200, 'directory-heavy search lost files');
+    t.assert(
+      fileTreeEl.querySelectorAll('.tree-file-btn').length === 200,
+      'directory-heavy search lost files',
+    );
   },
   nested_tree_expansion_yields: async () => {
     const entries = Array.from({ length: 5000 }, (_, i) =>
@@ -799,7 +804,9 @@ const regressionCases = {
     treeDirButtons.get('parent').click();
     await renderTree();
     const collapseMs = performance.now() - collapseStart;
-    console.log('LFV_PERF nested-expand=' + expandMs.toFixed(1) + 'ms collapse=' + collapseMs.toFixed(1) + 'ms');
+    console.log(
+      'LFV_PERF nested-expand=' + expandMs.toFixed(1) + 'ms collapse=' + collapseMs.toFixed(1) + 'ms',
+    );
     if (window.__lfvPerfStrict) t.assert(expandMs < 1200 && collapseMs < 500, 'nested tree exceeded budget');
   },
   incremental_tree_and_tabs: async () => {
@@ -1012,7 +1019,10 @@ const regressionCases = {
     await latest;
     for (const gate of gates) gate.resolve();
     await Promise.all(pending);
-    t.assert(getActiveTab().path === 'z.txt' && activeLoads === 0 && pendingReadBytes === 0, 'latest selection lost at capacity');
+    t.assert(
+      getActiveTab().path === 'z.txt' && activeLoads === 0 && pendingReadBytes === 0,
+      'latest selection lost at capacity',
+    );
   },
   reload_preview_budget: async () => {
     const text = 'paragraph\n\n'.repeat(45000);
@@ -1075,11 +1085,18 @@ const regressionCases = {
     const started = t.gate();
     const release = t.gate();
     const svg = '<svg xmlns="http://www.w3.org/2000/svg" width="2" height="2"/>';
-    await t.ws([t.entry('README.md', '# Original'), {
-      rawPath: 'root/pixel.svg',
-      size: t.bytes(svg).length,
-      loadBytes: async () => { started.resolve(); await release.promise; return t.bytes(svg); },
-    }]);
+    await t.ws([
+      t.entry('README.md', '# Original'),
+      {
+        rawPath: 'root/pixel.svg',
+        size: t.bytes(svg).length,
+        loadBytes: async () => {
+          started.resolve();
+          await release.promise;
+          return t.bytes(svg);
+        },
+      },
+    ]);
     const tab = getActiveTab();
     t.edit(tab, '# Old\n\n![pixel](pixel.svg)');
     const rendering = renderEditableTabView(tab);
@@ -1087,27 +1104,40 @@ const regressionCases = {
     t.edit(tab, '# New');
     release.resolve();
     t.assert(!(await rendering), 'obsolete mounted image rendering succeeded');
-    t.assert(!tab.renderedWrapEl.querySelector('img:not([src])') && tab.blobUrls.size === 0, 'cancelled image retained incomplete DOM');
+    t.assert(
+      !tab.renderedWrapEl.querySelector('img:not([src])') && tab.blobUrls.size === 0,
+      'cancelled image retained incomplete DOM',
+    );
     await exitEditMode(tab);
     t.assert(tab.previewText === '# New' && tab.headings[0].textContent === 'New', 'latest preview missing');
   },
   reused_image_budget_and_stale_error: async () => {
     const svg = '<svg xmlns="http://www.w3.org/2000/svg" width="2" height="2"/>';
-    await t.ws([t.entry('README.md', '![pixel](pixel.svg)'), t.entry('pixel.svg', svg), t.entry('z.txt', 'z')]);
+    await t.ws([
+      t.entry('README.md', '![pixel](pixel.svg)'),
+      t.entry('pixel.svg', svg),
+      t.entry('z.txt', 'z'),
+    ]);
     const tab = getActiveTab();
     const old = tab.renderedWrapEl.querySelector('img');
     const url = tab.blobUrls.get('pixel.svg');
     t.edit(tab, '![pixel](pixel.svg)\nchanged');
     await exitEditMode(tab);
     old.dispatchEvent(new Event('error'));
-    t.assert(tab.blobUrls.get('pixel.svg') === url && tab.renderedWrapEl.querySelector('img'), 'stale image event released current URL');
+    t.assert(
+      tab.blobUrls.get('pixel.svg') === url && tab.renderedWrapEl.querySelector('img'),
+      'stale image event released current URL',
+    );
     await openFile('z.txt');
     const other = getActiveTab();
     other.currentByteLength = MAX_TAB_BYTES - tab.currentByteLength - tab.imageBytes;
     await openFile('README.md');
     t.edit(tab, tab.draftText + ' more text');
     await exitEditMode(tab);
-    t.assert(retainedTabBytes() <= MAX_TAB_BYTES && !tab.blobUrls.has('pixel.svg'), 'reused image exceeded aggregate bytes');
+    t.assert(
+      retainedTabBytes() <= MAX_TAB_BYTES && !tab.blobUrls.has('pixel.svg'),
+      'reused image exceeded aggregate bytes',
+    );
   },
   svg_intrinsic_dimensions: async () => {
     const svg = (attrs, body = '') =>
@@ -1117,8 +1147,17 @@ const regressionCases = {
       'viewBox was counted as pixels',
     );
     t.assert(rasterImagePixels(svg('viewBox="0 0 20 10"'), 'svg') === 45000, 'viewBox-only sizing rejected');
-    t.assert(rasterImagePixels(svg('width="20" height="10"', '<path style="fill:red;stroke:blue"/>'), 'svg') === 200, 'safe inline style rejected');
-    t.assert(rasterImagePixels(svg('width="20" height="10"', '<defs><path id="p"/></defs><use href="#p"/>'), 'svg') === 200, 'simple use rejected');
+    t.assert(
+      rasterImagePixels(svg('width="20" height="10"', '<path style="fill:red;stroke:blue"/>'), 'svg') === 200,
+      'safe inline style rejected',
+    );
+    t.assert(
+      rasterImagePixels(
+        svg('width="20" height="10"', '<defs><path id="p"/></defs><use href="#p"/>'),
+        'svg',
+      ) === 200,
+      'simple use rejected',
+    );
     for (const input of [
       svg('width="20" height="10"', '<g id="p"><use href="#p"/></g>'),
       svg('width="20" height="10"', '<filter id="f"><feGaussianBlur stdDeviation="100"/></filter>'),
@@ -1337,7 +1376,10 @@ const regressionCases = {
     const content = '# Heading\n\nparagraph\n\n'.repeat(500) + '![pixel](pixel.svg)';
     const file = t.file(content, { name: 'a.md' });
     const svg = '<svg xmlns="http://www.w3.org/2000/svg" width="2" height="2"/>';
-    await t.ws([file.entry, t.entry('b.csv', Array(100).fill('a,b,c').join('\n')), t.entry('pixel.svg', svg)], { writable: true });
+    await t.ws(
+      [file.entry, t.entry('b.csv', Array(100).fill('a,b,c').join('\n')), t.entry('pixel.svg', svg)],
+      { writable: true },
+    );
     const a = getActiveTab();
     t.assert(a.blobUrls.size === 1 && totalReservedImagePixels === 4, 'memory image fixture not loaded');
     await openFile('b.csv');

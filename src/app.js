@@ -1840,7 +1840,11 @@ async function attachMarkdownImage(tab, entry, img, src, isCurrent) {
         // All occurrences share the same URL and reservation.
         for (const candidate of tab.panelEl.querySelectorAll('img')) {
           if (candidate.getAttribute('src') === url)
-            candidate.replaceWith(document.createTextNode(`[画像を表示できません: ${candidate.alt || imgEntry.path} (タブ合計サイズ上限)]`));
+            candidate.replaceWith(
+              document.createTextNode(
+                `[画像を表示できません: ${candidate.alt || imgEntry.path} (タブ合計サイズ上限)]`,
+              ),
+            );
         }
         releaseTabImage(tab, imgEntry.path, url);
         throw new Error('タブ合計サイズが上限を超えています。');
@@ -1922,8 +1926,8 @@ async function renderMarkdownBodyInto(tab, entry, text, container, isCurrent, pr
       frag.append(note, pre);
     }
     if (fields) {
-      const fieldElements = 2 + fields.reduce((sum, { value }) =>
-        sum + 2 + (Array.isArray(value) ? value.length + 1 : 1), 0);
+      const fieldElements =
+        2 + fields.reduce((sum, { value }) => sum + 2 + (Array.isArray(value) ? value.length + 1 : 1), 0);
       if (!reserve(fieldElements + frag.querySelectorAll('*').length)) {
         renderPreviewBudgetFallback(tab, text, computeByteLength(text, tab.eol, tab.hadBom), container);
         return;
@@ -2998,8 +3002,13 @@ async function reloadTab(tab) {
       await hydrateDeferredImages(replacement);
     }
   } catch (err) {
-    if (err.name !== 'AbortError' && epoch === workspaceEpoch && !tab.disposed &&
-        generation === openGeneration && selection === selectionGeneration)
+    if (
+      err.name !== 'AbortError' &&
+      epoch === workspaceEpoch &&
+      !tab.disposed &&
+      generation === openGeneration &&
+      selection === selectionGeneration
+    )
       showNotice(`再読み込みに失敗しました: ${err.message}`);
   } finally {
     tab.isReloading = false;
@@ -3199,7 +3208,10 @@ async function loadTab(entry, options, workspaceSignalAtStart) {
   }
   const reservedBytes = metadataOnly ? 0 : (knownSize ?? MAX_FILE_BYTES);
   if (openModeAtStart === 'single' && pendingReadBytes + reservedBytes > MAX_TAB_BYTES)
-    await waitForLoadCapacity(() => pendingReadBytes + reservedBytes <= MAX_TAB_BYTES, workspaceSignalAtStart);
+    await waitForLoadCapacity(
+      () => pendingReadBytes + reservedBytes <= MAX_TAB_BYTES,
+      workspaceSignalAtStart,
+    );
   assertSize(pendingReadBytes + reservedBytes, MAX_TAB_BYTES, '同時読み込みサイズ');
   pendingReadBytes += reservedBytes;
   try {

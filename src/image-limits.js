@@ -222,11 +222,14 @@ function svgPixels(bytes) {
   if (elements.length > 10000) return null;
   const ids = new Map();
   const uses = [];
-  const safeStyle = /^(fill|fill-opacity|fill-rule|stroke|stroke-width|stroke-opacity|stroke-linecap|stroke-linejoin|stroke-miterlimit|stroke-dasharray|stroke-dashoffset|opacity|color|stop-color|stop-opacity|font-family|font-size|font-weight|font-style|text-anchor|display|visibility)$/i;
+  const safeStyle =
+    /^(fill|fill-opacity|fill-rule|stroke|stroke-width|stroke-opacity|stroke-linecap|stroke-linejoin|stroke-miterlimit|stroke-dasharray|stroke-dashoffset|opacity|color|stop-color|stop-opacity|font-family|font-size|font-weight|font-style|text-anchor|display|visibility)$/i;
   for (const el of elements) {
     if (
       el.namespaceURI !== root.namespaceURI ||
-      /^(script|foreignObject|animate|animateMotion|animateTransform|set|style|image|filter|pattern|mask|marker)$/i.test(el.localName)
+      /^(script|foreignObject|animate|animateMotion|animateTransform|set|style|image|filter|pattern|mask|marker)$/i.test(
+        el.localName,
+      )
     )
       return null;
     const id = el.getAttribute('id');
@@ -247,8 +250,12 @@ function svgPixels(bytes) {
         for (const declaration of attr.value.split(';')) {
           if (!declaration.trim()) continue;
           const colon = declaration.indexOf(':');
-          if (colon < 1 || !safeStyle.test(declaration.slice(0, colon).trim()) ||
-              /[\\{}@]|url\s*\(|var\s*\(/i.test(declaration.slice(colon + 1))) return null;
+          if (
+            colon < 1 ||
+            !safeStyle.test(declaration.slice(0, colon).trim()) ||
+            /[\\{}@]|url\s*\(|var\s*\(/i.test(declaration.slice(colon + 1))
+          )
+            return null;
         }
       }
     }
@@ -258,7 +265,8 @@ function svgPixels(bytes) {
   for (const use of uses) {
     const href = use.getAttribute('href') || use.getAttributeNS('http://www.w3.org/1999/xlink', 'href');
     const target = href?.startsWith('#') ? ids.get(href.slice(1)) : null;
-    if (!target || target.localName === 'use' || target.querySelector('use') || target.contains(use)) return null;
+    if (!target || target.localName === 'use' || target.querySelector('use') || target.contains(use))
+      return null;
     expanded += 1 + target.getElementsByTagName('*').length;
     if (expanded > 10000) return null;
   }
@@ -276,9 +284,12 @@ function svgPixels(bytes) {
   const height = length(heightAttr);
   if (width !== null && height !== null) return pixels(width, height);
   const relative = (value) => value === null || /^\s*(?:auto|100%)\s*$/i.test(value);
-  const box = root.getAttribute('viewBox')?.trim().split(/[\s,]+/).map(Number);
-  if (!box || box.length !== 4 || !box.every(Number.isFinite) || box[2] <= 0 || box[3] <= 0)
-    return null;
+  const box = root
+    .getAttribute('viewBox')
+    ?.trim()
+    .split(/[\s,]+/)
+    .map(Number);
+  if (!box || box.length !== 4 || !box.every(Number.isFinite) || box[2] <= 0 || box[3] <= 0) return null;
   const ratio = box[2] / box[3];
   if (!Number.isFinite(ratio) || ratio <= 0) return null;
   if (relative(widthAttr) && relative(heightAttr)) {
