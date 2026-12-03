@@ -1947,7 +1947,8 @@ async function renderMarkdownBodyInto(tab, entry, text, container, isCurrent) {
     if (tab.deferImageLoading) {
       const renderSeq = tab.renderSeq;
       tab.pendingImageLoads.push(() => attachMarkdownImage(tab, entry, img, src, () =>
-        !tab.disposed && renderSeq === tab.renderSeq && tab.epoch === workspaceEpoch,
+        !tab.disposed && renderSeq === tab.renderSeq && tab.epoch === workspaceEpoch &&
+          !tab.workspaceSignal?.aborted,
       ));
     } else {
       await attachMarkdownImage(tab, entry, img, src, isCurrent);
@@ -1971,7 +1972,10 @@ async function renderEditableTabView(tab) {
     !tab.disposed &&
     seq === tab.renderSeq &&
     tab.epoch === workspaceEpoch &&
-    (!tab.pendingOpen || tab.openGeneration === openGeneration);
+    (!tab.pendingOpen ||
+      (!tab.workspaceSignal?.aborted &&
+        tab.openGeneration === openGeneration &&
+        (tab.openMode !== 'single' || tab.selectionGeneration === selectionGeneration)));
   tab.previewText = undefined;
   tab.renderedWrapEl.replaceChildren();
   releasePreviewElements(tab);
@@ -2375,6 +2379,7 @@ async function exitEditMode(tab) {
   }
   if (tab.textareaEl) {
     tab.draftText = tab.textareaEl.value;
+    tab.editableHeadingCache = null;
   }
   tab.isEditing = false;
   tab.editorWrapEl.classList.add('hidden');
@@ -2418,6 +2423,7 @@ async function revertTabDraft(tab) {
     tab.mirrorTimer = null;
   }
   tab.draftText = tab.savedText;
+  tab.editableHeadingCache = null;
   tab.isDirty = false;
   tab.justSaved = false;
   if (tab.textareaEl) {
@@ -2818,6 +2824,9 @@ async function loadTab(entry, options = {}) {
     disposed: false,
     pendingOpen: true,
     openGeneration,
+    openMode: tabMode,
+    selectionGeneration,
+    workspaceSignal: workspaceAbortController.signal,
     deferImageLoading: Boolean(options.deferImageLoading),
     pendingImageLoads: [],
   };
@@ -2853,7 +2862,10 @@ async function loadTab(entry, options = {}) {
   }
 
   if (epochAtStart !== workspaceEpoch || tab.disposed ||
-    (tab.pendingOpen && tab.openGeneration !== openGeneration)) {
+    (tab.pendingOpen &&
+      (tab.workspaceSignal?.aborted ||
+        tab.openGeneration !== openGeneration ||
+        (tab.openMode === 'single' && tab.selectionGeneration !== selectionGeneration)))) {
     revokeTabResources(tab);
     return null;
   }
@@ -3105,6 +3117,7 @@ async function collectFromFsEntry(entry, parentPath, out, state, depth = 0, requ
     }
   } else if (entry.isFile && !isIgnoredFileName(entry.name, true)) {
     const file = await new Promise((resolve, reject) => entry.file(resolve, reject));
+    if (request !== workspaceRequest) return;
     out.push({
       rawPath: parentPath ? `${parentPath}/${entry.name}` : entry.name,
       size: file.size,
