@@ -1429,7 +1429,18 @@ const regressionCases = {
       ) === 200,
       'simple use rejected',
     );
+    for (const fill of ['url(#g)', "url('#g')", 'url(&quot;#g&quot;)', 'url( #g )']) {
+      t.assert(
+        rasterImagePixels(
+          svg('width="20" height="10"', '<linearGradient id="g"/><rect fill="' + fill + '"/>'),
+          'svg',
+        ) === 200,
+        'local gradient rejected: ' + fill,
+      );
+    }
     for (const input of [
+      svg('width="20" height="10"', '<rect fill="url(https://example.invalid/g.svg#g)"/>'),
+      svg('width="20" height="10"', '<rect fill="url(&quot;https://example.invalid/g.svg#g&quot;)"/>'),
       svg('width="20" height="10"', '<g id="p"><use href="#p"/></g>'),
       svg('width="20" height="10"', '<linearGradient id="a" href="#b"/><linearGradient id="b" href="#a"/>'),
       svg(

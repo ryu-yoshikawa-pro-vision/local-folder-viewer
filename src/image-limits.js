@@ -249,7 +249,7 @@ function svgPixels(bytes) {
       if (
         /^on/i.test(attr.localName) ||
         (attr.localName === 'href' && !attr.value.startsWith('#')) ||
-        /url\(\s*["']?(?!#)/i.test(attr.value)
+        /url\((?!\s*(?:#[^\s"'()]+|"#[^"]+"|'#[^']+')\s*\))/i.test(attr.value)
       )
         return null;
       if (attr.localName === 'style') {
