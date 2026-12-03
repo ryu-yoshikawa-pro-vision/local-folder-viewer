@@ -7,6 +7,7 @@ interface Window {
     ): { type: string; raw: string; text?: string; depth?: number }[];
   };
   DOMPurify?: {
+    removed?: unknown[];
     sanitize(
       text: string,
       options: {
@@ -63,7 +64,8 @@ interface WorkspaceFile {
   name: string;
   ext: string;
   size?: number;
-  loadBytes(): Promise<Uint8Array>;
+  metadataOnly?: boolean;
+  loadBytes(signal?: AbortSignal): Promise<Uint8Array>;
   fileHandle: ViewerFileHandle | null;
 }
 interface TabRecord {
@@ -84,6 +86,9 @@ interface TabRecord {
   eol: string;
   hadBom: boolean;
   currentByteLength: number;
+  byteLengthText?: string;
+  previewText?: string;
+  tabularStatsText?: string;
   panelEl: HTMLElement;
   semanticBannerEl: HTMLElement;
   bodyEl: HTMLElement;
@@ -97,12 +102,22 @@ interface TabRecord {
   lastActiveTick: number;
   mirrorTimer: number | null;
   disposed: boolean;
+  pendingOpen?: boolean;
+  openGeneration?: number;
+  openMode?: string;
+  selectionGeneration?: number;
+  workspaceSignal?: AbortSignal;
+  deferImageLoading?: boolean;
+  pendingImageLoads?: (() => void | Promise<void>)[];
+  editableHeadingCache?: { text: string; headings: { text: string; level: number; offset: number }[] } | null;
   savedBytes?: Uint8Array;
   encoding?: string;
   mixedEol?: boolean;
   canSave?: boolean;
   csvShowingSource?: boolean;
   renderSeq?: number;
+  renderController?: AbortController;
+  reloadController?: AbortController;
   imageBytes?: number;
   sourceLineCount?: number;
   tabularStats?: { rowCount: number; colCount: number } | null;

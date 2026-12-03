@@ -28,6 +28,7 @@ const t = {
   entry(name, content, delay) {
     return {
       rawPath: 'root/' + name,
+      size: t.bytes(content).byteLength,
       loadBytes: async () => {
         if (delay) await delay;
         return t.bytes(content);
@@ -86,6 +87,18 @@ const t = {
   },
   async ws(entries, opts = {}) {
     return applyWorkspaceEntries(entries, 'root', opts);
+  },
+  async fillCsv(tab) {
+    while (true) {
+      const table = tab.renderedWrapEl.querySelector('table');
+      const more = tab.renderedWrapEl.querySelector('.csv-more-bar button');
+      if (!table || !more || more.disabled) return;
+      const before = table.tBodies[0].rows.length;
+      more.click();
+      await t.until(
+        () => tab.previewBudgetFallback || table.tBodies[0].rows.length > before || more.disabled,
+      );
+    }
   },
   edit(tab, value) {
     enterEditMode(tab);
@@ -525,6 +538,7 @@ const regressionCases = {
         a.tabularStats.rowCount === 2001,
       'cell cap wrong',
     );
+    await t.fillCsv(a);
     t.assert(a.renderedWrapEl.querySelector('.csv-more-bar button').disabled, 'cap not communicated');
     a.headerEl.querySelector('.btn-action').click();
     t.assert(a.renderedWrapEl.querySelector('pre').textContent === text, 'full source unavailable');
@@ -541,6 +555,16 @@ const regressionCases = {
     await closeAllTabs();
     await openFile('README.txt');
     t.assert(getActiveTab().draftText === 'zip hello', 'ZIP reopen failed');
+  },
+  zip_rejected_replacement: async () => {
+    const zip = new window.JSZip();
+    zip.file('a.txt', 'original');
+    zip.file('b.txt', 'second');
+    const bytes = await zip.generateAsync({ type: 'uint8array' });
+    await ingestZipFile(new File([bytes], 'original.zip'));
+    t.assert(!(await t.ws([])), 'empty replacement was accepted');
+    await openFile('b.txt');
+    t.assert(getActiveTab()?.draftText === 'second', 'rejected replacement broke ZIP reads');
   },
   zip_crc_mismatch: async () => {
     const zip = new window.JSZip();
@@ -647,7 +671,9 @@ const regressionCases = {
     btn.focus();
     btn.click();
     t.assert(document.activeElement?.dataset.dirKey === 'sub', 'tree focus lost');
+    const sibling = fileTreeEl.querySelector('[data-file-path="a.txt"]');
     document.activeElement.click();
+    t.assert(fileTreeEl.querySelector('[data-file-path="a.txt"]') === sibling, 'unrelated tree rebuilt');
     const file = fileTreeEl.querySelector('[data-file-path="a.txt"]');
     await openFile('sub/b.txt');
     t.assert(fileTreeEl.querySelector('[data-file-path="a.txt"]') === file, 'tree rebuilt on tab switch');
@@ -672,18 +698,1095 @@ const regressionCases = {
       const start = performance.now();
       await t.ws(entries);
       const loaded = performance.now();
+      if (window.__lfvPerfStrict) t.assert(loaded - start < 1200, 'tree load exceeded 1200ms');
       const first = fileTreeEl.querySelector('[data-file-path="file-00000.txt"]');
       t.assert(fileTreeEl.querySelectorAll('.tree-file-btn').length === count, 'tree entry count mismatch');
+      t.assert(
+        getComputedStyle(first).contentVisibility === 'auto',
+        'off-screen tree row rendering is not deferred',
+      );
       await openFile('file-00001.txt');
       const switched = performance.now();
       t.assert(fileTreeEl.querySelector('[data-file-path="file-00000.txt"]') === first, 'tree rebuilt');
       filterQuery = 'file-00001.txt';
-      renderTree();
+      await renderTree();
+      const filtered = performance.now();
       t.assert(fileTreeEl.querySelectorAll('.tree-file-btn').length === 1, 'filter failed');
+      filterQuery = '';
+      await renderTree();
+      const cleared = performance.now();
+      t.assert(fileTreeEl.querySelectorAll('.tree-file-btn').length === count, 'filter clear lost entries');
+      if (window.__lfvPerfStrict) {
+        t.assert(switched - loaded < 200, 'file switch exceeded 200ms');
+        t.assert(filtered - switched < 200, 'narrow filter exceeded 200ms');
+        t.assert(cleared - filtered < 1200, 'clear filter exceeded 1200ms');
+      }
       console.log(
-        `LFV_PERF count=${count} load=${(loaded - start).toFixed(1)}ms switch=${(switched - loaded).toFixed(1)}ms filter=${(performance.now() - switched).toFixed(1)}ms`,
+        `LFV_PERF count=${count} load=${(loaded - start).toFixed(1)}ms switch=${(switched - loaded).toFixed(1)}ms filter=${(filtered - switched).toFixed(1)}ms clear=${(cleared - filtered).toFixed(1)}ms`,
       );
     }
+  },
+  large_tree_filter_cancellation: async () => {
+    const entries = Array.from({ length: 5000 }, (_, i) =>
+      t.entry('group/file-' + String(i).padStart(5, '0') + '.txt', 'sample'),
+    );
+    await t.ws(entries);
+    filterQuery = 'file-00001.txt';
+    await renderTree();
+    t.assert(fileTreeEl.querySelectorAll('.tree-file-btn').length === 1, 'narrow filter failed');
+    filterQuery = 'file-';
+    const broad = renderTree();
+    filterQuery = 'file-00002.txt';
+    await renderTree();
+    await broad;
+    t.assert(
+      fileTreeEl.querySelectorAll('.tree-file-btn').length === 1 &&
+        treeFileButtons.has('group/file-00002.txt'),
+      'superseded filter overwrote current results',
+    );
+    filterQuery = '';
+    await renderTree();
+    t.assert(fileTreeEl.querySelectorAll('.tree-file-btn').length === 5000, 'clearing filter lost files');
+  },
+  tree_focus_during_rebuild: async () => {
+    const entries = Array.from({ length: 5000 }, (_, i) => t.entry('group/file-' + i + '.txt', 'sample'));
+    await t.ws(entries);
+    fileTreeEl.querySelector('.tree-file-btn').focus();
+    filterQuery = 'file-';
+    const rendering = renderTree();
+    filterInputEl.focus();
+    await rendering;
+    t.assert(document.activeElement === filterInputEl, 'tree restored outdated focus');
+  },
+  directory_heavy_search_yields: async () => {
+    const entries = Array.from({ length: 200 }, (_, i) =>
+      t.entry('group' + i + '/a/b/c/d/e/file.txt', 'sample'),
+    );
+    await t.ws(entries);
+    filterQuery = 'file.txt';
+    let done = false;
+    const rendering = renderTree().then(() => {
+      done = true;
+    });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    t.assert(!done, 'directory-heavy search did not yield');
+    await rendering;
+    t.assert(
+      fileTreeEl.querySelectorAll('.tree-file-btn').length === 200,
+      'directory-heavy search lost files',
+    );
+  },
+  nested_tree_expansion_yields: async () => {
+    const entries = Array.from({ length: 5000 }, (_, i) =>
+      t.entry('parent/child/file-' + i + '.txt', 'sample'),
+    );
+    entries.push(t.entry('sibling.txt', 'sibling'));
+    await t.ws(entries);
+    await renderTree();
+    const sibling = treeFileButtons.get('sibling.txt');
+    const parent = treeDirButtons.get('parent');
+    expandedDirs.delete('parent');
+    treeRevision++;
+    updateTreeDirectory(parent);
+    await renderTree();
+    const closed = treeDirButtons.get('parent');
+    expandedDirs.add('parent');
+    treeRevision++;
+    updateTreeDirectory(closed);
+    let done = false;
+    const started = performance.now();
+    const rendering = renderTree().then(() => {
+      done = true;
+    });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    t.assert(!done, 'nested tree was rebuilt synchronously');
+    await rendering;
+    t.assert(fileTreeEl.querySelectorAll('.tree-file-btn').length === 5001, 'nested files missing');
+    t.assert(treeFileButtons.get('sibling.txt') === sibling, 'unrelated subtree was rebuilt');
+    const expandMs = performance.now() - started;
+    const collapseStart = performance.now();
+    treeDirButtons.get('parent').click();
+    await renderTree();
+    const collapseMs = performance.now() - collapseStart;
+    console.log(
+      'LFV_PERF nested-expand=' + expandMs.toFixed(1) + 'ms collapse=' + collapseMs.toFixed(1) + 'ms',
+    );
+    if (window.__lfvPerfStrict) t.assert(expandMs < 1200 && collapseMs < 500, 'nested tree exceeded budget');
+  },
+  incremental_tree_and_tabs: async () => {
+    const entries = Array.from({ length: 1000 }, (_, i) => t.entry(`file-${i}.txt`, 'sample'));
+    await t.ws(entries);
+    const a = getActiveTab();
+    await openFile('file-1.txt');
+    await openFile('file-2.txt');
+    const aButton = fileTreeEl.querySelector(`[data-file-path="${a.path}"]`);
+    const aTab = tabStripEl.querySelector(`[data-tab-id="${a.id}"]`);
+    const inactive = findTabByPath('file-1.txt').panelEl;
+    let scans = 0;
+    const treeQuery = fileTreeEl.querySelectorAll;
+    const panelQuery = inactive.querySelectorAll;
+    fileTreeEl.querySelectorAll = (...args) => {
+      scans++;
+      return treeQuery.apply(fileTreeEl, args);
+    };
+    inactive.querySelectorAll = (...args) => {
+      scans++;
+      return panelQuery.apply(inactive, args);
+    };
+    try {
+      activateTab(a.id);
+    } finally {
+      fileTreeEl.querySelectorAll = treeQuery;
+      inactive.querySelectorAll = panelQuery;
+    }
+    t.assert(scans === 0, 'unchanged tree or inactive panel was scanned');
+    t.assert(aButton.getAttribute('aria-current') === 'page', 'active tree item missing');
+    t.assert(tabStripEl.querySelector(`[data-tab-id="${a.id}"]`) === aTab, 'tab bar rebuilt');
+    filterInputEl.value = 'file-1.txt';
+    filterInputEl.dispatchEvent(new Event('input'));
+    t.assert(treeFileButtons.size === 1000, 'search did not debounce');
+    await t.until(() => treeFileButtons.size === 1);
+    filterInputEl.value = '';
+    filterInputEl.dispatchEvent(new Event('input'));
+    await t.until(() => treeFileButtons.size === 1000);
+  },
+  csv_render_yields: async () => {
+    const text = Array(1000).fill(Array(100).fill('x').join(',')).join('\n');
+    await t.ws([t.entry('a.txt', 'a'), t.entry('wide.csv', text)]);
+    let complete = false;
+    const pending = openFile('wide.csv').then(() => {
+      complete = true;
+    });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    t.assert(!complete, 'wide table was built in one task');
+    await pending;
+    const table = getActiveTab().renderedWrapEl.querySelector('table');
+    t.assert(
+      getActiveTab().renderedWrapEl.querySelectorAll('td,th').length === 5100,
+      'initial wide CSV exceeded its cell budget',
+    );
+    await t.fillCsv(getActiveTab());
+    t.assert(getActiveTab().renderedWrapEl.querySelectorAll('td,th').length === 100000, 'table incomplete');
+    t.assert(
+      table.classList.contains('csv-table-fixed') && getComputedStyle(table).tableLayout === 'fixed',
+      'large CSV did not use fixed table layout',
+    );
+  },
+  unchanged_preview_reused: async () => {
+    await t.ws([t.entry('README.md', '# Heading\n\nBody')]);
+    const tab = getActiveTab();
+    const heading = tab.headings[0];
+    enterEditMode(tab);
+    await exitEditMode(tab);
+    t.assert(tab.headings[0] === heading, 'unchanged Markdown was rendered again');
+  },
+  csv_edit_undo_restores_append: async () => {
+    const text = ['header,value', ...Array(1300).fill('a,b')].join('\n');
+    await t.ws([t.entry('a.csv', text)]);
+    const tab = getActiveTab();
+    t.edit(tab, text + 'x');
+    t.edit(tab, text);
+    await exitEditMode(tab);
+    const table = tab.renderedWrapEl.querySelector('table');
+    const before = table.tBodies[0].rows.length;
+    const more = tab.renderedWrapEl.querySelector('.csv-more-bar button');
+    more.click();
+    await t.until(() => table.tBodies[0].rows.length > before);
+    t.assert(
+      table.tBodies[0].rows.length === 1300 && !tab.renderedWrapEl.querySelector('.csv-more-bar'),
+      'undo disabled CSV append',
+    );
+  },
+  committed_image_tab_capacity_and_reopen: async () => {
+    const started = t.gate();
+    const release = t.gate();
+    const svg = '<svg xmlns="http://www.w3.org/2000/svg" width="2" height="2"/>';
+    const fillers = Array.from({ length: MAX_TABS - 3 }, (_, i) => 'file-' + i + '.txt');
+    let reads = 0;
+    await t.ws(
+      [
+        t.entry('a.txt', 'a'),
+        ...fillers.map((name) => t.entry(name, 'x')),
+        t.entry('image.md', '![pixel](pixel.svg)'),
+        t.entry('z.txt', 'z'),
+        {
+          rawPath: 'root/pixel.svg',
+          size: t.bytes(svg).length,
+          loadBytes: async () => {
+            if (++reads === 1) {
+              started.resolve();
+              await release.promise;
+            }
+            return t.bytes(svg);
+          },
+        },
+      ],
+      { preferredRelPath: 'a.txt' },
+    );
+    for (const name of fillers) await openFile(name);
+    const pending = openFile('image.md');
+    try {
+      await started.promise;
+      const old = findTabByPath('image.md');
+      t.assert(openTabs.length === MAX_TABS - 1 && old, 'image tab not committed');
+      await openFile('z.txt');
+      t.assert(openTabs.length === MAX_TABS && findTabByPath('z.txt'), 'committed tab counted twice');
+      await closeTab(old.id);
+      await openFile('image.md');
+      const replacement = findTabByPath('image.md');
+      t.assert(
+        replacement && replacement !== old && replacement.blobUrls.has('pixel.svg') && reads === 2,
+        'closed image tab could not reopen during stale read',
+      );
+      t.assert(openTabs.length === MAX_TABS, 'reopened tab count incorrect');
+    } finally {
+      release.resolve();
+      await pending;
+    }
+    t.assert(
+      activeLoads === 0 && pendingReadBytes === 0 && pendingOpenPromises.size === 0,
+      'image tab retained loading state',
+    );
+  },
+  markdown_image_concurrency: async () => {
+    const gates = Array.from({ length: MAX_PENDING_LOADS + 2 }, () => t.gate());
+    const names = gates.map((_, i) => 'doc-' + i + '.md');
+    const svg = '<svg xmlns="http://www.w3.org/2000/svg" width="2" height="2"/>';
+    let reads = 0;
+    let inFlight = 0;
+    let peak = 0;
+    await t.ws([
+      ...names.map((name) => t.entry(name, '# Original')),
+      {
+        rawPath: 'root/pixel.svg',
+        size: t.bytes(svg).length,
+        loadBytes: async () => {
+          const gate = gates[reads++];
+          inFlight++;
+          peak = Math.max(peak, inFlight);
+          try {
+            await gate.promise;
+            return t.bytes(svg);
+          } finally {
+            inFlight--;
+          }
+        },
+      },
+    ]);
+    for (const name of names) await openFile(name);
+    const tabs = names.map((name) => findTabByPath(name));
+    const renders = tabs.map((tab) => {
+      t.edit(tab, '![pixel](pixel.svg)');
+      return exitEditMode(tab);
+    });
+    try {
+      await t.until(() => reads >= MAX_PENDING_LOADS && loadCapacityWaiters.size === 2);
+      t.assert(reads === MAX_PENDING_LOADS, 'image concurrency limit exceeded');
+      const cancelled = tabs[tabs.length - 1];
+      t.edit(cancelled, '# Original');
+      await exitEditMode(cancelled);
+      await t.until(() => loadCapacityWaiters.size === 1);
+      gates[0].resolve();
+      await t.until(() => reads === MAX_PENDING_LOADS + 1);
+      t.assert(peak === MAX_PENDING_LOADS, 'queued image exceeded concurrency limit');
+    } finally {
+      for (const gate of gates) gate.resolve();
+      await Promise.all(renders);
+    }
+    t.assert(
+      reads === MAX_PENDING_LOADS + 1 &&
+        activeLoads === 0 &&
+        pendingReadBytes === 0 &&
+        loadCapacityWaiters.size === 0,
+      'image concurrency slot leaked or cancelled read started',
+    );
+    t.assert(tabs[tabs.length - 1].blobUrls.size === 0, 'cancelled image retained URL');
+  },
+  csv_cancelled_append: async () => {
+    const text = Array(1000).fill(Array(100).fill('cell').join(',')).join('\n');
+    await t.ws([t.entry('a.csv', text)]);
+    const tab = getActiveTab();
+    const oldTable = tab.renderedWrapEl.querySelector('table');
+    const before = oldTable.tBodies[0].rows.length;
+    const more = tab.renderedWrapEl.querySelector('.csv-more-bar button');
+    more.click();
+    tab.csvShowingSource = true;
+    await renderEditableTabView(tab);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    t.assert(
+      oldTable.tBodies[0].rows.length === before && !tab.renderedWrapEl.querySelector('table'),
+      'obsolete batch committed',
+    );
+    t.assert(tab.renderedWrapEl.querySelector('pre').textContent === text, 'source changed');
+    t.assert(availablePreviewElements(null) === MAX_PREVIEW_ELEMENTS, 'cancelled batch retained reservation');
+  },
+  csv_long_header_wrap: async () => {
+    const header = ['VERY_LONG_COLUMN_HEADER'.repeat(8), ...Array(11).fill('column')].join(',');
+    await t.ws([t.entry('a.csv', header + '\n' + Array(12).fill('value').join(','))]);
+    const th = getActiveTab().renderedWrapEl.querySelector('th');
+    t.assert(th.textContent === header.split(',')[0], 'header text lost');
+    const range = document.createRange();
+    range.selectNodeContents(th);
+    const bounds = th.getBoundingClientRect();
+    for (const rect of range.getClientRects())
+      t.assert(rect.right <= bounds.right + 1, 'header overlaps next column');
+  },
+  edit_exit_parser_failure: async () => {
+    await t.ws([t.entry('a.md', '# Before')]);
+    const tab = getActiveTab();
+    t.edit(tab, '# Latest');
+    const marked = window.marked;
+    try {
+      window.marked = {
+        ...marked,
+        parse() {
+          throw new Error('test parse failure');
+        },
+      };
+      await exitEditMode(tab);
+      t.assert(
+        !tab.isEditing && !tab.panelEl.classList.contains('is-editing'),
+        'editor state remained active',
+      );
+      t.assert(
+        tab.headerEl.querySelector('[aria-label="編集"]') &&
+          tab.renderedWrapEl.querySelector('pre')?.textContent === '# Latest',
+        'view controls or source missing',
+      );
+      t.assert(tab.isDirty && tab.previewBudgetFallback, 'draft or retry lost');
+    } finally {
+      window.marked = marked;
+    }
+    await renderEditableTabView(tab);
+    t.assert(tab.renderedWrapEl.querySelector('h1')?.textContent === 'Latest', 'retry failed');
+  },
+  image_waits_for_read_capacity: async () => {
+    const gate1 = t.gate();
+    const gate2 = t.gate();
+    const svg = '<svg xmlns="http://www.w3.org/2000/svg" width="2" height="2"/>';
+    let imageReads = 0;
+    await t.ws(
+      [
+        t.entry('a.txt', 'other'),
+        { ...t.entry('b.txt', 'b', gate1.promise), size: MAX_FILE_BYTES },
+        { ...t.entry('c.txt', 'c', gate2.promise), size: MAX_FILE_BYTES - 1024 },
+        t.entry('d.md', '![pixel](pixel.svg)'),
+        t.entry('e.md', '![pixel](pixel.svg)'),
+        {
+          rawPath: 'root/pixel.svg',
+          size: 2048,
+          loadBytes: async () => {
+            imageReads++;
+            return t.bytes(svg);
+          },
+        },
+      ],
+      { preferredRelPath: 'a.txt' },
+    );
+    const b = openFile('b.txt');
+    const c = openFile('c.txt');
+    await t.until(() => activeLoads === 2);
+    const d = openFile('d.md');
+    await t.until(() => loadCapacityWaiters.size === 1);
+    t.assert(imageReads === 0 && getActiveTab().path === 'd.md', 'image did not wait after tab commitment');
+    const dTab = getActiveTab();
+    const e = openFile('e.md');
+    await t.until(() => loadCapacityWaiters.size === 2);
+    await closeTab(getActiveTab().id);
+    await e;
+    t.assert(loadCapacityWaiters.size === 1 && imageReads === 0, 'closed image wait retained capacity');
+    gate1.resolve();
+    await d;
+    t.assert(
+      imageReads === 1 && dTab.blobUrls.has('pixel.svg'),
+      'image did not retry after capacity returned',
+    );
+    gate2.resolve();
+    await Promise.all([b, c]);
+    t.assert(pendingReadBytes === 0 && loadCapacityWaiters.size === 0, 'capacity leaked');
+  },
+  reload_closed_tab_cancels: async () => {
+    const f = t.file('initial', { name: 'a.txt' });
+    await t.ws([f.entry], { writable: true });
+    const tab = getActiveTab();
+    const started = t.gate();
+    const release = t.gate();
+    const original = f.h.getFile;
+    f.h.getFile = async () => {
+      started.resolve();
+      await release.promise;
+      return original();
+    };
+    const loading = reloadTab(tab);
+    await started.promise;
+    const signal = tab.reloadController.signal;
+    await closeTab(tab.id);
+    t.assert(signal.aborted, 'closed tab did not cancel reload');
+    release.resolve();
+    await loading;
+    t.assert(
+      !getActiveTab() && activeLoads === 0 && pendingReadBytes === 0,
+      'closed reload retained resources',
+    );
+  },
+  inactive_table_width_and_focus: async () => {
+    const text = ['header,header2', 'CSV_SENTINEL_8472,b', ...Array(1498).fill('a,b')].join('\n');
+    await t.ws([t.entry('a.csv', text), t.entry('b.txt', 'other')]);
+    const tab = getActiveTab();
+    const width = tab.panelEl.getBoundingClientRect().width;
+    const more = tab.renderedWrapEl.querySelector('.csv-more-bar button');
+    t.assert(more && more.tabIndex === 0, 'active CSV control not focusable');
+    await openFile('b.txt');
+    t.assert(tab.panelEl.getBoundingClientRect().width === width, 'inactive table width changed');
+    t.assert(
+      more.tabIndex === -1 && document.body.innerText.includes('CSV_SENTINEL_8472'),
+      'inactive CSV focus or DOM lost',
+    );
+    await openFile('a.csv');
+    t.assert(
+      more.tabIndex === 0 && tab.panelEl.getBoundingClientRect().width === width,
+      'focus not restored',
+    );
+    await openFile('b.txt');
+  },
+  tree_model_entry_cap: async () => {
+    await t.ws([t.entry('old.txt', 'old')]);
+    const previous = getActiveTab();
+    const entries = Array.from({ length: 1000 }, (_, i) =>
+      t.entry(`d${i}/${Array(52).fill('d').join('/')}/a.txt`, 'x'),
+    );
+    t.assert(!(await t.ws(entries)), 'generated directories bypassed tree limit');
+    t.assert(getActiveTab() === previous && workspaceFiles.has('old.txt'), 'workspace was discarded');
+  },
+  inactive_scroll_focus: async () => {
+    const header = Array.from({ length: 40 }, (_, i) => 'column-' + i).join(',');
+    const row = Array(40).fill('value').join(',');
+    await t.ws([t.entry('wide.csv', header + '\n' + row), t.entry('other.txt', 'other')]);
+    await setTabMode('multi');
+    await openFile('wide.csv');
+    const tab = getActiveTab();
+    await openFile('other.txt');
+    const scroll = tab.renderedWrapEl.querySelector('.csv-table-wrap');
+    t.assert(
+      scroll && scroll.tabIndex === -1,
+      'inactive CSV scroller remains focusable: found=' +
+        Boolean(scroll) +
+        ', tabindex=' +
+        (scroll ? scroll.getAttribute('tabindex') : 'missing') +
+        ', panelInactive=' +
+        tab.panelEl.classList.contains('is-inactive') +
+        ', mode=' +
+        tabMode +
+        ', tabs=' +
+        openTabs.length +
+        ', active=' +
+        (getActiveTab()?.path || 'none') +
+        ', kind=' +
+        tab.kind +
+        ', editable=' +
+        tab.editable,
+    );
+    const sentinel = document.createElement('button');
+    sentinel.type = 'button';
+    sentinel.textContent = 'keyboard test sentinel';
+    sentinel.tabIndex = 0;
+    scroll.parentNode.insertBefore(sentinel, scroll);
+    window.__lfvFocusTest = { sentinel, scroll };
+  },
+  toc_large_render_completes: async () => {
+    await t.ws([t.entry('README.md', '# Heading\n\n'.repeat(1200))]);
+    await t.until(() => tocStickyEl.querySelectorAll('.toc-btn').length === 1000);
+    t.assert(tocStickyEl.textContent.includes('先頭1,000件'), 'large TOC truncation label missing');
+  },
+  toc_cache_reuse: async () => {
+    await t.ws([t.entry('README.md', '# One\n\n## Two')]);
+    const tab = getActiveTab();
+    tab.editableHeadingCache = null;
+    const first = getEditableHeadings(tab, tab.draftText);
+    const second = getEditableHeadings(tab, tab.draftText);
+    t.assert(first.length === 2 && first === second, 'heading parse result was not reused');
+  },
+  markdown_render_yields: async () => {
+    await t.ws([t.entry('README.md', '# Small')]);
+    const tab = getActiveTab();
+    tab.draftText = '# Heading\n\n'.repeat(20000);
+    tab.editableHeadingCache = null;
+    let yielded = false;
+    const timer = new Promise((resolve) =>
+      setTimeout(() => {
+        yielded = true;
+        resolve();
+      }, 0),
+    );
+    let completed = false;
+    let afterSanitize = false;
+    const sanitized = t.gate();
+    const sanitize = window.DOMPurify.sanitize;
+    window.DOMPurify.sanitize = (...args) => {
+      const result = sanitize(...args);
+      setTimeout(() => {
+        afterSanitize = !completed;
+        sanitized.resolve();
+      }, 0);
+      return result;
+    };
+    try {
+      const rendering = renderMarkdownBodyInto(
+        tab,
+        workspaceFiles.get(tab.path),
+        tab.draftText,
+        tab.renderedWrapEl,
+        () => true,
+      ).then(() => {
+        completed = true;
+      });
+      await timer;
+      t.assert(yielded && !completed, 'Markdown rendering did not yield to the event loop');
+      await sanitized.promise;
+      t.assert(afterSanitize, 'Markdown did not yield after sanitization');
+      await rendering;
+    } finally {
+      window.DOMPurify.sanitize = sanitize;
+    }
+    t.assert(tab.headings.length === 20000, 'Markdown heading output was incomplete');
+  },
+  cancelled_single_read_releases_capacity: async () => {
+    await t.ws([
+      t.entry('a.txt', 'a'),
+      t.entry('c.txt', 'c'),
+      {
+        rawPath: 'root/b.txt',
+        size: 1,
+        loadBytes: (signal) =>
+          new Promise((resolve, reject) => {
+            signal.addEventListener('abort', () => reject(new DOMException('cancelled', 'AbortError')), {
+              once: true,
+            });
+          }),
+      },
+    ]);
+    await setTabMode('single');
+    const pending = openFile('b.txt');
+    await t.until(() => pendingReadBytes > 0);
+    await openFile('c.txt');
+    await pending;
+    t.assert(
+      getActiveTab().path === 'c.txt' && pendingReadBytes === 0 && activeLoads === 0,
+      'cancelled read retained capacity',
+    );
+  },
+  latest_selection_waits_for_capacity: async () => {
+    const gates = Array.from({ length: 4 }, () => t.gate());
+    await t.ws([
+      t.entry('a.txt', 'a'),
+      ...gates.map((gate, i) => t.entry('b' + i + '.txt', 'b', gate.promise)),
+      t.entry('z.txt', 'latest'),
+    ]);
+    await setTabMode('single');
+    const pending = gates.map((_, i) => openFile('b' + i + '.txt'));
+    await t.until(() => activeLoads === MAX_PENDING_LOADS);
+    const latest = openFile('z.txt');
+    gates[0].resolve();
+    await latest;
+    for (const gate of gates) gate.resolve();
+    await Promise.all(pending);
+    t.assert(
+      getActiveTab().path === 'z.txt' && activeLoads === 0 && pendingReadBytes === 0,
+      'latest selection lost at capacity',
+    );
+  },
+  reload_preview_budget: async () => {
+    const text = 'paragraph\n\n'.repeat(45000);
+    const a = t.file(text, { name: 'a.md' });
+    await t.ws([a.entry, ...['b.md', 'c.md', 'd.md'].map((name) => t.entry(name, text))], { writable: true });
+    for (const name of ['b.md', 'c.md', 'd.md', 'a.md']) await openFile(name);
+    const old = getActiveTab();
+    await reloadTab(old);
+    t.assert(
+      old.disposed &&
+        !getActiveTab().previewBudgetFallback &&
+        getActiveTab().renderedWrapEl.querySelectorAll('p').length === 45000,
+      'reload degraded preview',
+    );
+  },
+  stale_draft_render: async () => {
+    await t.ws([t.entry('README.md', '# Original')]);
+    const tab = getActiveTab();
+    enterEditMode(tab);
+    t.edit(tab, '# Old\n\n'.repeat(12000));
+    const rendering = renderEditableTabView(tab);
+    t.edit(tab, '# Latest');
+    t.assert(!(await rendering), 'superseded draft was committed');
+    t.assert(
+      tab.renderedWrapEl.querySelector('h1')?.textContent === 'Original',
+      'last complete preview was lost',
+    );
+    await exitEditMode(tab);
+    t.assert(
+      tab.previewText === '# Latest' && tab.headings[0].textContent === 'Latest',
+      'latest draft was lost',
+    );
+  },
+  markdown_image_reuse: async () => {
+    const pixel = Uint8Array.from(
+      atob('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+Wk3sAAAAASUVORK5CYII='),
+      (c) => c.charCodeAt(0),
+    );
+    let reads = 0;
+    await t.ws([
+      t.entry('README.md', '![pixel](pixel.png)'),
+      {
+        rawPath: 'root/pixel.png',
+        loadBytes: async () => {
+          reads++;
+          return pixel;
+        },
+      },
+    ]);
+    const tab = getActiveTab();
+    const url = tab.blobUrls.get('pixel.png');
+    t.edit(tab, '![pixel](pixel.png)\n\nnew text');
+    await exitEditMode(tab);
+    t.assert(reads === 1 && tab.blobUrls.get('pixel.png') === url, 'unchanged image was reloaded');
+    t.edit(tab, '# No image');
+    await exitEditMode(tab);
+    t.assert(tab.blobUrls.size === 0 && totalReservedImagePixels === 0, 'removed reference retained image');
+  },
+  cancelled_mounted_image_read: async () => {
+    const started = t.gate();
+    const release = t.gate();
+    const svg = '<svg xmlns="http://www.w3.org/2000/svg" width="2" height="2"/>';
+    await t.ws([
+      t.entry('README.md', '# Original'),
+      {
+        rawPath: 'root/pixel.svg',
+        size: t.bytes(svg).length,
+        loadBytes: async () => {
+          started.resolve();
+          await release.promise;
+          return t.bytes(svg);
+        },
+      },
+    ]);
+    const tab = getActiveTab();
+    t.edit(tab, '# Old\n\n![pixel](pixel.svg)');
+    const rendering = renderEditableTabView(tab);
+    await started.promise;
+    t.edit(tab, '# New');
+    release.resolve();
+    t.assert(!(await rendering), 'obsolete mounted image rendering succeeded');
+    t.assert(
+      !tab.renderedWrapEl.querySelector('img:not([src])') && tab.blobUrls.size === 0,
+      'cancelled image retained incomplete DOM',
+    );
+    await exitEditMode(tab);
+    t.assert(tab.previewText === '# New' && tab.headings[0].textContent === 'New', 'latest preview missing');
+  },
+  reused_image_budget_and_stale_error: async () => {
+    const svg = '<svg xmlns="http://www.w3.org/2000/svg" width="2" height="2"/>';
+    await t.ws([
+      t.entry('README.md', '![pixel](pixel.svg)'),
+      t.entry('pixel.svg', svg),
+      t.entry('z.txt', 'z'),
+    ]);
+    const tab = getActiveTab();
+    const old = tab.renderedWrapEl.querySelector('img');
+    const url = tab.blobUrls.get('pixel.svg');
+    t.edit(tab, '![pixel](pixel.svg)\nchanged');
+    await exitEditMode(tab);
+    old.dispatchEvent(new Event('error'));
+    t.assert(
+      tab.blobUrls.get('pixel.svg') === url && tab.renderedWrapEl.querySelector('img'),
+      'stale image event released current URL',
+    );
+    await openFile('z.txt');
+    const other = getActiveTab();
+    other.currentByteLength = MAX_TAB_BYTES - tab.currentByteLength - tab.imageBytes;
+    await openFile('README.md');
+    t.edit(tab, tab.draftText + ' more text');
+    await exitEditMode(tab);
+    t.assert(
+      retainedTabBytes() <= MAX_TAB_BYTES && !tab.blobUrls.has('pixel.svg'),
+      'reused image exceeded aggregate bytes',
+    );
+  },
+  svg_intrinsic_dimensions: async () => {
+    const svg = (attrs, body = '') =>
+      new TextEncoder().encode('<svg xmlns="http://www.w3.org/2000/svg" ' + attrs + '>' + body + '</svg>');
+    t.assert(
+      rasterImagePixels(svg('width="20" height="10" viewBox="0 0 100000 100000"'), 'svg') === 200,
+      'viewBox was counted as pixels',
+    );
+    t.assert(rasterImagePixels(svg('viewBox="0 0 20 10"'), 'svg') === 45000, 'viewBox-only sizing rejected');
+    t.assert(
+      rasterImagePixels(svg('width="20" height="10"', '<path style="fill:red;stroke:blue"/>'), 'svg') === 200,
+      'safe inline style rejected',
+    );
+    t.assert(
+      rasterImagePixels(
+        svg('width="20" height="10"', '<defs><path id="p"/></defs><use href="#p"/>'),
+        'svg',
+      ) === 200,
+      'simple use rejected',
+    );
+    for (const fill of ['url(#g)', "url('#g')", 'url(&quot;#g&quot;)', 'url( #g )']) {
+      t.assert(
+        rasterImagePixels(
+          svg('width="20" height="10"', '<linearGradient id="g"/><rect fill="' + fill + '"/>'),
+          'svg',
+        ) === 200,
+        'local gradient rejected: ' + fill,
+      );
+    }
+    for (const input of [
+      svg('width="20" height="10"', '<rect fill="url(https://example.invalid/g.svg#g)"/>'),
+      svg('width="20" height="10"', '<rect fill="url(&quot;https://example.invalid/g.svg#g&quot;)"/>'),
+      svg('width="20" height="10"', '<g id="p"><use href="#p"/></g>'),
+      svg('width="20" height="10"', '<linearGradient id="a" href="#b"/><linearGradient id="b" href="#a"/>'),
+      svg(
+        'width="300" height="300"',
+        '<defs><path id="p" d="M0 0 ' +
+          'L100 100 '.repeat(1000) +
+          '"/></defs>' +
+          '<use href="#p"/>'.repeat(500),
+      ),
+      svg('width="20" height="10"', '<filter id="f"><feGaussianBlur stdDeviation="100"/></filter>'),
+      svg('width="20" height="10" style="width:100000px"'),
+      svg('width="20" height="10"', '<style>svg { width: 100000px }</style>'),
+      svg('width="20" height="10"', '<image href="https://example.invalid/x"/>'),
+      svg('width="20" height="10"', '<g>'),
+    ])
+      t.assert(rasterImagePixels(input, 'svg') === null, 'unsafe or indeterminate SVG accepted');
+  },
+  image_error_releases_reservation: async () => {
+    const broken = Uint8Array.from(
+      atob('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+Wk3sAAAAASUVORK5CYII='),
+      (c) => c.charCodeAt(0),
+    );
+    t.assert(rasterImagePixels(broken, 'png') === 1, 'fixture does not pass header validation');
+    await t.ws([
+      t.entry('README.md', '![broken](broken.png)'),
+      { rawPath: 'root/broken.png', loadBytes: async () => broken },
+    ]);
+    const tab = getActiveTab();
+    const img = tab.renderedWrapEl.querySelector('img');
+    t.assert(img && tab.blobUrls.size === 1, 'image was not reserved before error');
+    // Exercise the application's error listener, independent of decoder tolerance.
+    img.dispatchEvent(new Event('error'));
+    await t.until(() => tab.renderedWrapEl.textContent.includes('[画像を表示できません'));
+    t.assert(
+      tab.blobUrls.size === 0 &&
+        tab.imageBytes === 0 &&
+        !imagePixelReservations.has(tab) &&
+        totalReservedImagePixels === 0,
+      'failed image retained reservation',
+    );
+  },
+  image_reload_reservation: async () => {
+    const pixel = Uint8Array.from(
+      atob('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+Wk3sAAAAASUVORK5CYII='),
+      (c) => c.charCodeAt(0),
+    );
+    const file = t.file(pixel, { name: 'pixel.png' });
+    await t.ws([file.entry], { writable: true });
+    const oldTab = getActiveTab();
+    await t.until(() => oldTab.bodyEl.querySelector('img')?.naturalWidth === 1);
+    t.assert(totalReservedImagePixels === 1, 'initial image reservation incorrect');
+    await reloadTab(oldTab);
+    const replacement = getActiveTab();
+    await t.until(() => replacement.bodyEl.querySelector('img')?.naturalWidth === 1);
+    t.assert(
+      totalReservedImagePixels === 1 && imagePixelReservations.size === 1,
+      'reload double-counted image pixels',
+    );
+  },
+  image_reload_aggregate_limit: async () => {
+    const source =
+      '<svg xmlns="http://www.w3.org/2000/svg" width="4000" height="4000"><rect width="4000" height="4000" fill="red"/></svg>';
+    const first = t.file(source, { name: 'a.svg' });
+    const second = t.file(source, { name: 'b.svg' });
+    await t.ws([first.entry, second.entry], { writable: true });
+    await openFile('b.svg');
+    const old = getActiveTab();
+    await t.until(() => old.bodyEl.querySelector('img')?.naturalWidth === 4000);
+    t.assert(totalReservedImagePixels === MAX_TOTAL_IMAGE_PIXELS, 'aggregate limit fixture invalid');
+    await reloadTab(old);
+    const replacement = getActiveTab();
+    await t.until(() => replacement.bodyEl.querySelector('img')?.naturalWidth === 4000);
+    t.assert(
+      old.disposed &&
+        totalReservedImagePixels === MAX_TOTAL_IMAGE_PIXELS &&
+        imagePixelReservations.size === 2,
+      'reload lost image at aggregate limit',
+    );
+  },
+  resource_lifecycle: async () => {
+    const pixel = Uint8Array.from(
+      atob('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+Wk3sAAAAASUVORK5CYII='),
+      (c) => c.charCodeAt(0),
+    );
+    const entries = [t.entry('index.txt', 'start')];
+    entries.push(...Array.from({ length: 20 }, (_, i) => t.entry('doc-' + i + '.md', '![pixel](pixel.png)')));
+    entries.push({ rawPath: 'root/pixel.png', loadBytes: async () => pixel });
+    await t.ws(entries);
+    closeAllTabsInternal();
+    syncWorkspaceChrome();
+    t.assert(totalReservedImagePixels === 0, 'initial workspace image reservation was not released');
+    const detached = await createTab(workspaceFiles.get('doc-0.md'));
+    t.assert(
+      detached.pendingImageLoads.length === 1 && detached.blobUrls.size === 0,
+      'image decoded before commit',
+    );
+    revokeTabResources(detached);
+    t.assert(
+      detached.pendingImageLoads.length === 0 && totalReservedImagePixels === 0,
+      'uncommitted image retained',
+    );
+    for (let i = 0; i < 20; i++) {
+      await openFile('doc-' + i + '.md');
+      const tab = getActiveTab();
+      await t.until(() => tab.blobUrls.size === 1 && tab.panelEl.querySelector('img')?.naturalWidth === 1);
+      await closeTab(tab.id);
+      t.assert(
+        totalReservedImagePixels === 0 && imagePixelReservations.size === 0,
+        'image reservation leaked after close',
+      );
+    }
+  },
+  performance_profile: async () => {
+    const frames = () =>
+      new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    const longTasks = [];
+    const observer = new PerformanceObserver((list) => {
+      longTasks.push(...list.getEntries().map((entry) => entry.duration));
+    });
+    observer.observe({ type: 'longtask', buffered: false });
+    const measure = async (name, action) => {
+      const start = performance.now();
+      const taskStart = longTasks.length;
+      await action();
+      await frames();
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      const elapsed = performance.now() - start;
+      const tasks = longTasks.slice(taskStart);
+      console.log(
+        'LFV_PERF operation=' +
+          name +
+          ' elapsed=' +
+          elapsed.toFixed(1) +
+          'ms longtasks=' +
+          tasks.length +
+          ' max=' +
+          Math.max(0, ...tasks).toFixed(1) +
+          'ms',
+      );
+      return elapsed;
+    };
+    try {
+      const markdown = '# Heading\n\nParagraph **bold** [link](a.txt)\n\n'.repeat(1000);
+      const csv = Array(600).fill(Array(100).fill('value').join(',')).join('\n');
+      const markdownMs = await measure('markdown-render', () =>
+        t.ws([t.entry('a.md', markdown), t.entry('b.csv', csv), t.entry('a.txt', 'sample')]),
+      );
+      if (window.__lfvPerfStrict) t.assert(markdownMs < 500, 'Markdown render exceeded budget');
+      const csvMs = await measure('csv-render', () => openFile('b.csv'));
+      t.assert(
+        csvMs < (window.__lfvPerfStrict ? 350 : 500),
+        'CSV initial render exceeded budget: ' + csvMs.toFixed(1) + 'ms',
+      );
+      const csvTable = getActiveTab().renderedWrapEl.querySelector('table');
+      const more = getActiveTab().renderedWrapEl.querySelector('.csv-more-bar button');
+      const rowsBefore = csvTable.tBodies[0].rows.length;
+      const csvBatchMs = await measure('csv-more-batch', async () => {
+        more.click();
+        await t.until(() => csvTable.tBodies[0].rows.length > rowsBefore);
+      });
+      t.assert(
+        csvBatchMs < (window.__lfvPerfStrict ? 350 : 500),
+        'CSV batch exceeded budget: ' + csvBatchMs.toFixed(1) + 'ms',
+      );
+      const switchMs = await measure('multi-tab-switch', () => openFile('a.md'));
+      t.assert(
+        switchMs < (window.__lfvPerfStrict ? 300 : 500),
+        'tab switch exceeded budget: ' + switchMs.toFixed(1) + 'ms',
+      );
+      await measure('markdown-scroll', () => {
+        mainScrollEl.scrollTop = mainScrollEl.scrollHeight;
+      });
+      const tab = getActiveTab();
+      enterEditMode(tab);
+      await frames();
+      const mirrorStart = performance.now();
+      await measure('edit-input', () => t.edit(tab, markdown + '\nnew'));
+      await t.until(() => tab.previewText === tab.draftText);
+      const mirrorMs = performance.now() - mirrorStart;
+      console.log('LFV_PERF mirror-complete=' + mirrorMs.toFixed(1) + 'ms');
+      if (window.__lfvPerfStrict) t.assert(mirrorMs < 1500, 'mirror update exceeded budget');
+      await measure('edit-exit', () => exitEditMode(tab));
+      await measure('close-all', () => {
+        closeAllTabsInternal();
+        syncWorkspaceChrome();
+      });
+      t.assert(
+        tabPanelsEl.children.length === 0 && availablePreviewElements(null) === MAX_PREVIEW_ELEMENTS,
+        'closed previews retained',
+      );
+      const maxLongTask = Math.max(0, ...longTasks);
+      t.assert(
+        maxLongTask < (window.__lfvPerfStrict ? 300 : 750),
+        'long task exceeded budget: ' + maxLongTask.toFixed(1) + 'ms',
+      );
+      console.log('LFV_PERF longtasks=' + longTasks.length + ' max=' + maxLongTask.toFixed(1) + 'ms');
+    } finally {
+      observer.disconnect();
+    }
+  },
+  full_csv_performance: async () => {
+    const frames = () =>
+      new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    const measure = async (name, action) => {
+      const start = performance.now();
+      await action();
+      await frames();
+      const elapsed = performance.now() - start;
+      console.log('LFV_PERF full_csv=' + name + ' elapsed=' + elapsed.toFixed(1) + 'ms');
+      return elapsed;
+    };
+    const text = Array(1000).fill(Array(100).fill('cell').join(',')).join('\n');
+    await t.ws([t.entry('a.txt', 'other'), t.entry('b.csv', text)]);
+    await openFile('b.csv');
+    const tab = getActiveTab();
+    await window.__lfvPerfMetrics?.('full-csv-before');
+    const fillMs = await measure('fill', () => t.fillCsv(tab));
+    await window.__lfvPerfMetrics?.('full-csv-fill');
+    if (window.__lfvPerfStrict) t.assert(fillMs < 5000, 'full CSV fill exceeded budget');
+    t.assert(
+      tab.renderedWrapEl.querySelectorAll('td,th').length === MAX_TABLE_CELLS,
+      'full table incomplete',
+    );
+    const away = await measure('switch-away', () => openFile('a.txt'));
+    await window.__lfvPerfMetrics?.('full-csv-away');
+    const back = await measure('switch-back', () => openFile('b.csv'));
+    await window.__lfvPerfMetrics?.('full-csv-back');
+    const scroll = await measure('scroll', () => {
+      mainScrollEl.scrollTop = mainScrollEl.scrollHeight;
+      const wrap = tab.renderedWrapEl.querySelector('.csv-table-wrap');
+      wrap.scrollLeft = wrap.scrollWidth;
+    });
+    await window.__lfvPerfMetrics?.('full-csv-scroll');
+    if (window.__lfvPerfStrict) {
+      t.assert(away < 750 && back < 750 && scroll < 350, 'full CSV operation exceeded budget');
+    }
+  },
+  aggregate_preview_performance: async () => {
+    const markdown = 'paragraph\n\n'.repeat(45000);
+    const file = t.file(markdown, { name: 'a.md' });
+    await t.ws([file.entry, ...['b.md', 'c.md', 'd.md'].map((name) => t.entry(name, markdown))], {
+      writable: true,
+      preferredRelPath: 'a.md',
+    });
+    for (const name of ['b.md', 'c.md', 'd.md']) await openFile(name);
+    t.assert(availablePreviewElements(null) < 25000, 'aggregate fixture below target');
+    const frames = () =>
+      new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    const start = performance.now();
+    await openFile('a.md');
+    await frames();
+    const switched = performance.now() - start;
+    const tab = getActiveTab();
+    const editStart = performance.now();
+    t.edit(tab, markdown + '\nlatest');
+    await exitEditMode(tab);
+    await frames();
+    const edited = performance.now() - editStart;
+    t.assert(
+      tab.previewText === tab.draftText && !tab.previewBudgetFallback,
+      'aggregate preview edit failed',
+    );
+    const reloadStart = performance.now();
+    const reloading = reloadTab(tab);
+    await t.confirm(true);
+    await reloading;
+    await frames();
+    const reloaded = performance.now() - reloadStart;
+    t.assert(
+      tab.disposed && getActiveTab().renderedWrapEl.querySelectorAll('p').length === 45000,
+      'aggregate reload lost preview',
+    );
+    console.log(
+      'LFV_PERF aggregate-switch=' +
+        switched.toFixed(1) +
+        'ms edit=' +
+        edited.toFixed(1) +
+        'ms reload=' +
+        reloaded.toFixed(1) +
+        'ms',
+    );
+    if (window.__lfvPerfStrict)
+      t.assert(switched < 1500 && edited < 4000 && reloaded < 4000, 'aggregate operations exceeded budget');
+  },
+  memory_lifecycle: async () => {
+    const content = '# Heading\n\nparagraph\n\n'.repeat(500) + '![pixel](pixel.svg)';
+    const file = t.file(content, { name: 'a.md' });
+    const svg = '<svg xmlns="http://www.w3.org/2000/svg" width="2" height="2"/>';
+    await t.ws(
+      [file.entry, t.entry('b.csv', Array(100).fill('a,b,c').join('\n')), t.entry('pixel.svg', svg)],
+      { writable: true },
+    );
+    const a = getActiveTab();
+    t.assert(a.blobUrls.size === 1 && totalReservedImagePixels === 4, 'memory image fixture not loaded');
+    t.assert(window.DOMPurify.removed.length === 0, 'sanitizer retained diagnostic DOM');
+    await openFile('b.csv');
+    await openFile('a.md');
+    t.edit(a, content + '\nnew');
+    await exitEditMode(a);
+    const reloading = reloadTab(a);
+    await t.confirm(true);
+    await reloading;
+    closeAllTabsInternal();
+    syncWorkspaceChrome();
+    await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    t.assert(
+      tabPanelsEl.children.length === 0 &&
+        availablePreviewElements(null) === MAX_PREVIEW_ELEMENTS &&
+        totalReservedImagePixels === 0 &&
+        pendingReadBytes === 0 &&
+        window.DOMPurify.removed.length === 0,
+      'lifecycle resources retained',
+    );
+  },
+  image_pixel_budget: async () => {
+    const png = Uint8Array.from(
+      atob('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+Wk3sAAAAASUVORK5CYII='),
+      (c) => c.charCodeAt(0),
+    );
+    const view = new DataView(png.buffer);
+    view.setUint32(16, 10000);
+    view.setUint32(20, 10000);
+    t.assert(rasterImagePixels(png, 'png') === 100000000, 'oversize fixture invalid');
+    await t.ws([
+      t.entry('README.md', '![large](large.png)'),
+      { rawPath: 'root/large.png', loadBytes: async () => png },
+    ]);
+    const markdown = getActiveTab();
+    t.assert(markdown.blobUrls.size === 0 && !markdown.renderedWrapEl.querySelector('img'), 'image decoded');
+    await openFile('large.png');
+    t.assert(getActiveTab().blobUrls.size === 0 && imagePixelReservations.size === 0, 'oversize reserved');
+  },
+  binary_metadata_only: async () => {
+    let read = false;
+    await t.ws([
+      {
+        rawPath: 'root/a.pdf',
+        size: 1024,
+        metadataOnly: true,
+        loadBytes: async () => {
+          read = true;
+          return new Uint8Array(1024);
+        },
+      },
+    ]);
+    t.assert(!read && getActiveTab().kind === 'binary', 'metadata-only file was read');
   },
   repeated_markdown_headings: async () => {
     const text = '# x\n\n'.repeat(20000);
@@ -695,9 +1798,11 @@ const regressionCases = {
   },
   aggregate_csv_budget: async () => {
     const row = Array(100).fill('x').join(',');
-    const text = Array(700).fill(row).join('\n');
+    const text = Array(980).fill(row).join('\n');
     await t.ws(['a.csv', 'b.csv', 'c.csv'].map((name) => t.entry(name, text)));
+    await t.fillCsv(getActiveTab());
     await openFile('b.csv');
+    await t.fillCsv(getActiveTab());
     await openFile('c.csv');
     const tab = getActiveTab();
     t.assert(
@@ -725,22 +1830,26 @@ const regressionCases = {
     const wide = Array(700).fill(Array(100).fill('x').join(',')).join('\n');
     const narrow = Array(2001).fill(Array(40).fill('y').join(',')).join('\n');
     await t.ws([t.entry('a.csv', wide), t.entry('b.csv', wide), t.entry('c.csv', narrow)]);
+    await t.fillCsv(getActiveTab());
     await openFile('b.csv');
+    await t.fillCsv(getActiveTab());
     await openFile('c.csv');
     const tab = getActiveTab();
     const more = tab.renderedWrapEl.querySelector('.csv-more-bar button');
     t.assert(more && !more.disabled, 'initial progressive table missing');
-    more.click();
+    await t.fillCsv(tab);
     t.assert(
       tab.previewBudgetFallback && tab.renderedWrapEl.querySelector('pre').textContent === narrow,
       'progressive display bypassed limit',
     );
   },
   pending_preview_budget_release: async () => {
-    const text = Array(700).fill(Array(100).fill('x').join(',')).join('\n');
+    const text = Array(980).fill(Array(100).fill('x').join(',')).join('\n');
     await t.ws(['a.csv', 'b.csv', 'c.csv'].map((name) => t.entry(name, text)));
+    await t.fillCsv(getActiveTab());
     const base = availablePreviewElements(null);
     const detached = await createTab(workspaceFiles.get('b.csv'));
+    await t.fillCsv(detached);
     t.assert(availablePreviewElements(null) < base, 'detached preview was not reserved');
     const blocked = await createTab(workspaceFiles.get('c.csv'));
     t.assert(blocked.previewBudgetFallback, 'pending preview bypassed budget');
@@ -900,6 +2009,37 @@ const regressionCases = {
     t.assert(body.querySelector('.md-pre-copy'), 'code copy missing');
     body.querySelector('a').click();
     await t.until(() => getActiveTab().path === 'a.txt');
+  },
+  markdown_line_breaks: async () => {
+    const text =
+      '# 見出し\n\n一行目\n二行目\n\n別の段落\n\n- 項目\n\n| A |\n| --- |\n| B |\n\n```\ncode 1\ncode 2\n```';
+    await t.ws([t.entry('README.md', text)]);
+    const tab = getActiveTab();
+    const preview = tab.renderedWrapEl;
+    const paragraph = preview.querySelector('.md-body p');
+    t.assert(
+      paragraph?.querySelectorAll('br').length === 1 && paragraph.innerText === '一行目\n二行目',
+      'Markdown line break missing',
+    );
+    t.assert(
+      preview.querySelectorAll('.md-body p').length === 2 &&
+        preview.querySelector('h1')?.textContent === '見出し' &&
+        preview.querySelector('li')?.textContent === '項目' &&
+        preview.querySelector('td')?.textContent === 'B' &&
+        preview.querySelector('pre code')?.textContent.trimEnd() === 'code 1\ncode 2',
+      'Markdown block rendering changed',
+    );
+    const draft = '変更後の一行目\n変更後の二行目';
+    t.edit(tab, draft);
+    await t.until(() => tab.previewText === draft);
+    t.assert(preview.querySelector('.md-body p br'), 'live mirror line break missing');
+    await exitEditMode(tab);
+    t.assert(
+      preview.querySelector('.md-body p')?.innerText === draft &&
+        tab.savedText === text &&
+        tab.draftText === draft,
+      'view mode line break or source changed',
+    );
   },
   markdown_edit_mirror_focus: async () => {
     await t.ws([

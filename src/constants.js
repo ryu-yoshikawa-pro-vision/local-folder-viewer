@@ -31,7 +31,9 @@ export const ALLOWED_DOTDIRS = new Set(['.github', '.agents', '.claude']);
 export const MARKDOWN_EXTS = new Set(['md', 'markdown', 'mdx']);
 export const TABULAR_EXTS = new Set(['csv', 'tsv']);
 export const CSV_INITIAL_ROWS = 1000;
+export const CSV_INITIAL_CELLS = 5000;
 export const CSV_BATCH_ROWS = 2000;
+export const CSV_BATCH_CELLS = 10000;
 
 export const IMAGE_MIMES = {
   png: 'image/png',
@@ -131,6 +133,8 @@ export const MD_CODE_HIGHLIGHT_LIMIT = 200000;
 
 export const MAX_TREE_ENTRIES = 50000;
 export const MAX_MARKDOWN_NODES = 50000;
+export const MAX_IMAGE_PIXELS = 16000000;
+export const MAX_TOTAL_IMAGE_PIXELS = 32000000;
 export const MAX_PREVIEW_ELEMENTS = 200000;
 export const MAX_TOC_HEADINGS = 1000;
 export const MAX_PATH_DEPTH = 64;

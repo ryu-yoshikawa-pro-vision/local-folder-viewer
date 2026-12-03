@@ -3,7 +3,9 @@ import {
   LARGE_CODE_BYTES,
   LARGE_CODE_LINES,
   CSV_INITIAL_ROWS,
+  CSV_INITIAL_CELLS,
   CSV_BATCH_ROWS,
+  CSV_BATCH_CELLS,
   MAX_TABLE_CELLS,
   MAX_PREVIEW_ELEMENTS,
 } from './constants.js';
@@ -11,7 +13,7 @@ import { countLines } from './utils.js';
 import { parseDelimitedTable } from './delimited.js';
 
 // Reservations include detached panels being loaded. Plain text fallbacks contain only a few elements.
-/** @type {Map<TabRecord, number>} */
+/** @type {Map<{disposed: boolean}, number>} */
 const previewElements = new Map();
 
 export function availablePreviewElements(tab) {
@@ -24,6 +26,13 @@ export function availablePreviewElements(tab) {
 
 export function releasePreviewElements(tab) {
   previewElements.delete(tab);
+}
+
+export function transferPreviewElements(from, to) {
+  const count = previewElements.get(from);
+  previewElements.delete(from);
+  previewElements.delete(to);
+  if (count !== undefined) previewElements.set(to, count);
 }
 
 export function reservePreviewElements(tab, count) {
@@ -96,9 +105,23 @@ export function buildSourceCodeBlock(text, byteLength, ext, tab = null) {
   return { frag, lineCount };
 }
 
-export function renderTabularBodyInto(tab, entry, text, byteLength, container, onBudgetFallback) {
+export async function renderTabularBodyInto(
+  tab,
+  entry,
+  text,
+  byteLength,
+  container,
+  onBudgetFallback,
+  isCurrent = () => !tab.disposed,
+) {
   container.textContent = '';
   tab.headings = [];
+  const seq = tab.renderSeq;
+  const valid = () => !tab.disposed && seq === tab.renderSeq && isCurrent();
+  if (tab.csvShowingSource && tab.tabularStats && tab.tabularStatsText === text) {
+    container.appendChild(buildSourceCodeBlock(text, byteLength, entry.ext).frag);
+    return;
+  }
 
   const delimiter = entry.ext === 'tsv' ? '\t' : ',';
   let rows;
@@ -116,6 +139,7 @@ export function renderTabularBodyInto(tab, entry, text, byteLength, container, o
     if (r.length > colCount) colCount = r.length;
   }
   tab.tabularStats = { rowCount: rows.length, colCount };
+  tab.tabularStatsText = text;
   if (tab.csvShowingSource) {
     container.appendChild(buildSourceCodeBlock(text, byteLength, entry.ext).frag);
     return;
@@ -129,11 +153,19 @@ export function renderTabularBodyInto(tab, entry, text, byteLength, container, o
     return;
   }
 
-  const dataRows = rows.slice(1);
-  const maxRows = Math.min(dataRows.length, Math.max(0, Math.floor(MAX_TABLE_CELLS / colCount) - 1));
-  const initialRows = Math.min(CSV_INITIAL_ROWS, maxRows);
+  const headerCells = rows[0];
+  let dataRows = rows.slice(1);
+  const dataRowCount = dataRows.length;
+  rows = null;
+  const maxRows = Math.min(dataRowCount, Math.max(0, Math.floor(MAX_TABLE_CELLS / colCount) - 1));
+  const initialRows = Math.min(
+    CSV_INITIAL_ROWS,
+    maxRows,
+    Math.max(1, Math.floor(CSV_INITIAL_CELLS / colCount)),
+  );
+  const batchRows = Math.max(1, Math.min(CSV_BATCH_ROWS, Math.floor(CSV_BATCH_CELLS / colCount)));
   // Reserve the table, header, body, row/cell elements and optional more bar before creating DOM.
-  const elementCount = (count) => 5 + colCount + count * (colCount + 1) + (count < dataRows.length ? 3 : 0);
+  const elementCount = (count) => 5 + colCount + count * (colCount + 1) + (count < dataRowCount ? 3 : 0);
   if (!reservePreviewElements(tab, elementCount(initialRows))) {
     renderPreviewBudgetFallback(tab, text, byteLength, container);
     return;
@@ -144,10 +176,13 @@ export function renderTabularBodyInto(tab, entry, text, byteLength, container, o
 
   const table = document.createElement('table');
   table.className = 'csv-table';
+  if (colCount >= 12 || maxRows * colCount >= 20000) {
+    table.classList.add('csv-table-fixed');
+    table.style.setProperty('--csv-table-min-width', `${colCount * 88}px`);
+  }
 
   const thead = document.createElement('thead');
   const headTr = document.createElement('tr');
-  const headerCells = rows[0];
   for (let c = 0; c < colCount; c++) {
     const th = document.createElement('th');
     th.scope = 'col';
@@ -164,7 +199,8 @@ export function renderTabularBodyInto(tab, entry, text, byteLength, container, o
 
   let renderedRows = 0;
 
-  const appendBatch = (limit) => {
+  const appendBatch = async (limit) => {
+    if (!valid() || !dataRows) return false;
     const end = Math.min(renderedRows + limit, maxRows);
     if (!reservePreviewElements(tab, elementCount(end))) {
       renderPreviewBudgetFallback(tab, text, byteLength, container);
@@ -172,6 +208,8 @@ export function renderTabularBodyInto(tab, entry, text, byteLength, container, o
       return false;
     }
     const frag = document.createDocumentFragment();
+    let chunkCells = 0;
+    let chunkStart = performance.now();
     for (let r = renderedRows; r < end; r++) {
       const tr = document.createElement('tr');
       const cells = dataRows[r];
@@ -181,13 +219,21 @@ export function renderTabularBodyInto(tab, entry, text, byteLength, container, o
         tr.appendChild(td);
       }
       frag.appendChild(tr);
+      chunkCells += colCount;
+      if (chunkCells >= 2048 || performance.now() - chunkStart >= 12) {
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        if (!valid()) return false;
+        chunkCells = 0;
+        chunkStart = performance.now();
+      }
     }
-    tbody.appendChild(frag);
+    if (!valid()) return false;
+    if (frag.childNodes.length) tbody.appendChild(frag);
     renderedRows = end;
     return true;
   };
 
-  if (!appendBatch(CSV_INITIAL_ROWS)) return;
+  if (!(await appendBatch(initialRows))) return;
 
   if (renderedRows < dataRows.length) {
     const moreBar = document.createElement('div');
@@ -201,24 +247,34 @@ export function renderTabularBodyInto(tab, entry, text, byteLength, container, o
     moreBtn.type = 'button';
     moreBtn.className = 'btn-copy';
 
+    let appending = false;
+    const onMoreClick = async () => {
+      if (appending || !dataRows) return;
+      appending = true;
+      try {
+        if (await appendBatch(batchRows)) updateMoreUi();
+      } finally {
+        appending = false;
+      }
+    };
     const updateMoreUi = () => {
-      const rem = dataRows.length - renderedRows;
+      const rem = dataRowCount - renderedRows;
       if (rem <= 0) {
+        moreBtn.removeEventListener('click', onMoreClick);
         moreBar.remove();
+        dataRows = null;
         return;
       }
-      moreNote.textContent = `${renderedRows.toLocaleString()} / ${dataRows.length.toLocaleString()} データ行を表示中`;
-      if ((renderedRows + 2) * colCount > MAX_TABLE_CELLS) {
+      moreNote.textContent = `${renderedRows.toLocaleString()} / ${dataRowCount.toLocaleString()} データ行を表示中`;
+      if (renderedRows >= maxRows) {
         moreNote.textContent += '（描画上限。全文はソース表示で確認できます）';
         moreBtn.disabled = true;
+        moreBtn.removeEventListener('click', onMoreClick);
+        dataRows = null;
       }
       moreBtn.textContent = `さらに表示（残り ${rem.toLocaleString()} 行）`;
     };
-
-    moreBtn.addEventListener('click', () => {
-      if (appendBatch(CSV_BATCH_ROWS)) updateMoreUi();
-    });
-
+    moreBtn.addEventListener('click', onMoreClick);
     updateMoreUi();
     moreBar.appendChild(moreNote);
     moreBar.appendChild(moreBtn);

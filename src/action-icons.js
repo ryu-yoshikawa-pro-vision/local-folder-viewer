@@ -72,9 +72,15 @@ export function initActionTooltips() {
   /** @type {HTMLElement | null} */
   let owner = null;
   let timer = 0;
-  const observer = new MutationObserver(() => {
-    if (owner) position();
-  });
+  let positionFrame = 0;
+  const schedulePosition = () => {
+    if (positionFrame) return;
+    positionFrame = requestAnimationFrame(() => {
+      positionFrame = 0;
+      if (owner) position();
+    });
+  };
+  const observer = new MutationObserver(schedulePosition);
   function target(node) {
     const control = node instanceof Element ? node.closest('[data-tooltip]') : null;
     return control instanceof HTMLElement ? control : null;
@@ -82,6 +88,8 @@ export function initActionTooltips() {
 
   function hide() {
     clearTimeout(timer);
+    if (positionFrame) cancelAnimationFrame(positionFrame);
+    positionFrame = 0;
     observer.disconnect();
     owner?.removeAttribute('aria-describedby');
     owner = null;
@@ -155,12 +163,13 @@ export function initActionTooltips() {
       owner = control;
       control.setAttribute('aria-describedby', tooltip.id);
       tooltip.classList.remove('hidden');
-      observer.observe(app, {
-        childList: true,
-        subtree: true,
-        attributes: true,
-        attributeFilter: ['class', 'inert', 'data-tooltip'],
-      });
+      for (let node = control; node && app.contains(node); node = node.parentElement) {
+        observer.observe(node, {
+          childList: true,
+          attributes: true,
+          attributeFilter: ['class', 'inert', 'data-tooltip', 'disabled'],
+        });
+      }
     }
     position();
   }

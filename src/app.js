@@ -5,6 +5,7 @@ import {
   availablePreviewElements,
   reservePreviewElements,
   releasePreviewElements,
+  transferPreviewElements,
   renderPreviewBudgetFallback,
 } from './renderers.js';
 import {
@@ -22,6 +23,8 @@ import {
   MD_CODE_HIGHLIGHT_LIMIT,
   MAX_TREE_ENTRIES,
   MAX_MARKDOWN_NODES,
+  MAX_IMAGE_PIXELS,
+  MAX_TOTAL_IMAGE_PIXELS,
   MAX_TOC_HEADINGS,
   MAX_PATH_DEPTH,
   MAX_TAB_BYTES,
@@ -60,6 +63,7 @@ import {
   computeByteLength,
 } from './utils.js';
 import { parseFrontmatter } from './parsers.js';
+import { rasterImagePixels } from './image-limits.js';
 import { iconSvg, setActionIcon, setIconTooltip, initActionTooltips } from './action-icons.js';
 
 /**
@@ -105,6 +109,9 @@ let workspaceWritable = false;
 /** @type {Map<string, WorkspaceFile>} */
 let workspaceFiles = new Map();
 let expandedDirs = new Set();
+let workspaceTree = null;
+let workspaceSearchPaths = [];
+let treeRevision = 0;
 
 // Multi-tab state: each open tab owns its mounted <article class="tab-panel">, blob URLs, scrollTop, and headings
 /** @type {TabRecord[]} */
@@ -116,14 +123,52 @@ let pendingOpenPromises = new Map(); // relPath -> Promise<TabRecord|null> (prev
 let workspaceEpoch = 0;
 let openGeneration = 0;
 let selectionGeneration = 0;
+let selectionController = new AbortController();
+let openController = new AbortController();
+function nextSelectionGeneration() {
+  selectionController.abort();
+  selectionController = new AbortController();
+  return ++selectionGeneration;
+}
 let workspaceRequest = 0;
+let workspaceAbortController = new AbortController();
+let workspaceContentController = new AbortController();
+function nextWorkspaceRequest() {
+  workspaceAbortController.abort();
+  workspaceAbortController = new AbortController();
+  return ++workspaceRequest;
+}
 let loadingCount = 0;
 let loadingTimer = null;
 let activeLoads = 0;
+let pendingReadBytes = 0;
+const loadCapacityWaiters = new Set();
+
+function notifyLoadCapacity() {
+  for (const wake of loadCapacityWaiters) wake();
+}
+
+async function waitForLoadCapacity(ready, signal) {
+  while (!ready()) {
+    signal.throwIfAborted();
+    await new Promise((resolve) => {
+      const wake = () => {
+        loadCapacityWaiters.delete(wake);
+        signal.removeEventListener('abort', wake);
+        resolve(undefined);
+      };
+      loadCapacityWaiters.add(wake);
+      signal.addEventListener('abort', wake, { once: true });
+    });
+  }
+  signal.throwIfAborted();
+}
 
 function invalidatePendingOpens() {
   openGeneration++;
-  selectionGeneration++;
+  openController.abort();
+  openController = new AbortController();
+  nextSelectionGeneration();
   pendingOpenPromises.clear();
 }
 
@@ -170,6 +215,7 @@ async function confirmDiscard(tabs, message, label, valid = () => true) {
 
 let filterQuery = '';
 let cleanupScrollSpy = null;
+let tocGeneration = 0;
 let pendingConfirmResolver = null;
 
 // DOM References
@@ -287,29 +333,150 @@ function resolveWorkspacePath(baseFilePath, rawHref) {
   return null;
 }
 
-function getTabBlobUrl(tab, keyPath, bytes, mimeType) {
-  if (tab.blobUrls.has(keyPath)) {
-    return tab.blobUrls.get(keyPath);
+/** @type {Map<TabRecord, Map<string, number>>} */
+const imagePixelReservations = new Map();
+const imageByteReservations = new Map();
+let totalReservedImagePixels = 0;
+
+function releaseImageReservation(tab, path) {
+  const reservations = imagePixelReservations.get(tab);
+  const pixels = reservations?.get(path) || 0;
+  if (pixels) totalReservedImagePixels = Math.max(0, totalReservedImagePixels - pixels);
+  reservations?.delete(path);
+  if (reservations?.size === 0) imagePixelReservations.delete(tab);
+}
+
+function reserveImagePixels(tab, path, pixels) {
+  if (!Number.isSafeInteger(pixels) || pixels <= 0 || pixels > MAX_IMAGE_PIXELS)
+    throw new Error('画像の画素数が上限を超えています。');
+  const previous = imagePixelReservations.get(tab)?.get(path) || 0;
+  const total = totalReservedImagePixels - previous + pixels;
+  if (total > MAX_TOTAL_IMAGE_PIXELS) throw new Error('全タブの画像の画素数が上限を超えています。');
+  if (!imagePixelReservations.has(tab)) imagePixelReservations.set(tab, new Map());
+  imagePixelReservations.get(tab).set(path, pixels);
+  totalReservedImagePixels = total;
+}
+
+function releaseTabImage(tab, path, url) {
+  if (tab.blobUrls.get(path) !== url) return;
+  releaseImageReservation(tab, path);
+  const bytes = imageByteReservations.get(tab)?.get(path) || 0;
+  if (bytes) tab.imageBytes = Math.max(0, (tab.imageBytes || 0) - bytes);
+  const byteMap = imageByteReservations.get(tab);
+  byteMap?.delete(path);
+  if (byteMap?.size === 0) imageByteReservations.delete(tab);
+  tab.blobUrls.delete(path);
+  URL.revokeObjectURL(url);
+}
+
+function getTabBlobUrl(tab, keyPath, bytes, mimeType, ext) {
+  if (tab.blobUrls.has(keyPath)) return tab.blobUrls.get(keyPath);
+  const pixels = rasterImagePixels(bytes, ext);
+  if (pixels === null) throw new Error('画像の寸法を安全に確認できないため表示しません。');
+  reserveImagePixels(tab, keyPath, pixels);
+  try {
+    const url = URL.createObjectURL(new Blob([bytes], { type: mimeType || 'application/octet-stream' }));
+    tab.blobUrls.set(keyPath, url);
+    return url;
+  } catch (err) {
+    releaseImageReservation(tab, keyPath);
+    throw err;
   }
-  const blob = new Blob([bytes], { type: mimeType || 'application/octet-stream' });
-  const url = URL.createObjectURL(blob);
-  tab.blobUrls.set(keyPath, url);
-  return url;
+}
+
+function attachTabImage(tab, img, path, url) {
+  const fail = (err) => {
+    if (tab.disposed || !tab.panelEl.contains(img) || tab.blobUrls.get(path) !== url) return;
+    for (const candidate of tab.panelEl.querySelectorAll('img')) {
+      if (candidate.getAttribute('src') !== url) continue;
+      candidate.removeAttribute('src');
+      candidate.replaceWith(
+        document.createTextNode(
+          `[画像を表示できません: ${candidate.alt || path}${err ? ` (${err.message || err.name})` : ''}]`,
+        ),
+      );
+    }
+    releaseTabImage(tab, path, url);
+  };
+  img.addEventListener('error', () => fail(new Error('画像のデコードに失敗しました。')), { once: true });
+  img.addEventListener(
+    'load',
+    () => {
+      if (tab.disposed || tab.blobUrls.get(path) !== url || !tab.panelEl.contains(img)) return;
+      const naturalPixels = img.naturalWidth * img.naturalHeight;
+      const headerPixels = imagePixelReservations.get(tab)?.get(path) || 0;
+      try {
+        reserveImagePixels(tab, path, Math.max(headerPixels, naturalPixels));
+      } catch (err) {
+        fail(err);
+      }
+    },
+    { once: true },
+  );
+  img.decoding = 'async';
+  img.src = url;
 }
 
 function releaseTabImages(tab) {
-  for (const url of tab.blobUrls.values()) URL.revokeObjectURL(url);
+  for (const [path, url] of [...tab.blobUrls]) releaseTabImage(tab, path, url);
+  for (const [path] of imagePixelReservations.get(tab) || []) releaseImageReservation(tab, path);
+  imagePixelReservations.delete(tab);
+  imageByteReservations.delete(tab);
   tab.blobUrls.clear();
   tab.imageBytes = 0;
+  if (tab.pendingImageLoads) tab.pendingImageLoads.length = 0;
+}
+
+async function hydrateDeferredImages(tab) {
+  const pending = tab.pendingImageLoads || [];
+  tab.pendingImageLoads = [];
+  tab.deferImageLoading = false;
+  const originalImages = [...tab.panelEl.querySelectorAll('img:not([src])')];
+  const signal = tab.renderController?.signal;
+  try {
+    for (const load of pending) {
+      if (tab.disposed || tab.epoch !== workspaceEpoch || signal?.aborted) break;
+      await load();
+    }
+  } finally {
+    if (signal?.aborted && !tab.disposed) {
+      for (const img of originalImages) {
+        if (tab.panelEl.contains(img) && !img.hasAttribute('src'))
+          img.replaceWith(document.createTextNode(`[画像の読み込みを中止: ${img.alt || '画像'}]`));
+      }
+    }
+  }
+}
+
+function tabRetainedBytes(tab) {
+  return (tab.editable ? updateTabByteLength(tab) : tab.currentByteLength) + (tab.imageBytes || 0);
 }
 
 function retainedTabBytes() {
-  return openTabs.reduce((sum, tab) => sum + tab.currentByteLength + (tab.imageBytes || 0), 0);
+  return openTabs.reduce((sum, tab) => sum + tabRetainedBytes(tab), 0);
+}
+
+function editExceedsTabBudget() {
+  // UTF-8 uses at most three bytes per UTF-16 code unit; CRLF adds at most one.
+  // Skip exact encoding while the conservative total is safely below the limit.
+  const upper = openTabs.reduce((sum, tab) => {
+    const bytes =
+      tab.editable && tab.byteLengthText !== tab.draftText
+        ? tab.draftText.length * (tab.eol === '\r\n' ? 4 : 3) + (tab.hadBom ? 3 : 0)
+        : tab.currentByteLength;
+    return sum + bytes + (tab.imageBytes || 0);
+  }, 0);
+  return upper > MAX_TAB_BYTES && retainedTabBytes() > MAX_TAB_BYTES;
 }
 
 function revokeTabResources(tab) {
   if (!tab) return;
   tab.disposed = true;
+  tab.renderController?.abort();
+  tab.reloadController?.abort();
+  tab.renderSeq = (tab.renderSeq || 0) + 1;
+  tab.pendingImageLoads = [];
+  tab.editableHeadingCache = null;
   clearTimeout(tab._savedBadgeTimer);
   if (tab.mirrorTimer) {
     clearTimeout(tab.mirrorTimer);
@@ -489,14 +656,15 @@ function createFrontmatterElement(fields, baseFilePath) {
  * 4. Workspace Registration & Tree Construction
  * =========================================================================
  */
-/** @param {{preferredRelPath?: string | null, dirHandle?: FolderHandle | null, writable?: boolean, fromZip?: boolean, request?: number}} options */
+/** @param {{preferredRelPath?: string | null, dirHandle?: FolderHandle | null, writable?: boolean, fromZip?: boolean, request?: number, contentController?: AbortController}} options */
 async function applyWorkspaceEntries(rawEntries, fallbackTitle, options = {}) {
   const {
     preferredRelPath = null,
     dirHandle = null,
     writable = false,
     fromZip = false,
-    request = ++workspaceRequest,
+    request = nextWorkspaceRequest(),
+    contentController = new AbortController(),
   } = options;
   if (request !== workspaceRequest) return false;
   const includeDeveloperFiles = developerFilesEl.checked;
@@ -532,6 +700,7 @@ async function applyWorkspaceEntries(rawEntries, fallbackTitle, options = {}) {
     validItems.push({
       segs,
       loadBytes: item.loadBytes,
+      metadataOnly: item.metadataOnly,
       size: item.size,
       fileHandle: item.fileHandle || null,
     });
@@ -547,20 +716,12 @@ async function applyWorkspaceEntries(rawEntries, fallbackTitle, options = {}) {
     showNotice('重複するファイルパスがあるため読み込みを中止しました。');
     return false;
   }
-  workspaceEpoch++;
-  closeAllTabsInternal();
-
   // Detect if all files share a single top-level directory (e.g. "W01/...")
   const firstSegs = new Set(validItems.map((it) => (it.segs.length >= 2 ? it.segs[0] : '')));
   const hasSingleRoot = firstSegs.size === 1 && !firstSegs.has('');
 
-  if (hasSingleRoot) {
-    strippedRootPrefix = [...firstSegs][0];
-    workspaceTitle = strippedRootPrefix;
-  } else {
-    strippedRootPrefix = '';
-    workspaceTitle = fallbackTitle || 'フォルダ';
-  }
+  const nextRootPrefix = hasSingleRoot ? [...firstSegs][0] : '';
+  const nextTitle = nextRootPrefix || fallbackTitle || 'フォルダ';
 
   const nextMap = new Map();
   let anyWritableHandle = false;
@@ -574,11 +735,26 @@ async function applyWorkspaceEntries(rawEntries, fallbackTitle, options = {}) {
       name,
       ext: getExt(name),
       loadBytes: it.loadBytes,
+      metadataOnly: it.metadataOnly,
       size: it.size,
       fileHandle: it.fileHandle || null,
     });
   }
 
+  let tree;
+  try {
+    tree = buildTreeModel([...nextMap.keys()], nextMap);
+  } catch (err) {
+    showNotice(err.message);
+    return false;
+  }
+
+  workspaceEpoch++;
+  workspaceContentController.abort();
+  workspaceContentController = contentController;
+  closeAllTabsInternal();
+  strippedRootPrefix = nextRootPrefix;
+  workspaceTitle = nextTitle;
   workspaceDirHandle = dirHandle;
   workspaceRefreshUnavailable = fromZip
     ? 'ZIPは再選択してください。'
@@ -586,7 +762,9 @@ async function applyWorkspaceEntries(rawEntries, fallbackTitle, options = {}) {
   syncWorkspaceRefreshButton();
   workspaceWritable = Boolean(writable && anyWritableHandle);
   workspaceFiles = nextMap;
+  workspaceSearchPaths = [...nextMap.keys()].map((path) => ({ path, lower: path.toLowerCase() }));
   expandedDirs = new Set();
+  treeRevision++;
   filterQuery = '';
   filterInputEl.value = '';
   filterBoxEl.classList.remove('hidden');
@@ -596,7 +774,7 @@ async function applyWorkspaceEntries(rawEntries, fallbackTitle, options = {}) {
   workspaceRootBarEl.classList.remove('hidden');
 
   // Expand top-level directories by default
-  const tree = buildTreeModel(Array.from(workspaceFiles.keys()));
+  workspaceTree = tree;
   for (const dir of tree.dirs.values()) {
     expandedDirs.add(dir.key);
   }
@@ -610,42 +788,73 @@ async function applyWorkspaceEntries(rawEntries, fallbackTitle, options = {}) {
     initialPath = (rootReadme || anyReadme || firstMd || ordered[0])?.path || null;
   }
 
+  const committedEpoch = workspaceEpoch;
+  const initialSelection = selectionGeneration;
   syncWorkspaceChrome();
+  await renderTree();
+  if (committedEpoch !== workspaceEpoch) return false;
+  if (initialSelection !== selectionGeneration) return true;
   if (initialPath) await openFile(initialPath);
   else showNotice('表示できるファイルがありません。', true);
   return true;
 }
 
-function buildTreeModel(paths) {
+function buildTreeModel(paths, files = workspaceFiles) {
   const root = { dirs: new Map(), files: [] };
+  let entries = paths.length;
   for (const p of paths) {
     const parts = p.split('/');
     let curr = root;
+    let dirKey = '';
     for (let i = 0; i < parts.length - 1; i++) {
       const dirName = parts[i];
-      const dirKey = parts.slice(0, i + 1).join('/');
+      dirKey = dirKey ? `${dirKey}/${dirName}` : dirName;
       if (!curr.dirs.has(dirName)) {
+        if (++entries > MAX_TREE_ENTRIES) throw new Error('ファイルツリーの項目数が上限を超えています。');
         curr.dirs.set(dirName, { name: dirName, key: dirKey, dirs: new Map(), files: [] });
       }
       curr = curr.dirs.get(dirName);
     }
-    curr.files.push(workspaceFiles.get(p));
+    curr.files.push(files.get(p));
   }
+  const sortNode = (node) => {
+    node.dirs = new Map([...node.dirs].sort(([, a], [, b]) => jaCollator.compare(a.name, b.name)));
+    node.files.sort((a, b) => jaCollator.compare(a.name, b.name));
+    for (const dir of node.dirs.values()) sortNode(dir);
+  };
+  sortNode(root);
   return root;
 }
 
+function countVisibleTreeEntries(node, forceExpand, limit = 1000) {
+  let count = 0;
+  const pending = [node];
+  while (pending.length && count <= limit) {
+    const current = pending.pop();
+    count += current.files.length + current.dirs.size;
+    if (count > limit) break;
+    for (const dir of current.dirs.values()) {
+      if (forceExpand || expandedDirs.has(dir.key)) pending.push(dir);
+    }
+  }
+  return count;
+}
+
 function flattenTree(node, out = []) {
-  const sortedDirs = Array.from(node.dirs.values()).sort((a, b) => jaCollator.compare(a.name, b.name));
-  for (const d of sortedDirs) flattenTree(d, out);
-  const sortedFiles = [...node.files].sort((a, b) => jaCollator.compare(a.name, b.name));
-  for (const f of sortedFiles) out.push(f);
+  for (const d of node.dirs.values()) flattenTree(d, out);
+  for (const f of node.files) out.push(f);
   return out;
 }
 
 function expandParentDirs(relPath) {
   const parts = relPath.split('/');
   for (let i = 1; i < parts.length; i++) {
-    expandedDirs.add(parts.slice(0, i).join('/'));
+    const key = parts.slice(0, i).join('/');
+    if (expandedDirs.has(key)) continue;
+    expandedDirs.add(key);
+    treeRevision++;
+    const button = treeDirButtons.get(key);
+    if (button && !filterQuery.trim()) updateTreeDirectory(button);
   }
 }
 
@@ -687,102 +896,268 @@ function updateTreeFileState(btn, activePath, openTabByPath) {
   }
 }
 
-function buildTreeDom(node, depth, forceExpand) {
+/** @type {Map<string, HTMLButtonElement>} */
+const treeFileButtons = new Map();
+/** @type {Map<string, HTMLButtonElement>} */
+const treeDirButtons = new Map();
+let previousTreePaths = new Set();
+
+function makeTreeDirectory(dir, depth, isOpen) {
+  const group = document.createElement('div');
+  const btn = document.createElement('button');
+  btn.type = 'button';
+  btn.className = 'tree-dir-btn';
+  btn.dataset.dirKey = dir.key;
+  btn.setAttribute('aria-expanded', String(isOpen));
+  btn.style.paddingLeft = `${14 + depth * 14}px`;
+  btn.innerHTML = `${isOpen ? ICON_CHEVRON_D : ICON_CHEVRON_R}${iconSvg(isOpen ? 'folder' : 'folderClosed', 'tree-icon')}<span class="tree-name"></span>`;
+  btn.querySelector('.tree-name').textContent = dir.name;
+  treeDirButtons.set(dir.key, btn);
+  group.appendChild(btn);
+  return group;
+}
+
+function makeTreeFile(file, depth, activePath, openTabByPath) {
+  const btn = document.createElement('button');
+  btn.type = 'button';
+  btn.className = 'tree-file-btn';
+  btn.dataset.filePath = file.path;
+  btn.style.paddingLeft = `${14 + depth * 14 + 20}px`;
+  btn.innerHTML = `${getFileIconSvg(file.ext)}<span class="tree-name"></span>`;
+  btn.querySelector('.tree-name').textContent = file.name;
+  updateTreeFileState(btn, activePath, openTabByPath);
+  treeFileButtons.set(file.path, btn);
+  return btn;
+}
+
+function buildTreeDom(
+  node,
+  depth,
+  forceExpand,
+  activePath = getActiveTab()?.path,
+  openTabByPath = new Map(openTabs.map((t) => [t.path, t])),
+) {
   const frag = document.createDocumentFragment();
-  const activeTab = getActiveTab();
-  const activePath = activeTab ? activeTab.path : null;
-  const openTabByPath = new Map(openTabs.map((t) => [t.path, t]));
-
-  const dirs = Array.from(node.dirs.values()).sort((a, b) => jaCollator.compare(a.name, b.name));
-  for (const dir of dirs) {
+  for (const dir of node.dirs.values()) {
     const isOpen = forceExpand || expandedDirs.has(dir.key);
-    const group = document.createElement('div');
-
-    const btn = document.createElement('button');
-    btn.type = 'button';
-    btn.className = 'tree-dir-btn';
-    btn.dataset.dirKey = dir.key;
-    btn.setAttribute('aria-expanded', String(isOpen));
-    btn.style.paddingLeft = `${14 + depth * 14}px`;
-    btn.innerHTML = `${isOpen ? ICON_CHEVRON_D : ICON_CHEVRON_R}${iconSvg(isOpen ? 'folder' : 'folderClosed', 'tree-icon')}<span class="tree-name"></span>`;
-    btn.querySelector('.tree-name').textContent = dir.name;
-    group.appendChild(btn);
-
-    if (isOpen) {
-      group.appendChild(buildTreeDom(dir, depth + 1, forceExpand));
-    }
+    const group = makeTreeDirectory(dir, depth, isOpen);
+    if (isOpen) group.appendChild(buildTreeDom(dir, depth + 1, forceExpand, activePath, openTabByPath));
     frag.appendChild(group);
   }
-
-  const files = [...node.files].sort((a, b) => jaCollator.compare(a.name, b.name));
-  for (const file of files) {
-    const btn = document.createElement('button');
-    btn.type = 'button';
-    btn.className = 'tree-file-btn';
-    btn.dataset.filePath = file.path;
-    btn.style.paddingLeft = `${14 + depth * 14 + 20}px`;
-    btn.innerHTML = `${getFileIconSvg(file.ext)}<span class="tree-name"></span>`;
-    btn.querySelector('.tree-name').textContent = file.name;
-    updateTreeFileState(btn, activePath, openTabByPath);
-
-    frag.appendChild(btn);
-  }
-
+  for (const file of node.files) frag.appendChild(makeTreeFile(file, depth, activePath, openTabByPath));
   return frag;
+}
+
+async function buildTreeDomChunked(
+  node,
+  depth,
+  forceExpand,
+  activePath,
+  openTabByPath,
+  generation,
+  destination = fileTreeEl,
+) {
+  const fragment = document.createDocumentFragment();
+  const stack = [{ node, depth, parent: fragment }];
+  let created = 0;
+  let chunkStart = performance.now();
+  while (stack.length) {
+    if (generation !== treeRenderGeneration) return false;
+    const task = stack.pop();
+    const childTasks = [];
+    for (const dir of task.node.dirs.values()) {
+      const isOpen = forceExpand || expandedDirs.has(dir.key);
+      const group = makeTreeDirectory(dir, task.depth, isOpen);
+      task.parent.appendChild(group);
+      if (isOpen) childTasks.push({ node: dir, depth: task.depth + 1, parent: group });
+      created++;
+      if (created % 512 === 0 || performance.now() - chunkStart >= 12) {
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        if (generation !== treeRenderGeneration) return false;
+        chunkStart = performance.now();
+      }
+    }
+    for (const file of task.node.files) {
+      task.parent.appendChild(makeTreeFile(file, task.depth, activePath, openTabByPath));
+      created++;
+      if (created % 512 === 0 || performance.now() - chunkStart >= 12) {
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        if (generation !== treeRenderGeneration) return false;
+        chunkStart = performance.now();
+      }
+    }
+    for (let i = childTasks.length - 1; i >= 0; i--) stack.push(childTasks[i]);
+  }
+  if (generation !== treeRenderGeneration) return false;
+  destination.appendChild(fragment);
+  return true;
 }
 
 let renderedTreeWorkspace = null;
 let renderedTreeKey = '';
+let treeRenderGeneration = 0;
+let treeRenderPending = false;
+let pendingTreeWorkspace = null;
+let pendingTreeKey = '';
+let treeRenderPromise = Promise.resolve();
 
 function renderTree() {
   const q = filterQuery.trim().toLowerCase();
-  const key = JSON.stringify([q, q ? [] : [...expandedDirs].sort()]);
-  if (renderedTreeWorkspace === workspaceFiles && renderedTreeKey === key) {
+  const key = JSON.stringify([q, q ? 0 : treeRevision]);
+  if (treeRenderPending && pendingTreeWorkspace === workspaceFiles && pendingTreeKey === key)
+    return treeRenderPromise;
+  treeRenderPromise = renderTreeInternal(q, key);
+  return treeRenderPromise;
+}
+
+async function renderTreeInternal(q, key) {
+  const generation = ++treeRenderGeneration;
+  treeRenderPending = true;
+  pendingTreeWorkspace = workspaceFiles;
+  pendingTreeKey = key;
+  try {
     const activePath = getActiveTab()?.path;
     const byPath = new Map(openTabs.map((tab) => [tab.path, tab]));
-    for (const btn of fileTreeEl.querySelectorAll('.tree-file-btn')) {
-      updateTreeFileState(btn, activePath, byPath);
+    const nextPaths = new Set(byPath.keys());
+    if (renderedTreeWorkspace === workspaceFiles && renderedTreeKey === key) {
+      for (const path of new Set([...previousTreePaths, ...nextPaths])) {
+        const btn = treeFileButtons.get(path);
+        if (btn) updateTreeFileState(btn, activePath, byPath);
+      }
+      previousTreePaths = nextPaths;
+      treeRenderPending = false;
+      pendingTreeWorkspace = null;
+      pendingTreeKey = '';
+      return;
     }
+
+    renderedTreeWorkspace = null;
+    renderedTreeKey = '';
+    treeFileButtons.clear();
+    treeDirButtons.clear();
+    const focused = document.activeElement;
+    const focusedButton = focused instanceof HTMLElement && fileTreeEl.contains(focused) ? focused : null;
+    const focusedPath = focusedButton?.dataset.filePath;
+    const focusedDir = focusedButton?.dataset.dirKey;
+    fileTreeEl.textContent = '';
+
+    if (workspaceFiles.size === 0) {
+      const p = document.createElement('p');
+      p.className = 'tree-empty';
+      p.textContent = 'フォルダを読み込むと、ファイル一覧がここに表示されます。';
+      fileTreeEl.appendChild(p);
+    } else {
+      const matched = [];
+      if (q) {
+        for (const { path, lower } of workspaceSearchPaths) {
+          if (lower.includes(q)) matched.push(path);
+        }
+      }
+      if (q && matched.length === 0) {
+        const p = document.createElement('p');
+        p.className = 'tree-empty';
+        p.textContent = '一致するファイルがありません。';
+        fileTreeEl.appendChild(p);
+      } else {
+        const tree = q ? buildTreeModel(matched) : workspaceTree;
+        const count = countVisibleTreeEntries(tree, Boolean(q));
+        if (count > 1000) {
+          if (!(await buildTreeDomChunked(tree, 0, q.length > 0, activePath, byPath, generation))) return;
+        } else {
+          fileTreeEl.appendChild(buildTreeDom(tree, 0, q.length > 0, activePath, byPath));
+        }
+      }
+    }
+
+    if (generation !== treeRenderGeneration) return;
+    const currentActivePath = getActiveTab()?.path;
+    const currentByPath = new Map(openTabs.map((tab) => [tab.path, tab]));
+    for (const path of new Set([...nextPaths, ...currentByPath.keys()])) {
+      const btn = treeFileButtons.get(path);
+      if (btn) updateTreeFileState(btn, currentActivePath, currentByPath);
+    }
+    previousTreePaths = new Set(currentByPath.keys());
+    renderedTreeWorkspace = workspaceFiles;
+    renderedTreeKey = key;
+    if ((focusedPath || focusedDir) && document.activeElement === document.body) {
+      const replacement = focusedPath ? treeFileButtons.get(focusedPath) : treeDirButtons.get(focusedDir);
+      replacement?.focus({ preventScroll: true });
+    }
+    treeRenderPending = false;
+    pendingTreeWorkspace = null;
+    pendingTreeKey = '';
+  } catch (err) {
+    if (generation === treeRenderGeneration) {
+      treeRenderPending = false;
+      pendingTreeWorkspace = null;
+      pendingTreeKey = '';
+      showNotice(`ファイル一覧を描画できません: ${err.message}`);
+    }
+  }
+}
+
+// An ordinary expand/collapse changes only that directory's descendants.
+function updateTreeDirectory(btn) {
+  if (treeRenderPending || filterQuery.trim() || renderedTreeWorkspace !== workspaceFiles || !workspaceTree) {
+    renderTree();
     return;
   }
-  const focused = document.activeElement;
-  const focusedButton = focused instanceof HTMLElement && fileTreeEl.contains(focused) ? focused : null;
-  const focusedPath = focusedButton?.dataset.filePath;
-  const focusedDir = focusedButton?.dataset.dirKey;
-  renderedTreeWorkspace = workspaceFiles;
-  renderedTreeKey = key;
-  fileTreeEl.textContent = '';
-  if (workspaceFiles.size === 0) {
-    const p = document.createElement('p');
-    p.className = 'tree-empty';
-    p.textContent = 'フォルダを読み込むと、ファイル一覧がここに表示されます。';
-    fileTreeEl.appendChild(p);
+  const key = btn.dataset.dirKey;
+  const parts = key.split('/');
+  let node = workspaceTree;
+  for (const part of parts) node = node?.dirs.get(part);
+  if (!node) {
+    renderTree();
     return;
   }
-
-  const matched = [];
-  for (const p of workspaceFiles.keys()) {
-    if (!q || p.toLowerCase().includes(q)) matched.push(p);
+  const group = btn.parentElement;
+  const isOpen = expandedDirs.has(key);
+  for (const child of group.querySelectorAll('.tree-file-btn, .tree-dir-btn')) {
+    if (child === btn) continue;
+    if (child.hasAttribute('data-file-path')) treeFileButtons.delete(child.getAttribute('data-file-path'));
+    else treeDirButtons.delete(child.getAttribute('data-dir-key'));
   }
-
-  if (matched.length === 0) {
-    const p = document.createElement('p');
-    p.className = 'tree-empty';
-    p.textContent = '一致するファイルがありません。';
-    fileTreeEl.appendChild(p);
+  while (group.lastElementChild && group.lastElementChild !== btn) group.lastElementChild.remove();
+  btn.setAttribute('aria-expanded', String(isOpen));
+  btn.innerHTML = `${isOpen ? ICON_CHEVRON_D : ICON_CHEVRON_R}${iconSvg(isOpen ? 'folder' : 'folderClosed', 'tree-icon')}<span class="tree-name"></span>`;
+  btn.querySelector('.tree-name').textContent = node.name;
+  const keyAtStart = JSON.stringify(['', treeRevision]);
+  if (isOpen && countVisibleTreeEntries(node, false) > 1000) {
+    const generation = ++treeRenderGeneration;
+    const workspace = workspaceFiles;
+    const activePath = getActiveTab()?.path;
+    const byPath = new Map(openTabs.map((tab) => [tab.path, tab]));
+    treeRenderPending = true;
+    pendingTreeWorkspace = workspace;
+    pendingTreeKey = keyAtStart;
+    // A superseding search/expansion invalidates the incomplete subtree.
+    renderedTreeKey = '';
+    treeRenderPromise = (async () => {
+      try {
+        if (!(await buildTreeDomChunked(node, parts.length, false, activePath, byPath, generation, group)))
+          return;
+        if (generation !== treeRenderGeneration) return;
+        const currentByPath = new Map(openTabs.map((tab) => [tab.path, tab]));
+        for (const path of new Set([...previousTreePaths, ...byPath.keys(), ...currentByPath.keys()])) {
+          const button = treeFileButtons.get(path);
+          if (button) updateTreeFileState(button, getActiveTab()?.path, currentByPath);
+        }
+        previousTreePaths = new Set(currentByPath.keys());
+        renderedTreeKey = keyAtStart;
+      } catch (err) {
+        if (generation === treeRenderGeneration) showNotice(`ファイル一覧を描画できません: ${err.message}`);
+      } finally {
+        if (generation === treeRenderGeneration) {
+          treeRenderPending = false;
+          pendingTreeWorkspace = null;
+          pendingTreeKey = '';
+        }
+      }
+    })();
     return;
   }
-
-  const tree = buildTreeModel(matched);
-  fileTreeEl.appendChild(buildTreeDom(tree, 0, q.length > 0));
-  if (focusedPath || focusedDir) {
-    const replacement = [...fileTreeEl.querySelectorAll('button')].find(
-      (btn) =>
-        (focusedPath && btn.dataset.filePath === focusedPath) ||
-        (focusedDir && btn.dataset.dirKey === focusedDir),
-    );
-    replacement?.focus({ preventScroll: true });
-  }
+  if (isOpen) group.appendChild(buildTreeDom(node, parts.length, false));
+  renderedTreeKey = keyAtStart;
 }
 
 /**
@@ -791,36 +1166,58 @@ function renderTree() {
  * =========================================================================
  */
 const FOCUSABLE_SELECTOR =
-  'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), summary, [tabindex]';
+  'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), summary, iframe, object, embed, audio[controls], video[controls], [contenteditable]:not([contenteditable="false"]), [tabindex], .csv-table-wrap, .table-wrap, .source-pre, .plain-fallback, .md-body pre';
 
 /**
  * Prevent keyboard Tab focus from entering visually-clipped inactive tabs
  * WITHOUT using display:none, visibility:hidden, inert, or aria-hidden="true",
  * retaining rendered text in document.body.innerText and the accessibility tree.
  */
+function setElementKeyboardFocusEnabled(el, enabled) {
+  if (!enabled) {
+    if (!el.hasAttribute('data-saved-tabindex')) {
+      const prev = el.getAttribute('tabindex');
+      el.setAttribute('data-saved-tabindex', prev === null ? '__none__' : prev);
+    }
+    el.setAttribute('tabindex', '-1');
+  } else if (el.hasAttribute('data-saved-tabindex')) {
+    const prev = el.getAttribute('data-saved-tabindex');
+    if (prev === '__none__') {
+      el.removeAttribute('tabindex');
+    } else {
+      el.setAttribute('tabindex', prev);
+    }
+    el.removeAttribute('data-saved-tabindex');
+  }
+}
+
 function setPanelKeyboardFocusEnabled(panelEl, enabled) {
   if (!panelEl) return;
-  if (!enabled) {
-    const els = panelEl.querySelectorAll(FOCUSABLE_SELECTOR);
-    for (const el of els) {
-      if (!el.hasAttribute('data-saved-tabindex')) {
-        const prev = el.getAttribute('tabindex');
-        el.setAttribute('data-saved-tabindex', prev === null ? '__none__' : prev);
-      }
-      el.setAttribute('tabindex', '-1');
-    }
-  } else {
-    const els = panelEl.querySelectorAll('[data-saved-tabindex]');
-    for (const el of els) {
-      const prev = el.getAttribute('data-saved-tabindex');
-      if (prev === '__none__') {
-        el.removeAttribute('tabindex');
-      } else {
-        el.setAttribute('tabindex', prev);
-      }
-      el.removeAttribute('data-saved-tabindex');
-    }
+  const selector = enabled ? '[data-saved-tabindex]' : FOCUSABLE_SELECTOR;
+  for (const el of panelEl.querySelectorAll(selector)) setElementKeyboardFocusEnabled(el, enabled);
+}
+
+function setTabPreviewFocus(tab, enabled) {
+  if (!tab.renderedWrapEl) return;
+  if (tab.kind === 'markdown') {
+    setPanelKeyboardFocusEnabled(tab.renderedWrapEl, enabled);
+    return;
   }
+  // CSV cells and source code spans contain text only.
+  for (const child of tab.renderedWrapEl.children) {
+    if (child.matches('.csv-table-wrap, .source-pre')) setElementKeyboardFocusEnabled(child, enabled);
+    else if (child.classList.contains('csv-more-bar')) setPanelKeyboardFocusEnabled(child, enabled);
+  }
+}
+
+function setTabPanelFocus(tab, enabled) {
+  if (!tab.editable) {
+    setPanelKeyboardFocusEnabled(tab.panelEl, enabled);
+    return;
+  }
+  setPanelKeyboardFocusEnabled(tab.headerEl, enabled);
+  setPanelKeyboardFocusEnabled(tab.editorWrapEl, enabled);
+  setTabPreviewFocus(tab, enabled && !tab.isEditing);
 }
 
 function updateTabSemanticBanner(tab, isActive) {
@@ -828,7 +1225,8 @@ function updateTabSemanticBanner(tab, isActive) {
   const fullPath = getFullDisplayPath(tab.path);
   const stateLabel = isActive ? '現在表示中' : '別タブで保持中';
   const dirtyLabel = tab.isDirty ? '・未保存の編集あり' : '';
-  tab.semanticBannerEl.textContent = `[タブファイル: ${fullPath} — ${stateLabel}${dirtyLabel}]`;
+  const text = `[タブファイル: ${fullPath} — ${stateLabel}${dirtyLabel}]`;
+  if (tab.semanticBannerEl.textContent !== text) tab.semanticBannerEl.textContent = text;
 }
 
 function computeTabDisambiguations(tabs) {
@@ -875,17 +1273,38 @@ function renderModeSwitch() {
   modeSingleBtn.setAttribute('aria-pressed', String(!isMulti));
 }
 
+let renderedTabBarKey = '';
+
 function renderTabBar() {
   const showBar = tabMode === 'multi' && openTabs.length > 0;
   tabBarEl.classList.toggle('hidden', !showBar);
   if (!showBar) {
     tabStripEl.textContent = '';
+    renderedTabBarKey = '';
     return;
   }
 
   tabDomStatusEl.textContent = `DOM保持: ${openTabs.length}件`;
   closeAllTabsBtn.classList.toggle('hidden', openTabs.length === 0);
 
+  const key = JSON.stringify(openTabs.map((tab) => [tab.id, tab.path, tab.isDirty]));
+  if (renderedTabBarKey === key) {
+    for (const item of tabStripEl.querySelectorAll('.tab-item')) {
+      const active = item.getAttribute('data-tab-id') === activeTabId;
+      if (item.classList.contains('is-active') === active) continue;
+      item.classList.toggle('is-active', active);
+      const selectBtn = item.querySelector('.tab-select-btn');
+      if (active) {
+        selectBtn.setAttribute('aria-current', 'true');
+        requestAnimationFrame(() => {
+          if (item.classList.contains('is-active') && item.isConnected)
+            item.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+        });
+      } else selectBtn.removeAttribute('aria-current');
+    }
+    return;
+  }
+  renderedTabBarKey = key;
   const hints = computeTabDisambiguations(openTabs);
   const focused = document.activeElement;
   const focusedTab =
@@ -931,7 +1350,7 @@ function renderTabBar() {
     }
 
     selectBtn.addEventListener('click', () => {
-      selectionGeneration++;
+      nextSelectionGeneration();
       activateTab(tab.id);
     });
 
@@ -986,16 +1405,20 @@ function renderTabBar() {
   }
 }
 
+/** @type {WeakMap<HTMLElement, boolean>} */
+const syncedPanelActivity = new WeakMap();
+
 function syncPanelsAndEmptyState() {
   const hasTabs = openTabs.length > 0 && activeTabId !== null;
   emptyWrapEl.classList.toggle('hidden', hasTabs);
 
   for (const tab of openTabs) {
     const isActive = tab.id === activeTabId;
-    tab.panelEl.classList.toggle('is-inactive', !isActive);
     updateTabSemanticBanner(tab, isActive);
-    setPanelKeyboardFocusEnabled(tab.panelEl, isActive);
-    if (tab.isEditing) setPanelKeyboardFocusEnabled(tab.renderedWrapEl, false);
+    if (syncedPanelActivity.get(tab.panelEl) === isActive) continue;
+    tab.panelEl.classList.toggle('is-inactive', !isActive);
+    setTabPanelFocus(tab, isActive);
+    syncedPanelActivity.set(tab.panelEl, isActive);
   }
 
   const activeTab = getActiveTab();
@@ -1067,10 +1490,9 @@ function activateTab(tabId, options = {}) {
   buildTocAndScrollSpy(nextTab);
   if (nextTab.previewSuppressed && retainedTabBytes() <= MAX_TAB_BYTES) {
     renderEditableTabView(nextTab)
-      .then(() => {
-        if (!nextTab.disposed && getActiveTab() === nextTab) {
-          setPanelKeyboardFocusEnabled(nextTab.panelEl, true);
-          if (nextTab.isEditing) setPanelKeyboardFocusEnabled(nextTab.renderedWrapEl, false);
+      .then((rendered) => {
+        if (rendered && !nextTab.disposed && getActiveTab() === nextTab) {
+          setTabPanelFocus(nextTab, true);
           buildTocAndScrollSpy(nextTab);
         }
       })
@@ -1174,6 +1596,7 @@ async function closeAllTabs() {
 }
 
 function clearToc() {
+  tocGeneration++;
   if (cleanupScrollSpy) {
     cleanupScrollSpy();
     cleanupScrollSpy = null;
@@ -1214,7 +1637,8 @@ function findHeadingByHash(tab, rawHash) {
 }
 
 /** Use marked's own top-level heading tokens to locate source offsets. */
-function getEditableHeadings(text) {
+function getEditableHeadings(tab, text) {
+  if (tab.editableHeadingCache?.text === text) return tab.editableHeadingCache.headings;
   const { body } = parseFrontmatter(text);
   const headings = [];
   let offset = 0;
@@ -1227,6 +1651,7 @@ function getEditableHeadings(text) {
     }
     offset = index + token.raw.length;
   }
+  tab.editableHeadingCache = { text, headings };
   return headings;
 }
 
@@ -1239,14 +1664,17 @@ function jumpTextareaToOffset(tab, offset) {
   ta.scrollTop = Math.max(0, beforeLines * 23.2 - 48);
 }
 
-function buildTocAndScrollSpy(tab) {
+async function buildTocAndScrollSpy(tab) {
   clearToc();
-  if (!tab || tab.previewSuppressed) return;
+  if (!tab || tab.previewSuppressed || (!tab.isEditing && tab.previewText === undefined)) return;
+  const generation = tocGeneration;
+  const isCurrent = () => generation === tocGeneration && !tab.disposed && tab.id === activeTabId;
+
   if (tab.isEditing && tab.kind === 'markdown') {
     if (!tab.headings?.length) return;
     let sourceHeadings;
     try {
-      sourceHeadings = getEditableHeadings(tab.draftText);
+      sourceHeadings = getEditableHeadings(tab, tab.draftText);
     } catch (_) {
       return;
     }
@@ -1257,7 +1685,9 @@ function buildTocAndScrollSpy(tab) {
       sourceHeadings.length > MAX_TOC_HEADINGS ? '目次（本文・先頭1,000件）' : '目次（本文の見出し）';
     const list = document.createElement('ul');
     list.className = 'toc-list';
-    for (const heading of sourceHeadings.slice(0, MAX_TOC_HEADINGS)) {
+    const visibleHeadings = sourceHeadings.slice(0, MAX_TOC_HEADINGS);
+    for (let i = 0; i < visibleHeadings.length; i++) {
+      const heading = visibleHeadings[i];
       const li = document.createElement('li');
       const btn = document.createElement('button');
       btn.type = 'button';
@@ -1266,11 +1696,17 @@ function buildTocAndScrollSpy(tab) {
       btn.addEventListener('click', () => jumpTextareaToOffset(tab, heading.offset));
       li.appendChild(btn);
       list.appendChild(li);
+      if ((i + 1) % 128 === 0) {
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        if (!isCurrent()) return;
+      }
     }
+    if (!isCurrent()) return;
     tocStickyEl.append(label, list);
     tocRailEl.classList.add('has-toc');
     return;
   }
+
   const headings = (tab.headings || []).slice(0, MAX_TOC_HEADINGS);
   if (headings.length === 0) return;
 
@@ -1280,9 +1716,9 @@ function buildTocAndScrollSpy(tab) {
 
   const ul = document.createElement('ul');
   ul.className = 'toc-list';
-
   const buttons = [];
-  headings.forEach((h) => {
+  for (let i = 0; i < headings.length; i++) {
+    const h = headings[i];
     const level = Number(h.tagName.slice(1));
     const li = document.createElement('li');
     const btn = document.createElement('button');
@@ -1297,402 +1733,744 @@ function buildTocAndScrollSpy(tab) {
     li.appendChild(btn);
     ul.appendChild(li);
     buttons.push(btn);
-  });
-
-  tocStickyEl.appendChild(headingLabel);
-  tocStickyEl.appendChild(ul);
+    if ((i + 1) % 128 === 0) {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      if (!isCurrent()) return;
+    }
+  }
+  if (!isCurrent()) return;
+  tocStickyEl.append(headingLabel, ul);
   tocRailEl.classList.add('has-toc');
 
+  const buttonsById = new Map(buttons.map((btn) => [btn.dataset.targetId, btn]));
+  let activeButton = null;
   const setActiveId = (activeId) => {
-    for (const btn of buttons) {
-      btn.classList.toggle('is-active', btn.dataset.targetId === activeId);
-    }
+    const next = buttonsById.get(activeId);
+    if (activeButton === next) return;
+    activeButton?.classList.remove('is-active');
+    next?.classList.add('is-active');
+    activeButton = next;
   };
 
-  let rafPending = false;
-  const onScroll = () => {
-    if (rafPending) return;
-    rafPending = true;
-    requestAnimationFrame(() => {
-      rafPending = false;
-      if (mainScrollEl.scrollTop < 24) {
-        setActiveId(headings[0].id);
-        return;
+  let scrollFrame = 0;
+  let positions = null;
+  let positionsBuilding = false;
+  let positionsVersion = 0;
+  const buildPositions = async () => {
+    if (positionsBuilding || !isCurrent()) return;
+    positionsBuilding = true;
+    const version = positionsVersion;
+    const next = [];
+    const scrollerTop = mainScrollEl.getBoundingClientRect().top;
+    for (let i = 0; i < headings.length; i++) {
+      const h = headings[i];
+      const rect = h.getBoundingClientRect();
+      if (rect.width || rect.height) {
+        next.push({ id: h.id, top: rect.top - scrollerTop + mainScrollEl.scrollTop });
       }
-      const scrollerTop = mainScrollEl.getBoundingClientRect().top;
-      let activeId = headings[0].id;
-      for (const h of headings) {
-        if (h.getBoundingClientRect().top - scrollerTop <= 96) {
-          activeId = h.id;
-        } else {
-          break;
+      if ((i + 1) % 128 === 0) {
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        if (!isCurrent() || version !== positionsVersion) {
+          positionsBuilding = false;
+          if (isCurrent()) onScroll();
+          return;
         }
       }
-      setActiveId(activeId);
+    }
+    if (!isCurrent() || version !== positionsVersion) {
+      positionsBuilding = false;
+      if (isCurrent()) onScroll();
+      return;
+    }
+    next.sort((a, b) => a.top - b.top);
+    positions = next;
+    positionsBuilding = false;
+    onScroll();
+  };
+  const onScroll = () => {
+    if (scrollFrame) return;
+    scrollFrame = requestAnimationFrame(() => {
+      scrollFrame = 0;
+      if (!isCurrent()) return;
+      const scrollTop = mainScrollEl.scrollTop;
+      if (!positions) {
+        if (!positionsBuilding) void buildPositions();
+        return;
+      }
+      if (scrollTop < 24 || !positions.length) {
+        setActiveId(positions[0]?.id || headings[0].id);
+        return;
+      }
+      let low = 0;
+      let high = positions.length;
+      while (low < high) {
+        const mid = (low + high) >>> 1;
+        if (positions[mid].top <= scrollTop + 96) low = mid + 1;
+        else high = mid;
+      }
+      setActiveId(positions[Math.max(0, low - 1)].id);
     });
   };
-
+  const invalidate = () => {
+    positionsVersion++;
+    positions = null;
+    onScroll();
+  };
+  const resizeObserver = new ResizeObserver(invalidate);
+  resizeObserver.observe(mainScrollEl);
+  resizeObserver.observe(tab.panelEl);
+  tab.panelEl.addEventListener('load', invalidate, true);
+  tab.panelEl.addEventListener('toggle', invalidate, true);
   mainScrollEl.addEventListener('scroll', onScroll, { passive: true });
   onScroll();
 
   cleanupScrollSpy = () => {
+    positionsVersion++;
+    positionsBuilding = false;
+    resizeObserver.disconnect();
+    tab.panelEl.removeEventListener('load', invalidate, true);
+    tab.panelEl.removeEventListener('toggle', invalidate, true);
     mainScrollEl.removeEventListener('scroll', onScroll);
+    cancelAnimationFrame(scrollFrame);
   };
 }
-
-async function renderMarkdownBodyInto(tab, entry, text, container) {
-  const renderSeq = ++tab.renderSeq;
-  releaseTabImages(tab);
-  const frag = document.createDocumentFragment();
-
-  const { fields, body, error } = parseFrontmatter(text);
-  if (error) {
-    const note = document.createElement('p');
-    note.className = 'subtle-note';
-    note.textContent = 'YAMLメタデータを解析できないため原文を表示します。';
-    const pre = document.createElement('pre');
-    pre.className = 'plain-fallback';
-    pre.textContent = error;
-    frag.append(note, pre);
-  }
-  if (fields) {
-    frag.appendChild(createFrontmatterElement(fields, entry.path));
-  }
-
-  const canSanitizeAndParse =
-    typeof window.marked?.parse === 'function' && typeof window.DOMPurify?.sanitize === 'function';
-
-  if (!canSanitizeAndParse) {
-    const note = document.createElement('p');
-    note.className = 'subtle-note';
-    note.textContent = 'Markdownパーサーを読み込めないため、プレーンテキストとして表示しています。';
-    const pre = document.createElement('pre');
-    pre.className = 'plain-fallback';
-    // A plain fallback must not retain a potentially large frontmatter DOM.
-    pre.textContent = text;
-    container.replaceChildren(note, pre);
-    tab.headings = [];
+async function attachMarkdownImage(tab, entry, img, src, isCurrent) {
+  if (!isCurrent()) return;
+  if (!src || /^(?:[a-z][a-z0-9+.-]*:|\/\/)/i.test(src)) {
+    img.replaceWith(document.createTextNode(`[外部画像は読み込みません: ${img.alt || '画像'}]`));
     return;
   }
-
-  const rawHtml = window.marked.parse(body, { gfm: true, breaks: false });
-  let tagCount = 0;
-  for (let pos = rawHtml.indexOf('<'); pos >= 0; pos = rawHtml.indexOf('<', pos + 1)) {
-    if (++tagCount > MAX_MARKDOWN_NODES * 2) break;
-  }
-  if (tagCount > MAX_MARKDOWN_NODES * 2 || rawHtml.length > MAX_TEXT_BYTES) {
-    const note = document.createElement('p');
-    note.textContent = 'Markdownの解析結果が上限を超えたため、ソースを表示します。';
-    container.replaceChildren(
-      note,
-      buildSourceCodeBlock(text, new TextEncoder().encode(text).length, '').frag,
-    );
-    tab.headings = [];
+  const resolved = resolveWorkspacePath(entry.path, src);
+  if (!resolved) {
+    img.replaceWith(document.createTextNode(`[画像が見つかりません: ${img.alt || src}]`));
     return;
   }
-  const cleanHtml = window.DOMPurify.sanitize(rawHtml, {
-    ALLOWED_TAGS: [
-      'h1',
-      'h2',
-      'h3',
-      'h4',
-      'h5',
-      'h6',
-      'p',
-      'a',
-      'img',
-      'ul',
-      'ol',
-      'li',
-      'blockquote',
-      'pre',
-      'code',
-      'em',
-      'strong',
-      'del',
-      's',
-      'hr',
-      'br',
-      'table',
-      'thead',
-      'tbody',
-      'tr',
-      'th',
-      'td',
-      'input',
-      'details',
-      'summary',
-      'div',
-      'span',
-      'sup',
-      'sub',
-      'kbd',
-    ],
-    ALLOWED_ATTR: [
-      'href',
-      'src',
-      'alt',
-      'title',
-      'class',
-      'type',
-      'checked',
-      'disabled',
-      'start',
-      'colspan',
-      'rowspan',
-      'align',
-      'open',
-    ],
-    ALLOW_DATA_ATTR: false,
-    ALLOW_ARIA_ATTR: false,
-    SANITIZE_NAMED_PROPS: true,
-    RETURN_DOM_FRAGMENT: true,
-  });
-
-  const article = document.createElement('div');
-  article.className = 'md-body';
-  if (cleanHtml.querySelectorAll('*').length > MAX_MARKDOWN_NODES) {
-    const note = document.createElement('p');
-    note.textContent = 'Markdownの要素数が上限を超えたため、ソースを表示します。';
-    container.replaceChildren(
-      note,
-      buildSourceCodeBlock(text, new TextEncoder().encode(text).length, '').frag,
-    );
-    tab.headings = [];
+  const imgEntry = workspaceFiles.get(resolved.path);
+  const mime = imgEntry && IMAGE_MIMES[imgEntry.ext];
+  if (!imgEntry || !mime) {
+    img.replaceWith(document.createTextNode(`[非対応の画像: ${img.alt || src}]`));
     return;
   }
-  const sanitizedCount = cleanHtml.querySelectorAll('*').length + frag.querySelectorAll('*').length;
-  if (sanitizedCount > availablePreviewElements(tab)) {
-    renderPreviewBudgetFallback(tab, text, computeByteLength(text, tab.eol, tab.hadBom), container);
-    return;
-  }
-  const imageSources = new Map();
-  for (const el of cleanHtml.querySelectorAll('*')) {
-    const language =
-      el.localName === 'code'
-        ? (el.getAttribute('class') || '').match(/(?:^|\s)language-[\w+-]+(?=\s|$)/)?.[0].trim()
-        : null;
-    el.removeAttribute('class');
-    if (language) el.className = language;
-    if (el.localName === 'img') {
-      imageSources.set(el, el.getAttribute('src') || '');
-      el.removeAttribute('src');
-    }
-  }
-  article.appendChild(cleanHtml);
-  frag.appendChild(article);
-
-  // 1. Wrap every <table> in <div class="table-wrap">
-  for (const table of Array.from(article.querySelectorAll('table'))) {
-    const wrap = document.createElement('div');
-    wrap.className = 'table-wrap';
-    table.parentNode.insertBefore(wrap, table);
-    wrap.appendChild(table);
-  }
-
-  // 2. Ensure only disabled checkboxes remain among <input> elements
-  for (const input of Array.from(article.querySelectorAll('input'))) {
-    if ((input.getAttribute('type') || '').toLowerCase() !== 'checkbox') {
-      input.remove();
-    } else {
-      input.disabled = true;
-      input.setAttribute('disabled', '');
-    }
-  }
-
-  // 3. Assign tab-scoped duplicate-safe IDs to H1–H4 so open tabs never collide
-  const headings = Array.from(
-    /** @type {NodeListOf<HTMLElement>} */ (article.querySelectorAll('h1, h2, h3, h4')),
-  );
-  const usedIds = new Set();
-  const nextSuffix = new Map();
-  headings.forEach((h, idx) => {
-    const { id, rawSlug } = slugifyScopedHeading(tab.id, h.textContent, idx, usedIds, nextSuffix);
-    h.id = id;
-    h.dataset.headingSlug = rawSlug;
-  });
-
-  // 4. Highlight fenced code blocks & wrap with quiet copy bar
-  let remainingHighlightElements = Math.max(0, availablePreviewElements(tab) - sanitizedCount);
-  for (const codeEl of Array.from(article.querySelectorAll('pre > code'))) {
-    const preEl = codeEl.parentElement;
-    const rawCode = codeEl.textContent || '';
-    const match = (codeEl.className || '').match(/language-([\w+-]+)/);
-    const rawLang = match ? match[1].toLowerCase() : '';
-    const mappedLang = EXT_TO_HLJS[rawLang] || rawLang;
-
-    if (
-      window.hljs &&
-      mappedLang &&
-      window.hljs.getLanguage(mappedLang) &&
-      rawCode.length < MD_CODE_HIGHLIGHT_LIMIT
-    ) {
-      try {
-        const html = window.hljs.highlight(rawCode, {
-          language: mappedLang,
-          ignoreIllegals: true,
-        }).value;
-        const spans = (html.match(/<span\b/g) || []).length;
-        if (spans <= remainingHighlightElements) {
-          remainingHighlightElements -= spans;
-          codeEl.innerHTML = html;
+  let hasLoadSlot = false;
+  try {
+    if (imgEntry.size != null) assertSize(imgEntry.size, MAX_FILE_BYTES, '画像サイズ');
+    if (tab.blobUrls.has(imgEntry.path)) {
+      const url = tab.blobUrls.get(imgEntry.path);
+      const retained = openTabs.filter((t) => t !== tab).reduce((sum, t) => sum + tabRetainedBytes(t), 0);
+      if (retained + tabRetainedBytes(tab) > MAX_TAB_BYTES) {
+        // All occurrences share the same URL and reservation.
+        for (const candidate of tab.panelEl.querySelectorAll('img')) {
+          if (candidate.getAttribute('src') === url)
+            candidate.replaceWith(
+              document.createTextNode(
+                `[画像を表示できません: ${candidate.alt || imgEntry.path} (タブ合計サイズ上限)]`,
+              ),
+            );
         }
-      } catch (_) {}
-    }
-    codeEl.classList.add('hljs');
-
-    const wrap = document.createElement('div');
-    wrap.className = 'md-pre-wrap';
-
-    const bar = document.createElement('div');
-    bar.className = 'md-pre-bar';
-
-    const langLabel = document.createElement('span');
-    langLabel.className = 'md-pre-lang';
-    langLabel.textContent = rawLang || 'code';
-
-    const copyBtn = document.createElement('button');
-    copyBtn.type = 'button';
-    copyBtn.className = 'md-pre-copy';
-    setActionIcon(copyBtn, 'copy', 'コピー');
-    copyBtn.addEventListener('click', () => copyText(rawCode, copyBtn));
-
-    bar.appendChild(langLabel);
-    bar.appendChild(copyBtn);
-
-    preEl.parentNode.insertBefore(wrap, preEl);
-    wrap.appendChild(bar);
-    wrap.appendChild(preEl);
-  }
-
-  // 5. Intercept links (external -> _blank, #hash -> scoped smooth scroll, relative -> openFile)
-  for (const a of Array.from(
-    /** @type {NodeListOf<HTMLAnchorElement>} */ (article.querySelectorAll('a[href]')),
-  )) {
-    const href = a.getAttribute('href');
-    if (!href) continue;
-    a.removeAttribute('href');
-    a.setAttribute('role', 'link');
-    a.tabIndex = 0;
-    a.addEventListener('keydown', (e) => {
-      if (e.key === 'Enter' && !a.hasAttribute('href')) {
-        e.preventDefault();
-        a.click();
+        releaseTabImage(tab, imgEntry.path, url);
+        throw new Error('タブ合計サイズが上限を超えています。');
       }
-    });
-
-    if (href.startsWith('#')) {
-      a.addEventListener('click', (e) => {
-        e.preventDefault();
-        const target = findHeadingByHash(tab, href.slice(1));
-        if (target) scrollMainToElement(target, true);
-      });
-      continue;
+      attachTabImage(tab, img, imgEntry.path, url);
+      return;
     }
-
-    if (/^(https?:|mailto:|tel:)/i.test(href)) {
-      a.href = href;
-      a.setAttribute('target', '_blank');
-      a.setAttribute('rel', 'noopener noreferrer');
-      a.title = href;
-      continue;
+    const imageSignal = tab.pendingOpen ? tab.workspaceSignal : tab.renderController?.signal;
+    // Deferred images share the same concurrency limit as tab creation.
+    while (activeLoads >= MAX_PENDING_LOADS) {
+      await waitForLoadCapacity(() => activeLoads < MAX_PENDING_LOADS, imageSignal);
+      if (!isCurrent()) return;
     }
-
-    const resolved = resolveWorkspacePath(entry.path, href);
-    if (resolved) {
-      a.addEventListener('click', (e) => {
-        e.preventDefault();
-        openFile(resolved.path, resolved.hash);
-      });
-    } else {
-      a.addEventListener('click', () => showNotice('ワークスペース内でリンク先を解決できません。'));
+    if (!isCurrent()) return;
+    activeLoads++;
+    hasLoadSlot = true;
+    const file = imgEntry.fileHandle ? await imgEntry.fileHandle.getFile() : null;
+    if (!isCurrent()) return;
+    const reservation = file?.size ?? imgEntry.size ?? MAX_FILE_BYTES;
+    assertSize(reservation, MAX_FILE_BYTES, '画像サイズ');
+    // Markdown images are hydrated only after the initial file reservation has been returned.
+    while (pendingReadBytes + reservation > MAX_TAB_BYTES) {
+      await waitForLoadCapacity(() => pendingReadBytes + reservation <= MAX_TAB_BYTES, imageSignal);
+      if (!isCurrent()) return;
     }
-  }
-
-  if (!reservePreviewElements(tab, frag.querySelectorAll('*').length)) {
-    renderPreviewBudgetFallback(tab, text, computeByteLength(text, tab.eol, tab.hadBom), container);
-    return;
-  }
-  container.textContent = '';
-  container.appendChild(frag);
-  if (tab.id !== activeTabId || tab.isEditing) setPanelKeyboardFocusEnabled(container, false);
-  tab.headings = headings;
-
-  // 6. Resolve relative images inside Markdown
-  for (const [img, src] of imageSources) {
-    if (tab.disposed || renderSeq !== tab.renderSeq || tab.epoch !== workspaceEpoch) return;
-    if (!src || /^(?:[a-z][a-z0-9+.-]*:|\/\/)/i.test(src)) {
-      img.replaceWith(document.createTextNode(`[外部画像は読み込みません: ${img.alt || '画像'}]`));
-      continue;
-    }
-    const resolved = resolveWorkspacePath(entry.path, src);
-    if (!resolved) {
-      img.replaceWith(document.createTextNode(`[画像が見つかりません: ${img.alt || src}]`));
-      continue;
-    }
-    const imgEntry = workspaceFiles.get(resolved.path);
-    const mime = imgEntry && IMAGE_MIMES[imgEntry.ext];
-    if (!imgEntry || !mime) {
-      img.replaceWith(document.createTextNode(`[非対応の画像: ${img.alt || src}]`));
-      continue;
-    }
+    if (!isCurrent()) return;
+    assertSize(pendingReadBytes + reservation, MAX_TAB_BYTES, '同時読み込みサイズ');
+    pendingReadBytes += reservation;
+    let imgBytes;
     try {
-      if (imgEntry.size != null) assertSize(imgEntry.size, MAX_FILE_BYTES, '画像サイズ');
-      if (tab.blobUrls.has(imgEntry.path)) {
-        img.src = tab.blobUrls.get(imgEntry.path);
+      imgBytes = file ? await readFileBytes(file, imageSignal) : await imgEntry.loadBytes(imageSignal);
+    } finally {
+      pendingReadBytes -= reservation;
+      notifyLoadCapacity();
+    }
+    if (!isCurrent()) return;
+    assertSize(imgBytes.byteLength, MAX_FILE_BYTES, '画像サイズ');
+    const previous = tab.imageBytes || 0;
+    assertSize(previous + imgBytes.byteLength, MAX_FILE_BYTES, 'タブ内画像合計');
+    const retained = openTabs.filter((t) => t !== tab).reduce((sum, t) => sum + tabRetainedBytes(t), 0);
+    assertSize(
+      retained + updateTabByteLength(tab) + previous + imgBytes.byteLength,
+      MAX_TAB_BYTES,
+      'タブ合計サイズ',
+    );
+    const url = getTabBlobUrl(tab, imgEntry.path, imgBytes, mime, imgEntry.ext);
+    tab.imageBytes = previous + imgBytes.byteLength;
+    if (!imageByteReservations.has(tab)) imageByteReservations.set(tab, new Map());
+    imageByteReservations.get(tab).set(imgEntry.path, imgBytes.byteLength);
+    attachTabImage(tab, img, imgEntry.path, url);
+  } catch (err) {
+    if (isCurrent() && img.parentNode)
+      img.replaceWith(document.createTextNode(`[画像を表示できません: ${img.alt || src} (${err.message})]`));
+  } finally {
+    if (hasLoadSlot) {
+      activeLoads--;
+      notifyLoadCapacity();
+    }
+  }
+}
+
+async function renderMarkdownBodyInto(tab, entry, text, container, isCurrent, previousText = undefined) {
+  // Retain the previous preview while preparing its replacement, subject to the same DOM budget.
+  const reservation = { disposed: false };
+  const reserve = (count) => {
+    if (reservePreviewElements(reservation, count)) return true;
+    if (container.childNodes.length) {
+      // The old detailed DOM can be released without leaving the document empty.
+      const source = previousText ?? text;
+      const note = document.createElement('p');
+      note.className = 'subtle-note';
+      note.textContent = 'プレビュー更新中のためソースを表示しています。';
+      container.replaceChildren(note, buildSourceCodeBlock(source, source.length, '').frag);
+      releaseTabImages(tab);
+      tab.headings = [];
+      releasePreviewElements(tab);
+      if (tab.id === activeTabId) clearToc();
+      return reservePreviewElements(reservation, count);
+    }
+    return false;
+  };
+  let mountedImages = [];
+  try {
+    if (text.length >= 65536) {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      if (!isCurrent()) return;
+    }
+    const frag = document.createDocumentFragment();
+
+    const { fields, body, error } = parseFrontmatter(text);
+    if (error) {
+      const note = document.createElement('p');
+      note.className = 'subtle-note';
+      note.textContent = 'YAMLメタデータを解析できないため原文を表示します。';
+      const pre = document.createElement('pre');
+      pre.className = 'plain-fallback';
+      pre.textContent = error;
+      frag.append(note, pre);
+    }
+    if (fields) {
+      const fieldElements =
+        2 + fields.reduce((sum, { value }) => sum + 2 + (Array.isArray(value) ? value.length + 1 : 1), 0);
+      if (!reserve(fieldElements + frag.querySelectorAll('*').length)) {
+        renderPreviewBudgetFallback(tab, text, computeByteLength(text, tab.eol, tab.hadBom), container);
+        return;
+      }
+      frag.appendChild(createFrontmatterElement(fields, entry.path));
+    }
+
+    const canSanitizeAndParse =
+      typeof window.marked?.parse === 'function' && typeof window.DOMPurify?.sanitize === 'function';
+
+    if (!canSanitizeAndParse) {
+      const note = document.createElement('p');
+      note.className = 'subtle-note';
+      note.textContent = 'Markdownパーサーを読み込めないため、プレーンテキストとして表示しています。';
+      const pre = document.createElement('pre');
+      pre.className = 'plain-fallback';
+      // A plain fallback must not retain a potentially large frontmatter DOM.
+      pre.textContent = text;
+      releasePreviewElements(tab);
+      container.replaceChildren(note, pre);
+      tab.headings = [];
+      return;
+    }
+
+    const rawHtml = window.marked.parse(body, { gfm: true, breaks: true });
+    if (text.length >= 65536) {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      if (!isCurrent()) return;
+    }
+    let tagCount = 0;
+    let openingTags = 0;
+    let tagScanStart = performance.now();
+    for (let pos = rawHtml.indexOf('<'); pos >= 0; pos = rawHtml.indexOf('<', pos + 1)) {
+      if (++tagCount > MAX_MARKDOWN_NODES * 2) break;
+      if (/[a-zA-Z]/.test(rawHtml[pos + 1] || '')) openingTags++;
+      if (tagCount % 4096 === 0 && performance.now() - tagScanStart >= 8) {
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        if (!isCurrent()) return;
+        tagScanStart = performance.now();
+      }
+    }
+    if (tagCount > MAX_MARKDOWN_NODES * 2 || rawHtml.length > MAX_TEXT_BYTES) {
+      const note = document.createElement('p');
+      note.textContent = 'Markdownの解析結果が上限を超えたため、ソースを表示します。';
+      releasePreviewElements(tab);
+      container.replaceChildren(
+        note,
+        buildSourceCodeBlock(text, new TextEncoder().encode(text).length, '').frag,
+      );
+      tab.headings = [];
+      return;
+    }
+    // Reserve the estimated DOM before calling the synchronous sanitizer.
+    // Reconcile the estimate with the actual number after sanitization.
+    if (!reserve(openingTags + frag.querySelectorAll('*').length + 1)) {
+      releasePreviewElements(reservation);
+      renderPreviewBudgetFallback(tab, text, computeByteLength(text, tab.eol, tab.hadBom), container);
+      return;
+    }
+    let cleanHtml;
+    try {
+      cleanHtml = window.DOMPurify.sanitize(rawHtml, {
+        ALLOWED_TAGS: [
+          'h1',
+          'h2',
+          'h3',
+          'h4',
+          'h5',
+          'h6',
+          'p',
+          'a',
+          'img',
+          'ul',
+          'ol',
+          'li',
+          'blockquote',
+          'pre',
+          'code',
+          'em',
+          'strong',
+          'del',
+          's',
+          'hr',
+          'br',
+          'table',
+          'thead',
+          'tbody',
+          'tr',
+          'th',
+          'td',
+          'input',
+          'details',
+          'summary',
+          'div',
+          'span',
+          'sup',
+          'sub',
+          'kbd',
+        ],
+        ALLOWED_ATTR: [
+          'href',
+          'src',
+          'alt',
+          'title',
+          'class',
+          'type',
+          'checked',
+          'disabled',
+          'start',
+          'colspan',
+          'rowspan',
+          'align',
+          'open',
+        ],
+        ALLOW_DATA_ATTR: false,
+        ALLOW_ARIA_ATTR: false,
+        SANITIZE_NAMED_PROPS: true,
+        RETURN_DOM_FRAGMENT: true,
+      });
+    } finally {
+      // The diagnostic list can retain the entire inert parsing document.
+      // Sanitization has finished; we do not consume these diagnostics.
+      if (Array.isArray(window.DOMPurify.removed)) window.DOMPurify.removed.length = 0;
+    }
+
+    const article = document.createElement('div');
+    article.className = 'md-body';
+    const sanitizedElements = cleanHtml.querySelectorAll('*');
+    if (sanitizedElements.length > MAX_MARKDOWN_NODES) {
+      const note = document.createElement('p');
+      note.textContent = 'Markdownの要素数が上限を超えたため、ソースを表示します。';
+      releasePreviewElements(tab);
+      container.replaceChildren(
+        note,
+        buildSourceCodeBlock(text, new TextEncoder().encode(text).length, '').frag,
+      );
+      tab.headings = [];
+      return;
+    }
+    const sanitizedCount = sanitizedElements.length + frag.querySelectorAll('*').length;
+    if (!reserve(sanitizedCount + 1)) {
+      releasePreviewElements(reservation);
+      renderPreviewBudgetFallback(tab, text, computeByteLength(text, tab.eol, tab.hadBom), container);
+      return;
+    }
+    if (text.length >= 65536) {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      if (!isCurrent()) return;
+    }
+    const imageSources = new Map();
+    let sanitizeWorkStart = performance.now();
+    let sanitizedIndex = 0;
+    for (const el of sanitizedElements) {
+      const language =
+        el.localName === 'code'
+          ? (el.getAttribute('class') || '').match(/(?:^|\s)language-[\w+-]+(?=\s|$)/)?.[0].trim()
+          : null;
+      el.removeAttribute('class');
+      if (language) el.className = language;
+      if (el.localName === 'img') {
+        imageSources.set(el, el.getAttribute('src') || '');
+        el.removeAttribute('src');
+      }
+      if (++sanitizedIndex % 256 === 0 && performance.now() - sanitizeWorkStart >= 8) {
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        if (!isCurrent()) return;
+        sanitizeWorkStart = performance.now();
+      }
+    }
+    article.appendChild(cleanHtml);
+    frag.appendChild(article);
+
+    // Reserve the wrapper elements before adding them.
+    const tableCount = article.querySelectorAll('table').length;
+    let reservedCount = sanitizedCount + 1 + tableCount;
+    if (!reserve(reservedCount)) {
+      renderPreviewBudgetFallback(tab, text, computeByteLength(text, tab.eol, tab.hadBom), container);
+      return;
+    }
+    // 1. Wrap every <table> in <div class="table-wrap">
+    let tableWorkStart = performance.now();
+    let tableIndex = 0;
+    for (const table of article.querySelectorAll('table')) {
+      const wrap = document.createElement('div');
+      wrap.className = 'table-wrap';
+      table.parentNode.insertBefore(wrap, table);
+      wrap.appendChild(table);
+      if (++tableIndex % 64 === 0 && performance.now() - tableWorkStart >= 8) {
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        if (!isCurrent()) return;
+        tableWorkStart = performance.now();
+      }
+    }
+
+    // 2. Ensure only disabled checkboxes remain among <input> elements
+    let inputWorkStart = performance.now();
+    let inputIndex = 0;
+    for (const input of article.querySelectorAll('input')) {
+      if ((input.getAttribute('type') || '').toLowerCase() !== 'checkbox') {
+        input.remove();
+      } else {
+        input.disabled = true;
+        input.setAttribute('disabled', '');
+      }
+      if (++inputIndex % 128 === 0 && performance.now() - inputWorkStart >= 8) {
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        if (!isCurrent()) return;
+        inputWorkStart = performance.now();
+      }
+    }
+
+    // 3. Assign tab-scoped duplicate-safe IDs to H1–H4 so open tabs never collide
+    const headings = Array.from(
+      /** @type {NodeListOf<HTMLElement>} */ (article.querySelectorAll('h1, h2, h3, h4')),
+    );
+    const usedIds = new Set();
+    const nextSuffix = new Map();
+    let headingWorkStart = performance.now();
+    for (let idx = 0; idx < headings.length; idx++) {
+      const h = headings[idx];
+      const { id, rawSlug } = slugifyScopedHeading(tab.id, h.textContent, idx, usedIds, nextSuffix);
+      h.id = id;
+      h.dataset.headingSlug = rawSlug;
+      if ((idx + 1) % 256 === 0 && performance.now() - headingWorkStart >= 8) {
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        if (!isCurrent()) return;
+        headingWorkStart = performance.now();
+      }
+    }
+
+    // 4. Highlight fenced code blocks & wrap with quiet copy bar
+    // Reserve wrappers and highlighting before generating their additional DOM.
+    // Include the copy button's SVG icon in the conservative reservation.
+    reservedCount += article.querySelectorAll('pre > code').length * 8;
+    if (!reserve(reservedCount)) {
+      releasePreviewElements(reservation);
+      renderPreviewBudgetFallback(tab, text, computeByteLength(text, tab.eol, tab.hadBom), container);
+      return;
+    }
+    let remainingHighlightElements = Math.max(0, availablePreviewElements(reservation) - reservedCount);
+    let remainingHighlightChars = MD_CODE_HIGHLIGHT_LIMIT;
+    let codeWorkStart = performance.now();
+    let codeBlockIndex = 0;
+    for (const codeEl of article.querySelectorAll('pre > code')) {
+      const preEl = codeEl.parentElement;
+      const rawCode = codeEl.textContent || '';
+      const match = (codeEl.className || '').match(/language-([\w+-]+)/);
+      const rawLang = match ? match[1].toLowerCase() : '';
+      const mappedLang = EXT_TO_HLJS[rawLang] || rawLang;
+
+      if (
+        window.hljs &&
+        mappedLang &&
+        window.hljs.getLanguage(mappedLang) &&
+        rawCode.length < MD_CODE_HIGHLIGHT_LIMIT &&
+        rawCode.length <= remainingHighlightChars &&
+        remainingHighlightElements > 0
+      ) {
+        remainingHighlightChars -= rawCode.length;
+        try {
+          const html = window.hljs.highlight(rawCode, {
+            language: mappedLang,
+            ignoreIllegals: true,
+          }).value;
+          const spans = (html.match(/<span\b/g) || []).length;
+          if (spans <= remainingHighlightElements && reserve(reservedCount + spans)) {
+            remainingHighlightElements -= spans;
+            reservedCount += spans;
+            codeEl.innerHTML = html;
+          }
+        } catch (_) {}
+      }
+      codeEl.classList.add('hljs');
+
+      const wrap = document.createElement('div');
+      wrap.className = 'md-pre-wrap';
+
+      const bar = document.createElement('div');
+      bar.className = 'md-pre-bar';
+
+      const langLabel = document.createElement('span');
+      langLabel.className = 'md-pre-lang';
+      langLabel.textContent = rawLang || 'code';
+
+      const copyBtn = document.createElement('button');
+      copyBtn.type = 'button';
+      copyBtn.className = 'md-pre-copy';
+      setActionIcon(copyBtn, 'copy', 'コピー');
+      copyBtn.addEventListener('click', () => copyText(rawCode, copyBtn));
+
+      bar.appendChild(langLabel);
+      bar.appendChild(copyBtn);
+
+      preEl.parentNode.insertBefore(wrap, preEl);
+      wrap.appendChild(bar);
+      wrap.appendChild(preEl);
+      if (++codeBlockIndex % 32 === 0 && performance.now() - codeWorkStart >= 8) {
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        if (!isCurrent()) return;
+        codeWorkStart = performance.now();
+      }
+    }
+
+    // 5. Intercept links (external -> _blank, #hash -> scoped smooth scroll, relative -> openFile)
+    let linkWorkStart = performance.now();
+    let linkIndex = 0;
+    for (const a of /** @type {NodeListOf<HTMLAnchorElement>} */ (article.querySelectorAll('a[href]'))) {
+      const href = a.getAttribute('href');
+      if (++linkIndex % 256 === 0 && performance.now() - linkWorkStart >= 8) {
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        if (!isCurrent()) return;
+        linkWorkStart = performance.now();
+      }
+      if (!href) continue;
+      a.removeAttribute('href');
+      a.setAttribute('role', 'link');
+      a.tabIndex = 0;
+      a.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter' && !a.hasAttribute('href')) {
+          e.preventDefault();
+          a.click();
+        }
+      });
+
+      if (href.startsWith('#')) {
+        a.addEventListener('click', (e) => {
+          e.preventDefault();
+          const target = findHeadingByHash(tab, href.slice(1));
+          if (target) scrollMainToElement(target, true);
+        });
         continue;
       }
-      const imgBytes = await imgEntry.loadBytes();
-      if (tab.disposed || renderSeq !== tab.renderSeq || tab.epoch !== workspaceEpoch) return;
-      assertSize(imgBytes.byteLength, MAX_FILE_BYTES, '画像サイズ');
-      const previous = tab.imageBytes || 0;
-      assertSize(previous + imgBytes.byteLength, MAX_FILE_BYTES, 'タブ内画像合計');
-      const retained = openTabs
-        .filter((t) => t !== tab)
-        .reduce((sum, t) => sum + t.currentByteLength + (t.imageBytes || 0), 0);
-      assertSize(
-        retained + tab.currentByteLength + previous + imgBytes.byteLength,
-        MAX_TAB_BYTES,
-        'タブ合計サイズ',
-      );
-      tab.imageBytes = previous + imgBytes.byteLength;
-      img.src = getTabBlobUrl(tab, imgEntry.path, imgBytes, mime);
-    } catch (_) {
-      img.replaceWith(document.createTextNode(`[画像を表示できません: ${img.alt || src}]`));
+
+      if (/^(https?:|mailto:|tel:)/i.test(href)) {
+        a.href = href;
+        a.setAttribute('target', '_blank');
+        a.setAttribute('rel', 'noopener noreferrer');
+        a.title = href;
+        continue;
+      }
+
+      const resolved = resolveWorkspacePath(entry.path, href);
+      if (resolved) {
+        a.addEventListener('click', (e) => {
+          e.preventDefault();
+          openFile(resolved.path, resolved.hash);
+        });
+      } else {
+        a.addEventListener('click', () => showNotice('ワークスペース内でリンク先を解決できません。'));
+      }
     }
+
+    if (!reserve(frag.querySelectorAll('*').length)) {
+      releasePreviewElements(reservation);
+      renderPreviewBudgetFallback(tab, text, computeByteLength(text, tab.eol, tab.hadBom), container);
+      return;
+    }
+    transferPreviewElements(reservation, tab);
+    container.replaceChildren(frag);
+    mountedImages = [...imageSources.keys()];
+    if (tab.id === activeTabId) clearToc();
+    if (tab.id !== activeTabId || tab.isEditing) setPanelKeyboardFocusEnabled(container, false);
+    tab.headings = headings;
+
+    // Keep existing URLs only for references that still exist in this rendering.
+    const referencedPaths = new Set();
+    for (const src of imageSources.values()) {
+      const resolved = resolveWorkspacePath(entry.path, src);
+      if (resolved) referencedPaths.add(resolved.path);
+    }
+    for (const [path, url] of tab.blobUrls) {
+      if (!referencedPaths.has(path)) releaseTabImage(tab, path, url);
+    }
+    // 6. Resolve local images after the sanitized DOM has been mounted.
+    for (const [img, src] of imageSources) {
+      if (!isCurrent()) return;
+      if (tab.deferImageLoading) {
+        const renderSeq = tab.renderSeq;
+        tab.pendingImageLoads.push(() =>
+          attachMarkdownImage(
+            tab,
+            entry,
+            img,
+            src,
+            () =>
+              !tab.disposed &&
+              renderSeq === tab.renderSeq &&
+              text === tab.draftText &&
+              !tab.renderController?.signal.aborted &&
+              tab.epoch === workspaceEpoch &&
+              (!tab.pendingOpen || !tab.workspaceSignal?.aborted),
+          ),
+        );
+      } else {
+        await attachMarkdownImage(tab, entry, img, src, isCurrent);
+      }
+    }
+  } finally {
+    if (!isCurrent()) {
+      for (const img of mountedImages) {
+        if (container.contains(img) && !img.hasAttribute('src'))
+          img.replaceWith(document.createTextNode(`[画像の読み込みを中止: ${img.alt || '画像'}]`));
+      }
+    }
+    releasePreviewElements(reservation);
   }
+}
+
+function updateTabByteLength(tab) {
+  if (tab.byteLengthText !== tab.draftText) {
+    tab.currentByteLength = computeByteLength(tab.draftText, tab.eol, tab.hadBom);
+    tab.byteLengthText = tab.draftText;
+  }
+  return tab.currentByteLength;
 }
 
 async function renderEditableTabView(tab) {
   const entry = workspaceFiles.get(tab.path);
-  if (!entry || !tab.renderedWrapEl) return;
-  if (tab.disposed) return;
-  tab.renderedWrapEl.replaceChildren();
-  releasePreviewElements(tab);
-  tab.previewBudgetFallback = false;
+  if (!entry || !tab.renderedWrapEl || tab.disposed) return false;
+  tab.renderController?.abort();
+  tab.renderController = new AbortController();
+  tab.pendingImageLoads = [];
+  if (!tab.pendingOpen) tab.deferImageLoading = false;
+  const seq = ++tab.renderSeq;
   const text = tab.draftText;
-  const byteLen = computeByteLength(text, tab.eol, tab.hadBom);
-  tab.currentByteLength = byteLen;
+  const isCurrent = () =>
+    !tab.disposed &&
+    seq === tab.renderSeq &&
+    !tab.renderController.signal.aborted &&
+    text === tab.draftText &&
+    tab.epoch === workspaceEpoch &&
+    (!tab.pendingOpen ||
+      (!tab.workspaceSignal?.aborted &&
+        tab.openGeneration === openGeneration &&
+        (tab.openMode !== 'single' || tab.selectionGeneration === selectionGeneration)));
+  const previousText = tab.previewText;
+  tab.previewText = undefined;
+  if (tab.id === activeTabId) clearToc();
+  if (tab.kind !== 'markdown') {
+    tab.headings = [];
+    tab.renderedWrapEl.replaceChildren();
+    releasePreviewElements(tab);
+  }
+  tab.previewBudgetFallback = false;
+  const byteLen = updateTabByteLength(tab);
   const limit =
     tab.kind === 'markdown' ? MAX_MARKDOWN_BYTES : tab.kind === 'tabular' ? MAX_TABLE_BYTES : MAX_TEXT_BYTES;
-  if (byteLen > limit || (openTabs.includes(tab) && retainedTabBytes() > MAX_TAB_BYTES)) {
+  const retainedWithoutOwnImages = openTabs.includes(tab) ? retainedTabBytes() - (tab.imageBytes || 0) : 0;
+  if (byteLen > limit || retainedWithoutOwnImages > MAX_TAB_BYTES) {
     tab.previewSuppressed = true;
     tab.tabularStats = null;
-    tab.renderSeq++;
     releaseTabImages(tab);
+    releasePreviewElements(tab);
     tab.renderedWrapEl.textContent = '表示上限を超えています。編集内容は保持されています。';
     tab.headings = [];
-    return;
+    return true;
   }
 
   tab.previewSuppressed = false;
-  if (tab.kind === 'markdown') {
-    await renderMarkdownBodyInto(tab, entry, text, tab.renderedWrapEl);
-  } else if (tab.kind === 'tabular') {
-    renderTabularBodyInto(tab, entry, text, byteLen, tab.renderedWrapEl, () => renderEditableTabHeader(tab));
-  } else {
-    renderSourceBodyInto(tab, entry, text, byteLen, tab.renderedWrapEl);
+  try {
+    if (tab.kind === 'markdown') {
+      await renderMarkdownBodyInto(tab, entry, text, tab.renderedWrapEl, isCurrent, previousText);
+    } else if (tab.kind === 'tabular') {
+      await renderTabularBodyInto(
+        tab,
+        entry,
+        text,
+        byteLen,
+        tab.renderedWrapEl,
+        () => {
+          setTabPreviewFocus(tab, tab.id === activeTabId && !tab.isEditing);
+          renderEditableTabHeader(tab);
+        },
+        isCurrent,
+      );
+    } else {
+      renderSourceBodyInto(tab, entry, text, byteLen, tab.renderedWrapEl);
+    }
+  } catch (err) {
+    if (!isCurrent()) return false;
+    releaseTabImages(tab);
+    releasePreviewElements(tab);
+    tab.headings = [];
+    tab.previewBudgetFallback = true;
+    const note = document.createElement('p');
+    note.className = 'subtle-note';
+    note.textContent = `プレビューを更新できません: ${err.message || err.name}。全文ソースを表示します。`;
+    tab.renderedWrapEl.replaceChildren(note, buildSourceCodeBlock(text, byteLen, '').frag);
+    if (tab.id === activeTabId) showNotice(note.textContent);
   }
+  if (!isCurrent()) {
+    // Do not release resources belonging to a newer rendering.
+    if (!tab.disposed && seq === tab.renderSeq && tab.kind !== 'markdown') {
+      releasePreviewElements(tab);
+      tab.renderedWrapEl.replaceChildren();
+      tab.headings = [];
+    }
+    return false;
+  }
+  if (tab.kind === 'markdown' && !tab.renderedWrapEl.querySelector('.md-body')) releaseTabImages(tab);
+  tab.previewText = text;
+  setTabPreviewFocus(tab, tab.id === activeTabId && !tab.isEditing);
+  return true;
 }
 
 function syncPanelWidthClasses(tab) {
@@ -1771,8 +2549,8 @@ function renderEditableTabHeader(tab) {
       setActionIcon(retry, 'retry', 'プレビュー再試行');
       retry.addEventListener('click', async () => {
         try {
-          await renderEditableTabView(tab);
-          if (tab.disposed) return;
+          const rendered = await renderEditableTabView(tab);
+          if (!rendered || tab.disposed) return;
           renderEditableTabHeader(tab);
           if (tab.id === activeTabId) buildTocAndScrollSpy(tab);
         } catch (err) {
@@ -1796,8 +2574,8 @@ function renderEditableTabHeader(tab) {
       toggleCsvBtn.addEventListener('click', async () => {
         tab.csvShowingSource = !(tab.csvShowingSource || tab.previewBudgetFallback);
         try {
-          await renderEditableTabView(tab);
-          if (!tab.disposed) renderEditableTabHeader(tab);
+          const rendered = await renderEditableTabView(tab);
+          if (rendered && !tab.disposed) renderEditableTabHeader(tab);
         } catch (err) {
           showNotice(`プレビューを更新できません: ${err.message}`);
         }
@@ -1977,23 +2755,20 @@ function attachTextareaEditorShortcuts(textarea, ext, onModified) {
 }
 
 function scheduleLiveDomMirrorUpdate(tab) {
-  if (tab.mirrorTimer) {
-    clearTimeout(tab.mirrorTimer);
-  }
+  if (tab.mirrorTimer) clearTimeout(tab.mirrorTimer);
   tab.mirrorTimer = setTimeout(async () => {
     tab.mirrorTimer = null;
     if (tab.disposed) return;
+    let rendered = false;
     try {
-      await renderEditableTabView(tab);
-      if (tab.disposed) return;
-      setPanelKeyboardFocusEnabled(tab.panelEl, tab.id === activeTabId);
-      if (tab.isEditing) setPanelKeyboardFocusEnabled(tab.renderedWrapEl, false);
+      rendered = await renderEditableTabView(tab);
+      if (!rendered || tab.disposed) return;
+      setTabPanelFocus(tab, tab.id === activeTabId);
     } catch (err) {
       if (!tab.disposed) showNotice(`プレビューを更新できません: ${err.message}`);
     }
-    if (tab.id === activeTabId && tab.kind === 'markdown') {
+    if (rendered && !tab.disposed && tab.id === activeTabId && tab.kind === 'markdown')
       buildTocAndScrollSpy(tab);
-    }
   }, 400);
 }
 
@@ -2008,8 +2783,11 @@ function ensureEditorTextareaMounted(tab) {
   ta.value = tab.draftText;
 
   const handleEditChange = () => {
+    if (tab.draftText === ta.value) return;
     tab.draftText = ta.value;
-    tab.currentByteLength = computeByteLength(tab.draftText, tab.eol, tab.hadBom);
+    tab.renderController?.abort();
+    tab.editableHeadingCache = null;
+    if (tab.id === activeTabId) clearToc();
     const nextDirty = tab.draftText !== tab.savedText;
     const dirtyChanged = nextDirty !== tab.isDirty;
     tab.isDirty = nextDirty;
@@ -2021,7 +2799,7 @@ function ensureEditorTextareaMounted(tab) {
       renderTabBar();
       renderTree();
     }
-    if (retainedTabBytes() > MAX_TAB_BYTES) {
+    if (editExceedsTabBudget()) {
       showNotice('タブ合計サイズが上限を超えました。編集内容は保持され、プレビュー更新を制限します。');
     }
     scheduleLiveDomMirrorUpdate(tab);
@@ -2043,7 +2821,7 @@ function enterEditMode(tab) {
   // Visually clip renderedWrapEl while aria-hiding it so Gemini/innerText keeps rendered context without a11y duplication
   tab.renderedWrapEl.classList.add('is-mirror');
   tab.renderedWrapEl.setAttribute('aria-hidden', 'true');
-  setPanelKeyboardFocusEnabled(tab.renderedWrapEl, false);
+  setTabPreviewFocus(tab, false);
   tab.editorWrapEl.classList.remove('hidden');
 
   syncPanelWidthClasses(tab);
@@ -2064,23 +2842,36 @@ async function exitEditMode(tab) {
   }
   if (tab.textareaEl) {
     tab.draftText = tab.textareaEl.value;
+    tab.editableHeadingCache = null;
   }
   tab.isEditing = false;
   tab.editorWrapEl.classList.add('hidden');
   tab.renderedWrapEl.classList.remove('is-mirror');
   tab.renderedWrapEl.removeAttribute('aria-hidden');
-  setPanelKeyboardFocusEnabled(tab.renderedWrapEl, tab.id === activeTabId);
+  setTabPreviewFocus(tab, tab.id === activeTabId);
+  syncPanelWidthClasses(tab);
+  renderEditableTabHeader(tab);
+  setTabPanelFocus(tab, tab.id === activeTabId);
 
+  let rendered = true;
   try {
-    await renderEditableTabView(tab);
+    if (
+      tab.previewText !== tab.draftText ||
+      tab.renderController?.signal.aborted ||
+      tab.previewSuppressed ||
+      tab.previewBudgetFallback ||
+      retainedTabBytes() > MAX_TAB_BYTES
+    )
+      rendered = await renderEditableTabView(tab);
   } catch (err) {
+    rendered = false;
     showNotice(`プレビュー更新に失敗しました: ${err.message}`);
   }
   if (tab.disposed) return;
   syncPanelWidthClasses(tab);
   renderEditableTabHeader(tab);
-  setPanelKeyboardFocusEnabled(tab.panelEl, tab.id === activeTabId);
-  if (tab.id === activeTabId) {
+  setTabPanelFocus(tab, tab.id === activeTabId);
+  if (rendered && tab.id === activeTabId) {
     buildTocAndScrollSpy(tab);
   }
 }
@@ -2099,20 +2890,25 @@ async function revertTabDraft(tab) {
     tab.mirrorTimer = null;
   }
   tab.draftText = tab.savedText;
+  tab.editableHeadingCache = null;
   tab.isDirty = false;
   tab.justSaved = false;
   if (tab.textareaEl) {
     tab.textareaEl.value = tab.savedText;
   }
+  updateTabSemanticBanner(tab, tab.id === activeTabId);
+  renderEditableTabHeader(tab);
+  renderTabBar();
+  renderTree();
 
+  let rendered = false;
   try {
-    await renderEditableTabView(tab);
+    rendered = await renderEditableTabView(tab);
   } catch (err) {
     showNotice(`プレビュー更新に失敗しました: ${err.message}`);
   }
-  if (tab.disposed) return;
-  setPanelKeyboardFocusEnabled(tab.panelEl, tab.id === activeTabId);
-  if (tab.isEditing) setPanelKeyboardFocusEnabled(tab.renderedWrapEl, false);
+  if (!rendered || tab.disposed) return;
+  setTabPanelFocus(tab, tab.id === activeTabId);
   updateTabSemanticBanner(tab, tab.id === activeTabId);
   renderEditableTabHeader(tab);
   renderTabBar();
@@ -2220,11 +3016,13 @@ async function reloadTab(tab) {
   const entry = workspaceFiles.get(tab.path);
   if (!entry?.fileHandle || tab.disposed || tab.isSaving || tab.isReloading) return;
   tab.isReloading = true;
+  const controller = new AbortController();
+  tab.reloadController = controller;
   syncReloadHeader(tab);
   const generation = openGeneration;
   const selection = selectionGeneration;
   try {
-    const replacement = await createTab(entry);
+    const replacement = await createTab(entry, { deferImageLoading: true, signal: controller.signal });
     if (!replacement) return;
     const valid = () =>
       epoch === workspaceEpoch &&
@@ -2245,10 +3043,8 @@ async function reloadTab(tab) {
       revokeTabResources(replacement);
       return;
     }
-    const otherBytes = openTabs
-      .filter((t) => t !== tab)
-      .reduce((sum, t) => sum + t.currentByteLength + (t.imageBytes || 0), 0);
-    if (otherBytes + replacement.currentByteLength + (replacement.imageBytes || 0) > MAX_TAB_BYTES) {
+    const otherBytes = openTabs.filter((t) => t !== tab).reduce((sum, t) => sum + tabRetainedBytes(t), 0);
+    if (otherBytes + tabRetainedBytes(replacement) > MAX_TAB_BYTES) {
       revokeTabResources(replacement);
       showNotice('タブ合計サイズが上限を超えます。');
       return;
@@ -2259,15 +3055,36 @@ async function reloadTab(tab) {
       return;
     }
     const wasActive = activeTabId === tab.id;
+    replacement.pendingOpen = false;
     tab.panelEl.replaceWith(replacement.panelEl);
     openTabs[index] = replacement;
     revokeTabResources(tab);
     if (wasActive) activateTab(replacement.id, { preserveScroll: false });
     else syncWorkspaceChrome();
+    // Detached preparation may hit the budget while the old tab is still retained.
+    // Retry only after disposal, so both previews never count as available capacity.
+    if (replacement.editable && replacement.previewBudgetFallback) {
+      replacement.deferImageLoading = false;
+      replacement.pendingImageLoads = [];
+      if (await renderEditableTabView(replacement)) {
+        renderEditableTabHeader(replacement);
+        if (replacement.id === activeTabId) buildTocAndScrollSpy(replacement);
+      }
+    } else {
+      await hydrateDeferredImages(replacement);
+    }
   } catch (err) {
-    showNotice(`再読み込みに失敗しました: ${err.message}`);
+    if (
+      err.name !== 'AbortError' &&
+      epoch === workspaceEpoch &&
+      !tab.disposed &&
+      generation === openGeneration &&
+      selection === selectionGeneration
+    )
+      showNotice(`再読み込みに失敗しました: ${err.message}`);
   } finally {
     tab.isReloading = false;
+    tab.reloadController = undefined;
     if (!tab.disposed) syncReloadHeader(tab);
   }
 }
@@ -2306,9 +3123,11 @@ async function setupEditableTextPanel(tab, entry, bytes) {
   tab.bodyEl.appendChild(renderedWrapEl);
   tab.bodyEl.appendChild(editorWrapEl);
 
-  await renderEditableTabView(tab);
+  const rendered = await renderEditableTabView(tab);
+  if (!rendered) return false;
   syncPanelWidthClasses(tab);
   renderEditableTabHeader(tab);
+  return true;
 }
 
 function syncReloadHeader(tab) {
@@ -2356,8 +3175,6 @@ function populateImagePanel(tab, entry, bytes) {
   const host = tab.bodyEl;
 
   const mime = IMAGE_MIMES[entry.ext];
-  const url = getTabBlobUrl(tab, entry.path, bytes, mime);
-
   const header = document.createElement('div');
   header.className = 'file-header';
   header.innerHTML = `
@@ -2372,9 +3189,18 @@ function populateImagePanel(tab, entry, bytes) {
   const previewBox = document.createElement('div');
   previewBox.className = 'image-preview-box';
   const img = document.createElement('img');
-  img.src = url;
   img.alt = entry.name;
   previewBox.appendChild(img);
+  const loadImage = () => {
+    try {
+      const url = getTabBlobUrl(tab, entry.path, bytes, mime, entry.ext);
+      attachTabImage(tab, img, entry.path, url);
+    } catch (err) {
+      if (img.parentNode) img.replaceWith(document.createTextNode(`[画像を表示できません: ${err.message}]`));
+    }
+  };
+  if (tab.deferImageLoading) tab.pendingImageLoads.push(loadImage);
+  else loadImage();
 
   // For .svg: show safe <img src="blob:..."> preview above + XML source code block below
   if (entry.ext === 'svg' && !hasNullByte(bytes)) {
@@ -2418,111 +3244,173 @@ function populateBinaryPanel(tab, entry, byteLength) {
   host.appendChild(card);
 }
 
-async function createTab(entry) {
+async function createTab(entry, options = {}) {
+  const single = tabMode === 'single';
+  const signal = AbortSignal.any([
+    workspaceContentController.signal,
+    openController.signal,
+    ...(single || options.deferImageLoading ? [selectionController.signal] : []),
+    ...(options.signal ? [options.signal] : []),
+  ]);
+  // Only the newest single-mode selection waits; superseded waiters abort.
+  while (single && activeLoads >= MAX_PENDING_LOADS)
+    await waitForLoadCapacity(() => activeLoads < MAX_PENDING_LOADS, signal);
   if (activeLoads >= MAX_PENDING_LOADS) throw new Error('同時読み込みの上限に達しています。');
+  signal.throwIfAborted();
   activeLoads++;
   try {
-    return await loadTab(entry);
+    return await withLoadingBar(() => loadTab(entry, options, signal));
   } finally {
     activeLoads--;
+    notifyLoadCapacity();
   }
 }
 
-async function loadTab(entry) {
+async function loadTab(entry, options, workspaceSignalAtStart) {
   const epochAtStart = workspaceEpoch;
-  if (entry.size != null) assertSize(entry.size, MAX_FILE_BYTES, 'ファイルサイズ');
-  const bytes = await withLoadingBar(() => entry.loadBytes());
-  assertSize(bytes.byteLength, MAX_FILE_BYTES, 'ファイルサイズ');
-  if (epochAtStart !== workspaceEpoch) return null;
+  const openGenerationAtStart = openGeneration;
+  const selectionGenerationAtStart = selectionGeneration;
+  const openModeAtStart = tabMode;
+  const file = entry.fileHandle ? await entry.fileHandle.getFile() : null;
+  if (epochAtStart !== workspaceEpoch || workspaceSignalAtStart.aborted) return null;
+  const knownSize = file?.size ?? entry.size;
+  const metadataOnly = BINARY_EXTS.has(entry.ext) && (file || entry.metadataOnly);
+  if (knownSize != null) {
+    assertSize(knownSize, MAX_FILE_BYTES, 'ファイルサイズ');
+    if (openModeAtStart === 'multi' && !options.deferImageLoading)
+      assertSize(retainedTabBytes() + knownSize, MAX_TAB_BYTES, '開いているタブの合計サイズ');
+  }
+  const reservedBytes = metadataOnly ? 0 : (knownSize ?? MAX_FILE_BYTES);
+  if (openModeAtStart === 'single' && pendingReadBytes + reservedBytes > MAX_TAB_BYTES)
+    await waitForLoadCapacity(
+      () => pendingReadBytes + reservedBytes <= MAX_TAB_BYTES,
+      workspaceSignalAtStart,
+    );
+  assertSize(pendingReadBytes + reservedBytes, MAX_TAB_BYTES, '同時読み込みサイズ');
+  pendingReadBytes += reservedBytes;
+  try {
+    const bytes = metadataOnly
+      ? null
+      : file
+        ? await readFileBytes(file, workspaceSignalAtStart)
+        : await entry.loadBytes(workspaceSignalAtStart);
+    const byteLength = bytes?.byteLength ?? knownSize;
+    assertSize(byteLength, MAX_FILE_BYTES, 'ファイルサイズ');
+    if (epochAtStart !== workspaceEpoch || workspaceSignalAtStart.aborted) return null;
+    if (openModeAtStart === 'multi' && !options.deferImageLoading)
+      assertSize(retainedTabBytes() + byteLength, MAX_TAB_BYTES, '開いているタブの合計サイズ');
 
-  const tabId = `t${nextTabNumericId++}`;
-  const fullPath = getFullDisplayPath(entry.path);
+    const tabId = `t${nextTabNumericId++}`;
+    const fullPath = getFullDisplayPath(entry.path);
 
-  const panelEl = document.createElement('article');
-  panelEl.className = 'tab-panel is-inactive';
-  panelEl.dataset.tabId = tabId;
-  panelEl.dataset.filePath = fullPath;
-  panelEl.setAttribute('aria-label', `タブファイル: ${fullPath}`);
+    const panelEl = document.createElement('article');
+    panelEl.className = 'tab-panel is-inactive';
+    panelEl.dataset.tabId = tabId;
+    panelEl.dataset.filePath = fullPath;
+    panelEl.setAttribute('aria-label', `タブファイル: ${fullPath}`);
 
-  // Visually-hidden semantic file boundary header so Gemini in Chrome clearly identifies each tab's path & state
-  const semanticBannerEl = document.createElement('div');
-  semanticBannerEl.className = 'sr-only';
+    // Visually-hidden semantic file boundary header so Gemini in Chrome clearly identifies each tab's path & state
+    const semanticBannerEl = document.createElement('div');
+    semanticBannerEl.className = 'sr-only';
 
-  const bodyEl = document.createElement('div');
-  bodyEl.className = 'tab-panel-body';
+    const bodyEl = document.createElement('div');
+    bodyEl.className = 'tab-panel-body';
 
-  panelEl.appendChild(semanticBannerEl);
-  panelEl.appendChild(bodyEl);
+    panelEl.appendChild(semanticBannerEl);
+    panelEl.appendChild(bodyEl);
 
-  /** @type {TabRecord} */
-  const tab = {
-    id: tabId,
-    epoch: epochAtStart,
-    path: entry.path,
-    name: entry.name,
-    ext: entry.ext,
-    kind: 'source',
-    editable: false,
-    isEditing: false,
-    isDirty: false,
-    isSaving: false,
-    justSaved: false,
-    savedText: '',
-    draftText: '',
-    eol: '\n',
-    hadBom: false,
-    currentByteLength: bytes.byteLength,
-    panelEl,
-    semanticBannerEl,
-    bodyEl,
-    headerEl: null,
-    renderedWrapEl: null,
-    editorWrapEl: null,
-    textareaEl: null,
-    headings: [],
-    blobUrls: new Map(),
-    scrollTop: 0,
-    lastActiveTick: 0,
-    mirrorTimer: null,
-    disposed: false,
-  };
-  updateTabSemanticBanner(tab, false);
+    /** @type {TabRecord} */
+    const tab = {
+      id: tabId,
+      epoch: epochAtStart,
+      path: entry.path,
+      name: entry.name,
+      ext: entry.ext,
+      kind: 'source',
+      editable: false,
+      isEditing: false,
+      isDirty: false,
+      isSaving: false,
+      justSaved: false,
+      savedText: '',
+      draftText: '',
+      eol: '\n',
+      hadBom: false,
+      currentByteLength: byteLength,
+      panelEl,
+      semanticBannerEl,
+      bodyEl,
+      headerEl: null,
+      renderedWrapEl: null,
+      editorWrapEl: null,
+      textareaEl: null,
+      headings: [],
+      blobUrls: new Map(),
+      scrollTop: 0,
+      lastActiveTick: 0,
+      mirrorTimer: null,
+      disposed: false,
+      pendingOpen: true,
+      openGeneration: openGenerationAtStart,
+      openMode: openModeAtStart,
+      selectionGeneration: selectionGenerationAtStart,
+      workspaceSignal: workspaceSignalAtStart,
+      deferImageLoading: Boolean(options.deferImageLoading || MARKDOWN_EXTS.has(entry.ext)),
+      pendingImageLoads: [],
+    };
+    updateTabSemanticBanner(tab, false);
 
-  if (Object.prototype.hasOwnProperty.call(IMAGE_MIMES, entry.ext)) {
-    populateImagePanel(tab, entry, bytes);
-  } else if (
-    BINARY_EXTS.has(entry.ext) ||
-    (hasNullByte(bytes) &&
-      !(bytes[0] === 0xff && bytes[1] === 0xfe) &&
-      !(bytes[0] === 0xfe && bytes[1] === 0xff))
-  ) {
-    populateBinaryPanel(tab, entry, bytes.byteLength);
-  } else {
-    const limit = MARKDOWN_EXTS.has(entry.ext)
-      ? MAX_MARKDOWN_BYTES
-      : TABULAR_EXTS.has(entry.ext)
-        ? MAX_TABLE_BYTES
-        : MAX_TEXT_BYTES;
-    assertSize(bytes.byteLength, limit, 'テキストプレビューサイズ');
-    try {
-      await setupEditableTextPanel(tab, entry, bytes);
-    } catch (err) {
-      revokeTabResources(tab);
-      throw err;
+    if (Object.prototype.hasOwnProperty.call(IMAGE_MIMES, entry.ext)) {
+      populateImagePanel(tab, entry, bytes);
+    } else if (
+      BINARY_EXTS.has(entry.ext) ||
+      (bytes &&
+        hasNullByte(bytes) &&
+        !(bytes[0] === 0xff && bytes[1] === 0xfe) &&
+        !(bytes[0] === 0xfe && bytes[1] === 0xff))
+    ) {
+      populateBinaryPanel(tab, entry, byteLength);
+    } else {
+      const limit = MARKDOWN_EXTS.has(entry.ext)
+        ? MAX_MARKDOWN_BYTES
+        : TABULAR_EXTS.has(entry.ext)
+          ? MAX_TABLE_BYTES
+          : MAX_TEXT_BYTES;
+      assertSize(byteLength, limit, 'テキストプレビューサイズ');
+      try {
+        const ready = await setupEditableTextPanel(tab, entry, bytes);
+        if (!ready) {
+          revokeTabResources(tab);
+          return null;
+        }
+      } catch (err) {
+        revokeTabResources(tab);
+        throw err;
+      }
     }
-    if (epochAtStart !== workspaceEpoch || tab.disposed) {
+
+    if (
+      epochAtStart !== workspaceEpoch ||
+      tab.disposed ||
+      (tab.pendingOpen &&
+        (tab.workspaceSignal?.aborted ||
+          tab.openGeneration !== openGeneration ||
+          (tab.openMode === 'single' && tab.selectionGeneration !== selectionGeneration)))
+    ) {
       revokeTabResources(tab);
       return null;
     }
+    return tab;
+  } finally {
+    pendingReadBytes -= reservedBytes;
+    notifyLoadCapacity();
   }
-
-  return tab;
 }
 
 async function openFile(relPath, targetHash = '') {
   const entry = workspaceFiles.get(relPath);
   if (!entry) return;
-  const selection = ++selectionGeneration;
+  const selection = nextSelectionGeneration();
   const generation = openGeneration;
   const epoch = workspaceEpoch;
   const mode = tabMode;
@@ -2549,7 +3437,7 @@ async function openFile(relPath, targetHash = '') {
   const loadPromise = (async () => {
     let tab;
     try {
-      tab = await createTab(entry);
+      tab = await createTab(entry, { deferImageLoading: mode === 'single' });
       if (!tab) return null;
       if (!valid() || (mode === 'single' && selection !== selectionGeneration)) {
         revokeTabResources(tab);
@@ -2583,20 +3471,30 @@ async function openFile(relPath, targetHash = '') {
         activeTabId = null;
         clearToc();
       }
-      const total =
-        openTabs.reduce((sum, t) => sum + t.currentByteLength + (t.imageBytes || 0), 0) +
-        tab.currentByteLength +
-        (tab.imageBytes || 0);
+      const total = retainedTabBytes() + tabRetainedBytes(tab);
       assertSize(total, MAX_TAB_BYTES, '開いているタブの合計サイズ');
+      tab.pendingOpen = false;
       tabPanelsEl.appendChild(tab.panelEl);
       openTabs.push(tab);
+      // The tab is committed; image hydration must not reserve a second tab slot.
+      pendingOpenPromises.delete(relPath);
       if (selection === selectionGeneration || !getActiveTab())
         activateTab(tab.id, { targetHash, preserveScroll: false });
       else syncWorkspaceChrome();
+      if (mode === 'single' && tab.editable && tab.previewBudgetFallback) {
+        tab.deferImageLoading = false;
+        tab.pendingImageLoads = [];
+        if (await renderEditableTabView(tab)) {
+          renderEditableTabHeader(tab);
+          if (tab.id === activeTabId) buildTocAndScrollSpy(tab);
+        }
+      } else if (tab.deferImageLoading) {
+        await hydrateDeferredImages(tab);
+      }
       return tab;
     } catch (err) {
       if (tab && !openTabs.includes(tab)) revokeTabResources(tab);
-      if (valid() && selection === selectionGeneration)
+      if (err.name !== 'AbortError' && valid() && selection === selectionGeneration)
         showNotice(`「${entry.name}」を読み込めません: ${err.message}`);
       return null;
     }
@@ -2615,20 +3513,29 @@ function checkCollection(out, depth, state) {
     throw new Error('フォルダの項目数または階層が上限を超えています。');
 }
 
-async function collectFromFsHandle(handle, parentPath, out, state = { visited: 0 }, depth = 0) {
-  if (!handle) return;
+async function collectFromFsHandle(
+  handle,
+  parentPath,
+  out,
+  state = { visited: 0 },
+  depth = 0,
+  request = workspaceRequest,
+) {
+  if (!handle || request !== workspaceRequest) return;
   checkCollection(out, depth, state);
   if (handle.kind === 'directory') {
     if (isIgnoredDirName(handle.name, true)) return;
     const prefix = parentPath ? `${parentPath}/${handle.name}` : handle.name;
     // Enumeration failure aborts instead of replacing the workspace with incomplete data.
-    for await (const [, child] of handle.entries())
-      await collectFromFsHandle(child, prefix, out, state, depth + 1);
+    for await (const [, child] of handle.entries()) {
+      if (request !== workspaceRequest) return;
+      await collectFromFsHandle(child, prefix, out, state, depth + 1, request);
+    }
   } else if (handle.kind === 'file' && !isIgnoredFileName(handle.name, true)) {
     out.push({
       rawPath: parentPath ? `${parentPath}/${handle.name}` : handle.name,
       fileHandle: handle,
-      loadBytes: async () => readFileBytes(await handle.getFile()),
+      loadBytes: async (signal) => readFileBytes(await handle.getFile(), signal),
     });
   }
 }
@@ -2641,7 +3548,7 @@ async function loadDirectory(dirHandle, request, preferredRelPath = null) {
       const state = { visited: 0 };
       for await (const [, child] of dirHandle.entries()) {
         if (request !== workspaceRequest) return;
-        await collectFromFsHandle(child, dirHandle.name, collected, state);
+        await collectFromFsHandle(child, dirHandle.name, collected, state, 0, request);
       }
       await applyWorkspaceEntries(collected, dirHandle.name, {
         dirHandle,
@@ -2656,7 +3563,7 @@ async function loadDirectory(dirHandle, request, preferredRelPath = null) {
 }
 
 async function openFolderDialog() {
-  const request = ++workspaceRequest;
+  const request = nextWorkspaceRequest();
   if (window.self === window.top && typeof window.showDirectoryPicker === 'function') {
     let dirHandle;
     try {
@@ -2670,7 +3577,7 @@ async function openFolderDialog() {
   } else folderInputEl.click();
 }
 
-async function ingestFileList(fileList, request = ++workspaceRequest) {
+async function ingestFileList(fileList, request = nextWorkspaceRequest()) {
   if (!fileList?.length) return;
   if (fileList.length === 1 && fileList[0].name.toLowerCase().endsWith('.zip'))
     return ingestZipFile(fileList[0], request);
@@ -2681,7 +3588,8 @@ async function ingestFileList(fileList, request = ++workspaceRequest) {
   const entries = Array.from(fileList, (file) => ({
     rawPath: file.webkitRelativePath || file.name,
     size: file.size,
-    loadBytes: () => readFileBytes(file),
+    metadataOnly: true,
+    loadBytes: (signal) => readFileBytes(file, signal),
   }));
   await withLoadingBar(() => applyWorkspaceEntries(entries, 'ローカルフォルダ', { request }));
 }
@@ -2689,7 +3597,10 @@ async function ingestFileList(fileList, request = ++workspaceRequest) {
 // Read the standard ZIP central directory before JSZip parses or expands it.
 // ZIP64, multi-volume and ambiguous layouts are refused by design.
 
-async function ingestZipFile(zipFile, request = ++workspaceRequest) {
+async function ingestZipFile(zipFile, request = nextWorkspaceRequest()) {
+  const signal = workspaceAbortController.signal;
+  const contentController = new AbortController();
+  if (request !== workspaceRequest) return;
   if (!window.JSZip) {
     showNotice('ZIP展開ライブラリが同梱されていません。正式版をビルドしてください。');
     return;
@@ -2698,13 +3609,16 @@ async function ingestZipFile(zipFile, request = ++workspaceRequest) {
     try {
       assertSize(zipFile.size, MAX_ZIP_BYTES, 'ZIPサイズ');
       const bytes = new Uint8Array(await zipFile.arrayBuffer());
+      if (request !== workspaceRequest || signal.aborted) return;
       const metadata = new Map();
       const count = inspectZip(bytes, metadata);
       const zip = await window.JSZip.loadAsync(bytes, { createFolders: false });
+      if (request !== workspaceRequest || signal.aborted) return;
       if (Object.keys(zip.files).length !== count)
         throw new Error('ZIP内の重複または正規化されたファイル名を検出しました。');
       const entries = [];
       for (const zipObj of Object.values(zip.files)) {
+        if (request !== workspaceRequest || signal.aborted) return;
         if (zipObj.dir) continue;
         if (zipObj.unsafeOriginalName && zipObj.unsafeOriginalName !== zipObj.name)
           throw new Error('ZIP内に不正な相対パスがあります。');
@@ -2716,21 +3630,31 @@ async function ingestZipFile(zipFile, request = ++workspaceRequest) {
         entries.push({
           rawPath: zipObj.name,
           size: expected.size,
-          loadBytes: () => readZipEntry(zipObj, expected),
+          loadBytes: (signal) =>
+            readZipEntry(
+              zipObj,
+              expected,
+              signal ? AbortSignal.any([signal, contentController.signal]) : contentController.signal,
+            ),
         });
       }
-      await applyWorkspaceEntries(entries, zipFile.name.replace(/\.zip$/i, ''), { request, fromZip: true });
+      await applyWorkspaceEntries(entries, zipFile.name.replace(/\.zip$/i, ''), {
+        request,
+        fromZip: true,
+        contentController,
+      });
     } catch (err) {
       if (request === workspaceRequest) showNotice(`ZIPを読み込めません: ${err.message}`);
     }
   });
 }
 
-async function readAllDirEntries(dirEntry) {
+async function readAllDirEntries(dirEntry, request) {
   const reader = dirEntry.createReader();
   const all = [];
-  while (true) {
+  while (request === workspaceRequest) {
     const batch = await new Promise((resolve, reject) => reader.readEntries(resolve, reject));
+    if (request !== workspaceRequest) return [];
     if (!batch?.length) break;
     all.push(...batch);
     if (all.length > MAX_TREE_ENTRIES) throw new Error('ディレクトリ項目数が上限を超えています。');
@@ -2738,26 +3662,30 @@ async function readAllDirEntries(dirEntry) {
   return all;
 }
 
-async function collectFromFsEntry(entry, parentPath, out, state, depth = 0) {
-  if (!entry) return;
+async function collectFromFsEntry(entry, parentPath, out, state, depth = 0, request = workspaceRequest) {
+  if (!entry || request !== workspaceRequest) return;
   checkCollection(out, depth, state);
   if (entry.isDirectory) {
     if (isIgnoredDirName(entry.name, true)) return;
     const prefix = parentPath ? `${parentPath}/${entry.name}` : entry.name;
-    for (const child of await readAllDirEntries(entry))
-      await collectFromFsEntry(child, prefix, out, state, depth + 1);
+    for (const child of await readAllDirEntries(entry, request)) {
+      if (request !== workspaceRequest) return;
+      await collectFromFsEntry(child, prefix, out, state, depth + 1, request);
+    }
   } else if (entry.isFile && !isIgnoredFileName(entry.name, true)) {
     const file = await new Promise((resolve, reject) => entry.file(resolve, reject));
+    if (request !== workspaceRequest) return;
     out.push({
       rawPath: parentPath ? `${parentPath}/${entry.name}` : entry.name,
       size: file.size,
-      loadBytes: () => readFileBytes(file),
+      metadataOnly: true,
+      loadBytes: (signal) => readFileBytes(file, signal),
     });
   }
 }
 
 async function handleDroppedData(dataTransfer) {
-  const request = ++workspaceRequest;
+  const request = nextWorkspaceRequest();
   const files = Array.from(dataTransfer.files || []);
   const items = Array.from(dataTransfer.items || []).filter((item) => item.kind === 'file');
   const handlePromises = items.map((item) =>
@@ -2783,14 +3711,14 @@ async function handleDroppedData(dataTransfer) {
       const out = [];
       const state = { visited: 0 };
       await withLoadingBar(async () => {
-        for (const handle of handles) await collectFromFsHandle(handle, '', out, state);
+        for (const handle of handles) await collectFromFsHandle(handle, '', out, state, 0, request);
         await applyWorkspaceEntries(out, 'ドロップフォルダ', { writable: true, request });
       });
     } else if (legacyEntries.length && legacyEntries.length === items.length) {
       const out = [];
       const state = { visited: 0 };
       await withLoadingBar(async () => {
-        for (const entry of legacyEntries) await collectFromFsEntry(entry, '', out, state);
+        for (const entry of legacyEntries) await collectFromFsEntry(entry, '', out, state, 0, request);
         await applyWorkspaceEntries(out, 'ドロップフォルダ', { request });
       });
     } else if (files.length) await ingestFileList(files, request);
@@ -2850,7 +3778,7 @@ const zipInputEl = /** @type {HTMLInputElement} */ (document.getElementById('zip
 document.getElementById('btn-sidebar-open').addEventListener('click', openFolderDialog);
 document.getElementById('btn-sidebar-zip').addEventListener('click', () => zipInputEl.click());
 document.getElementById('btn-refresh-workspace').addEventListener('click', () => {
-  if (workspaceDirHandle) loadDirectory(workspaceDirHandle, ++workspaceRequest, getActiveTab()?.path);
+  if (workspaceDirHandle) loadDirectory(workspaceDirHandle, nextWorkspaceRequest(), getActiveTab()?.path);
 });
 document.getElementById('btn-mobile-open').addEventListener('click', openFolderDialog);
 document.getElementById('btn-empty-open').addEventListener('click', openFolderDialog);
@@ -2895,7 +3823,8 @@ fileTreeEl.addEventListener('click', (e) => {
     const key = dirBtn.dataset.dirKey;
     if (expandedDirs.has(key)) expandedDirs.delete(key);
     else expandedDirs.add(key);
-    renderTree();
+    treeRevision++;
+    updateTreeDirectory(dirBtn);
     return;
   }
 
@@ -2906,9 +3835,15 @@ fileTreeEl.addEventListener('click', (e) => {
   }
 });
 
+let filterTimer = 0;
 filterInputEl.addEventListener('input', () => {
-  filterQuery = filterInputEl.value;
-  renderTree();
+  clearTimeout(filterTimer);
+  const epoch = workspaceEpoch;
+  filterTimer = window.setTimeout(() => {
+    if (epoch !== workspaceEpoch) return;
+    filterQuery = filterInputEl.value;
+    renderTree();
+  }, 120);
 });
 
 mobileMenuBtn.addEventListener('click', () => {

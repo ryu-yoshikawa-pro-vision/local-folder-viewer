@@ -28,6 +28,20 @@ jobs:
       - run: npm audit --audit-level=high
       - run: npm run audit:runtime
       - run: npm run verify
+      - run: npm run test:perf
+      - name: Upload synthetic lifecycle heap snapshot
+        if: always()
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        with:
+          name: lifecycle-heap-snapshot
+          path: test-results/**/after-lifecycle.heapsnapshot
+          if-no-files-found: ignore
+          retention-days: 7
+      - name: Show formatting diff on failure
+        if: failure()
+        run: |
+          npm run format
+          git diff -- src tests
       - name: Upload test results on failure
         if: failure()
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0

@@ -695,6 +695,7 @@ button {
 .main-scroll {
   flex: 1 1 auto;
   overflow-y: auto;
+  scrollbar-gutter: stable;
   min-width: 0;
   min-height: 0;
   position: relative;
@@ -801,6 +802,14 @@ button {
   text-align: left;
 }
 
+#tabPanels {
+  position: relative;
+}
+
+.tab-panel {
+  position: relative;
+}
+
 .tab-panel.is-code {
   max-width: 920px;
 }
@@ -819,10 +828,10 @@ button {
  * avoids duplicating the live <textarea> inside Chrome's Accessibility Tree.
  */
 .rendered-wrap.is-mirror {
-  position: fixed;
+  position: absolute;
   top: 0;
   left: 0;
-  width: 68ch;
+  width: 100%;
   height: 1px;
   margin: 0;
   padding: 0;
@@ -841,12 +850,13 @@ button {
  * the accessibility tree can retain rendered content; Gemini retrieval is not guaranteed.
  */
 .tab-panel.is-inactive {
-  position: fixed;
+  contain: layout paint style;
+  position: absolute;
   top: 0;
+  right: 0;
   left: 0;
-  width: 68ch;
   height: 1px;
-  margin: 0;
+  margin: 0 auto;
   padding: 0;
   border: 0;
   overflow: hidden;
@@ -1551,6 +1561,11 @@ button {
   color: var(--ink);
 }
 
+.csv-table.csv-table-fixed {
+  table-layout: fixed;
+  width: max(100%, var(--csv-table-min-width, 100%));
+}
+
 .csv-table thead th {
   background: var(--bg-sidebar);
   color: var(--ink);
@@ -1561,6 +1576,11 @@ button {
   border-right: 1px solid var(--border);
   white-space: nowrap;
   vertical-align: bottom;
+}
+
+.csv-table-fixed thead th {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
 
 .csv-table thead th:last-child {
@@ -1861,4 +1881,11 @@ button {
 }
 .developer-files-label input {
   margin-top: 4px;
+}
+
+/* Keep off-screen tree rows accessible while allowing the browser to skip their rendering work. */
+.tree-file-btn,
+.tree-dir-btn {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 34px;
 }

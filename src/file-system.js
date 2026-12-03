@@ -72,9 +72,33 @@ export function assertSize(size, limit, label) {
   }
 }
 
-export async function readFileBytes(file) {
+export async function readFileBytes(file, signal = undefined) {
   assertSize(file.size, MAX_FILE_BYTES, 'ファイルサイズ');
-  return new Uint8Array(await file.arrayBuffer());
+  signal?.throwIfAborted();
+  if (!signal || typeof FileReader === 'undefined' || !(file instanceof Blob)) {
+    const bytes = new Uint8Array(await file.arrayBuffer());
+    signal?.throwIfAborted();
+    return bytes;
+  }
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    const abort = () => reader.abort();
+    const cleanup = () => signal.removeEventListener('abort', abort);
+    reader.onload = () => {
+      cleanup();
+      resolve(new Uint8Array(/** @type {ArrayBuffer} */ (reader.result)));
+    };
+    reader.onerror = () => {
+      cleanup();
+      reject(reader.error);
+    };
+    reader.onabort = () => {
+      cleanup();
+      reject(new DOMException('ファイル読み込みがキャンセルされました。', 'AbortError'));
+    };
+    signal.addEventListener('abort', abort, { once: true });
+    reader.readAsArrayBuffer(file);
+  });
 }
 
 export function bytesEqual(a, b) {
@@ -118,9 +142,19 @@ export function decodeTextMetadata(bytes) {
       encoding = '不明（置換文字を含む可能性）';
     }
   }
-  const eols = new Set(rawText.match(/\r\n|\r|\n/g) || []);
-  const eol = eols.has('\r\n') ? '\r\n' : '\n';
-  const mixedEol = eols.size > 1 || eols.has('\r');
+  let hasCrLf = false;
+  let hasLf = false;
+  let hasCr = false;
+  for (let i = 0; i < rawText.length; i++) {
+    if (rawText[i] === '\r') {
+      if (rawText[i + 1] === '\n') {
+        hasCrLf = true;
+        i++;
+      } else hasCr = true;
+    } else if (rawText[i] === '\n') hasLf = true;
+  }
+  const eol = hasCrLf ? '\r\n' : '\n';
+  const mixedEol = hasCr || (hasCrLf && hasLf);
   // TextDecoder already strips a leading BOM. Never strip a second U+FEFF.
   const text = rawText.replace(/\r\n|\r/g, '\n');
   const hasControlBytes = /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/.test(text);
@@ -261,8 +295,12 @@ export function inspectZip(bytes, metadata = new Map()) {
 }
 
 /** @param {{internalStream(type: 'uint8array'): ZipStream}} zipObj @param {ZipIntegrity} expected */
-export function readZipEntry(zipObj, expected) {
+export function readZipEntry(zipObj, expected, signal) {
   return new Promise((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(new DOMException('ZIP読み込みがキャンセルされました。', 'AbortError'));
+      return;
+    }
     const chunks = [];
     let size = 0;
     let done = false;
@@ -270,27 +308,33 @@ export function readZipEntry(zipObj, expected) {
     if (!expected || !Number.isSafeInteger(expected.size) || expected.size < 0)
       throw new Error('ZIPの検証情報がありません。');
     const stream = zipObj.internalStream('uint8array');
+    const cleanup = () => signal?.removeEventListener('abort', abort);
+    const finishError = (err) => {
+      if (done) return;
+      done = true;
+      cleanup();
+      try {
+        stream.pause();
+      } catch (_) {}
+      reject(err);
+    };
+    const abort = () => finishError(new DOMException('ZIP読み込みがキャンセルされました。', 'AbortError'));
+    signal?.addEventListener('abort', abort, { once: true });
     stream.on('data', (chunk) => {
       if (done) return;
       size += chunk.byteLength;
       if (size > MAX_FILE_BYTES || size > expected.size) {
-        done = true;
-        stream.pause();
-        reject(new Error('ZIPの実展開サイズが上限を超えました。'));
+        finishError(new Error('ZIPの実展開サイズが上限を超えました。'));
         return;
       }
       crc = updateCrc32(crc, chunk);
       chunks.push(chunk);
     });
-    stream.on('error', (err) => {
-      if (!done) {
-        done = true;
-        reject(err);
-      }
-    });
+    stream.on('error', (err) => finishError(err));
     stream.on('end', () => {
       if (done) return;
       done = true;
+      cleanup();
       if (size !== expected.size || (crc ^ 0xffffffff) >>> 0 !== expected.crc32) {
         reject(new Error('ZIP内ファイルのサイズまたはCRC32が一致しません。'));
         return;
@@ -303,7 +347,8 @@ export function readZipEntry(zipObj, expected) {
       }
       resolve(bytes);
     });
-    stream.resume();
+    if (signal?.aborted) abort();
+    else stream.resume();
   });
 }
 
