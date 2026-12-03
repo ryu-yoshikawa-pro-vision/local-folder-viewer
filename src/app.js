@@ -2088,7 +2088,7 @@ async function renderMarkdownBodyInto(tab, entry, text, container, isCurrent) {
             !tab.disposed &&
             renderSeq === tab.renderSeq &&
             tab.epoch === workspaceEpoch &&
-            !tab.workspaceSignal?.aborted,
+            (!tab.pendingOpen || !tab.workspaceSignal?.aborted),
         ),
       );
     } else {
