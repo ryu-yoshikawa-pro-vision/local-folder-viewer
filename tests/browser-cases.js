@@ -1102,7 +1102,9 @@ const regressionCases = {
     const replacement = getActiveTab();
     await t.until(() => replacement.bodyEl.querySelector('img')?.naturalWidth === 4000);
     t.assert(
-      old.disposed && totalReservedImagePixels === MAX_TOTAL_IMAGE_PIXELS && imagePixelReservations.size === 2,
+      old.disposed &&
+        totalReservedImagePixels === MAX_TOTAL_IMAGE_PIXELS &&
+        imagePixelReservations.size === 2,
       'reload lost image at aggregate limit',
     );
   },

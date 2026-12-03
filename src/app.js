@@ -2274,9 +2274,7 @@ async function renderEditableTabView(tab) {
   const byteLen = updateTabByteLength(tab);
   const limit =
     tab.kind === 'markdown' ? MAX_MARKDOWN_BYTES : tab.kind === 'tabular' ? MAX_TABLE_BYTES : MAX_TEXT_BYTES;
-  const retainedWithoutOwnImages = openTabs.includes(tab)
-    ? retainedTabBytes() - (tab.imageBytes || 0)
-    : 0;
+  const retainedWithoutOwnImages = openTabs.includes(tab) ? retainedTabBytes() - (tab.imageBytes || 0) : 0;
   if (byteLen > limit || retainedWithoutOwnImages > MAX_TAB_BYTES) {
     tab.previewSuppressed = true;
     tab.tabularStats = null;
