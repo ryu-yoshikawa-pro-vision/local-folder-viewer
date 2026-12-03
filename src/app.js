@@ -1032,7 +1032,7 @@ async function renderTreeInternal(q, key) {
     previousTreePaths = new Set(currentByPath.keys());
     renderedTreeWorkspace = workspaceFiles;
     renderedTreeKey = key;
-    if (focusedPath || focusedDir) {
+    if ((focusedPath || focusedDir) && document.activeElement === document.body) {
       const replacement = focusedPath ? treeFileButtons.get(focusedPath) : treeDirButtons.get(focusedDir);
       replacement?.focus({ preventScroll: true });
     }
@@ -1063,7 +1063,17 @@ function updateTreeDirectory(btn) {
     renderTree();
     return;
   }
-  if (node.files.length + node.dirs.size > 1000) {
+  // Count visible descendants, not just the immediate children.
+  let visibleCount = 0;
+  const pending = [node];
+  while (pending.length && visibleCount <= 1000) {
+    const current = pending.pop();
+    visibleCount += current.files.length + current.dirs.size;
+    for (const dir of current.dirs.values()) {
+      if (expandedDirs.has(dir.key)) pending.push(dir);
+    }
+  }
+  if (visibleCount > 1000) {
     renderTree();
     return;
   }
@@ -1088,7 +1098,7 @@ function updateTreeDirectory(btn) {
  * =========================================================================
  */
 const FOCUSABLE_SELECTOR =
-  'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), summary, iframe, object, embed, audio[controls], video[controls], [contenteditable]:not([contenteditable="false"]), [tabindex], .csv-table-wrap, .table-wrap, .source-pre, .md-body pre';
+  'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), summary, iframe, object, embed, audio[controls], video[controls], [contenteditable]:not([contenteditable="false"]), [tabindex], .csv-table-wrap, .table-wrap, .source-pre, .plain-fallback, .md-body pre';
 
 /**
  * Prevent keyboard Tab focus from entering visually-clipped inactive tabs
@@ -1802,7 +1812,6 @@ async function attachMarkdownImage(tab, entry, img, src, isCurrent) {
 }
 
 async function renderMarkdownBodyInto(tab, entry, text, container, isCurrent) {
-  releaseTabImages(tab);
   if (text.length >= 65536) {
     await new Promise((resolve) => setTimeout(resolve, 0));
     if (!isCurrent()) return;
@@ -1941,7 +1950,7 @@ async function renderMarkdownBodyInto(tab, entry, text, container, isCurrent) {
     return;
   }
   const sanitizedCount = sanitizedElements.length + frag.querySelectorAll('*').length;
-  if (sanitizedCount > availablePreviewElements(tab)) {
+  if (!reservePreviewElements(tab, sanitizedCount + 1)) {
     renderPreviewBudgetFallback(tab, text, computeByteLength(text, tab.eol, tab.hadBom), container);
     return;
   }
@@ -2020,7 +2029,15 @@ async function renderMarkdownBodyInto(tab, entry, text, container, isCurrent) {
   }
 
   // 4. Highlight fenced code blocks & wrap with quiet copy bar
-  let remainingHighlightElements = Math.max(0, availablePreviewElements(tab) - sanitizedCount);
+  // Reserve wrappers and highlighting before generating their additional DOM.
+  const wrapperCount = article.querySelectorAll('pre > code').length * 4 +
+    article.querySelectorAll('.table-wrap').length;
+  let reservedCount = sanitizedCount + 1 + wrapperCount;
+  if (!reservePreviewElements(tab, reservedCount)) {
+    renderPreviewBudgetFallback(tab, text, computeByteLength(text, tab.eol, tab.hadBom), container);
+    return;
+  }
+  let remainingHighlightElements = Math.max(0, availablePreviewElements(tab) - reservedCount);
   let remainingHighlightChars = MD_CODE_HIGHLIGHT_LIMIT;
   let codeWorkStart = performance.now();
   let codeBlockIndex = 0;
@@ -2046,8 +2063,9 @@ async function renderMarkdownBodyInto(tab, entry, text, container, isCurrent) {
           ignoreIllegals: true,
         }).value;
         const spans = (html.match(/<span\b/g) || []).length;
-        if (spans <= remainingHighlightElements) {
+        if (spans <= remainingHighlightElements && reservePreviewElements(tab, reservedCount + spans)) {
           remainingHighlightElements -= spans;
+          reservedCount += spans;
           codeEl.innerHTML = html;
         }
       } catch (_) {}
@@ -2088,6 +2106,11 @@ async function renderMarkdownBodyInto(tab, entry, text, container, isCurrent) {
   let linkIndex = 0;
   for (const a of /** @type {NodeListOf<HTMLAnchorElement>} */ (article.querySelectorAll('a[href]'))) {
     const href = a.getAttribute('href');
+    if (++linkIndex % 256 === 0 && performance.now() - linkWorkStart >= 8) {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      if (!isCurrent()) return;
+      linkWorkStart = performance.now();
+    }
     if (!href) continue;
     a.removeAttribute('href');
     a.setAttribute('role', 'link');
@@ -2125,11 +2148,6 @@ async function renderMarkdownBodyInto(tab, entry, text, container, isCurrent) {
     } else {
       a.addEventListener('click', () => showNotice('ワークスペース内でリンク先を解決できません。'));
     }
-    if (++linkIndex % 256 === 0 && performance.now() - linkWorkStart >= 8) {
-      await new Promise((resolve) => setTimeout(resolve, 0));
-      if (!isCurrent()) return;
-      linkWorkStart = performance.now();
-    }
   }
 
   if (!reservePreviewElements(tab, frag.querySelectorAll('*').length)) {
@@ -2141,6 +2159,15 @@ async function renderMarkdownBodyInto(tab, entry, text, container, isCurrent) {
   if (tab.id !== activeTabId || tab.isEditing) setPanelKeyboardFocusEnabled(container, false);
   tab.headings = headings;
 
+  // Keep existing URLs only for references that still exist in this rendering.
+  const referencedPaths = new Set();
+  for (const src of imageSources.values()) {
+    const resolved = resolveWorkspacePath(entry.path, src);
+    if (resolved) referencedPaths.add(resolved.path);
+  }
+  for (const [path, url] of tab.blobUrls) {
+    if (!referencedPaths.has(path)) releaseTabImage(tab, path, url);
+  }
   // 6. Resolve local images after the sanitized DOM has been mounted.
   for (const [img, src] of imageSources) {
     if (!isCurrent()) return;
@@ -2177,19 +2204,22 @@ async function renderEditableTabView(tab) {
   const entry = workspaceFiles.get(tab.path);
   if (!entry || !tab.renderedWrapEl || tab.disposed) return false;
   const seq = ++tab.renderSeq;
+  const text = tab.draftText;
   const isCurrent = () =>
     !tab.disposed &&
     seq === tab.renderSeq &&
+    text === tab.draftText &&
     tab.epoch === workspaceEpoch &&
     (!tab.pendingOpen ||
       (!tab.workspaceSignal?.aborted &&
         tab.openGeneration === openGeneration &&
         (tab.openMode !== 'single' || tab.selectionGeneration === selectionGeneration)));
   tab.previewText = undefined;
+  if (tab.id === activeTabId) clearToc();
+  tab.headings = [];
   tab.renderedWrapEl.replaceChildren();
   releasePreviewElements(tab);
   tab.previewBudgetFallback = false;
-  const text = tab.draftText;
   const byteLen = updateTabByteLength(tab);
   const limit =
     tab.kind === 'markdown' ? MAX_MARKDOWN_BYTES : tab.kind === 'tabular' ? MAX_TABLE_BYTES : MAX_TEXT_BYTES;
@@ -2221,7 +2251,17 @@ async function renderEditableTabView(tab) {
   } else {
     renderSourceBodyInto(tab, entry, text, byteLen, tab.renderedWrapEl);
   }
-  if (!isCurrent()) return false;
+  if (!isCurrent()) {
+    // Do not release resources belonging to a newer rendering.
+    if (!tab.disposed && seq === tab.renderSeq) {
+      releasePreviewElements(tab);
+      releaseTabImages(tab);
+      tab.renderedWrapEl.replaceChildren();
+      tab.headings = [];
+    }
+    return false;
+  }
+  if (tab.kind === 'markdown' && !tab.renderedWrapEl.querySelector('.md-body')) releaseTabImages(tab);
   tab.previewText = text;
   setTabPreviewFocus(tab, tab.id === activeTabId && !tab.isEditing);
   return true;
@@ -2540,6 +2580,7 @@ function ensureEditorTextareaMounted(tab) {
     if (tab.draftText === ta.value) return;
     tab.draftText = ta.value;
     tab.editableHeadingCache = null;
+    if (tab.id === activeTabId) clearToc();
     const nextDirty = tab.draftText !== tab.savedText;
     const dirtyChanged = nextDirty !== tab.isDirty;
     tab.isDirty = nextDirty;
@@ -2644,6 +2685,10 @@ async function revertTabDraft(tab) {
   if (tab.textareaEl) {
     tab.textareaEl.value = tab.savedText;
   }
+  updateTabSemanticBanner(tab, tab.id === activeTabId);
+  renderEditableTabHeader(tab);
+  renderTabBar();
+  renderTree();
 
   let rendered = false;
   try {
@@ -2803,7 +2848,18 @@ async function reloadTab(tab) {
     revokeTabResources(tab);
     if (wasActive) activateTab(replacement.id, { preserveScroll: false });
     else syncWorkspaceChrome();
-    await hydrateDeferredImages(replacement);
+    // Detached preparation may hit the budget while the old tab is still retained.
+    // Retry only after disposal, so both previews never count as available capacity.
+    if (replacement.editable && replacement.previewBudgetFallback) {
+      replacement.deferImageLoading = false;
+      replacement.pendingImageLoads = [];
+      if (await renderEditableTabView(replacement)) {
+        renderEditableTabHeader(replacement);
+        if (replacement.id === activeTabId) buildTocAndScrollSpy(replacement);
+      }
+    } else {
+      await hydrateDeferredImages(replacement);
+    }
   } catch (err) {
     showNotice(`再読み込みに失敗しました: ${err.message}`);
   } finally {
@@ -3124,7 +3180,7 @@ async function openFile(relPath, targetHash = '') {
   const loadPromise = (async () => {
     let tab;
     try {
-      tab = await createTab(entry);
+      tab = await createTab(entry, { deferImageLoading: mode === 'single' });
       if (!tab) return null;
       if (!valid() || (mode === 'single' && selection !== selectionGeneration)) {
         revokeTabResources(tab);
@@ -3166,6 +3222,16 @@ async function openFile(relPath, targetHash = '') {
       if (selection === selectionGeneration || !getActiveTab())
         activateTab(tab.id, { targetHash, preserveScroll: false });
       else syncWorkspaceChrome();
+      if (mode === 'single' && tab.editable && tab.previewBudgetFallback) {
+        tab.deferImageLoading = false;
+        tab.pendingImageLoads = [];
+        if (await renderEditableTabView(tab)) {
+          renderEditableTabHeader(tab);
+          if (tab.id === activeTabId) buildTocAndScrollSpy(tab);
+        }
+      } else if (tab.deferImageLoading) {
+        await hydrateDeferredImages(tab);
+      }
       return tab;
     } catch (err) {
       if (tab && !openTabs.includes(tab)) revokeTabResources(tab);

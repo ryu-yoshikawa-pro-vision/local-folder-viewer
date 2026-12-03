@@ -888,17 +888,42 @@ const regressionCases = {
         resolve();
       }, 0),
     );
+    let completed = false;
     const rendering = renderMarkdownBodyInto(
       tab,
       workspaceFiles.get(tab.path),
       tab.draftText,
       tab.renderedWrapEl,
       () => true,
-    );
+    ).then(() => { completed = true; });
     await timer;
+    t.assert(yielded && !completed, 'Markdown rendering did not yield to the event loop');
     await rendering;
-    t.assert(yielded, 'Markdown rendering did not yield to the event loop');
     t.assert(tab.headings.length === 20000, 'Markdown heading output was incomplete');
+  },
+  stale_draft_render: async () => {
+    await t.ws([t.entry('README.md', '# Original')]);
+    const tab = getActiveTab();
+    enterEditMode(tab);
+    t.edit(tab, '# Old\n\n'.repeat(12000));
+    const rendering = renderEditableTabView(tab);
+    t.edit(tab, '# Latest');
+    t.assert(!(await rendering), 'superseded draft was committed');
+    await exitEditMode(tab);
+    t.assert(tab.previewText === '# Latest' && tab.headings[0].textContent === 'Latest', 'latest draft was lost');
+  },
+  markdown_image_reuse: async () => {
+    const pixel = Uint8Array.from(atob('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+Wk3sAAAAASUVORK5CYII='), (c) => c.charCodeAt(0));
+    let reads = 0;
+    await t.ws([t.entry('README.md', '![pixel](pixel.png)'), {rawPath: 'root/pixel.png', loadBytes: async () => { reads++; return pixel; }}]);
+    const tab = getActiveTab();
+    const url = tab.blobUrls.get('pixel.png');
+    t.edit(tab, '![pixel](pixel.png)\n\nnew text');
+    await exitEditMode(tab);
+    t.assert(reads === 1 && tab.blobUrls.get('pixel.png') === url, 'unchanged image was reloaded');
+    t.edit(tab, '# No image');
+    await exitEditMode(tab);
+    t.assert(tab.blobUrls.size === 0 && totalReservedImagePixels === 0, 'removed reference retained image');
   },
   svg_intrinsic_dimensions: async () => {
     const svg = (attrs, body = '') => new TextEncoder().encode('<svg xmlns="http://www.w3.org/2000/svg" ' + attrs + '>' + body + '</svg>');
