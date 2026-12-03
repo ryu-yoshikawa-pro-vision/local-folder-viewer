@@ -1992,7 +1992,7 @@ async function renderMarkdownBodyInto(tab, entry, text, container, isCurrent, pr
       return;
     }
 
-    const rawHtml = window.marked.parse(body, { gfm: true, breaks: false });
+    const rawHtml = window.marked.parse(body, { gfm: true, breaks: true });
     if (text.length >= 65536) {
       await new Promise((resolve) => setTimeout(resolve, 0));
       if (!isCurrent()) return;

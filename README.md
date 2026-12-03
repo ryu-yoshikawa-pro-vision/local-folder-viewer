@@ -20,7 +20,7 @@ Chromeを主な対応ブラウザとする。File System Access APIが使える�
 
 | 形式 | 表示・操作 |
 |---|---|
-| Markdown（md、markdown、mdx） | Markdownとして表示、目次、ローカル画像、相対リンク、YAML Frontmatter、テキスト編集 |
+| Markdown（md、markdown、mdx） | Markdownとして表示（本文内の改行を反映）、目次、ローカル画像、相対リンク、YAML Frontmatter、テキスト編集 |
 | CSV・TSV | テーブル、段階表示、全文ソース、テキスト編集 |
 | JavaScript、JSON、YAML、HTML、CSS、Pythonなど | 対応言語の構文ハイライトとテキスト編集 |
 | PNG、JPEG、GIF、WebP、SVGなど | 画像表示。SVGはソース表示も可能 |

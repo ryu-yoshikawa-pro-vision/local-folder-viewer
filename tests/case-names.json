@@ -31,6 +31,7 @@
   "readonly_draft",
   "markdown_sanitization_and_local_image",
   "markdown_edit_mirror_focus",
+  "markdown_line_breaks",
   "csv_empty_and_malformed",
   "yaml_frontmatter",
   "read_permission_picker",

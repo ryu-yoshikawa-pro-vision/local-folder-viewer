@@ -2010,6 +2010,37 @@ const regressionCases = {
     body.querySelector('a').click();
     await t.until(() => getActiveTab().path === 'a.txt');
   },
+  markdown_line_breaks: async () => {
+    const text =
+      '# 見出し\n\n一行目\n二行目\n\n別の段落\n\n- 項目\n\n| A |\n| --- |\n| B |\n\n```\ncode 1\ncode 2\n```';
+    await t.ws([t.entry('README.md', text)]);
+    const tab = getActiveTab();
+    const preview = tab.renderedWrapEl;
+    const paragraph = preview.querySelector('.md-body p');
+    t.assert(
+      paragraph?.querySelectorAll('br').length === 1 && paragraph.innerText === '一行目\n二行目',
+      'Markdown line break missing',
+    );
+    t.assert(
+      preview.querySelectorAll('.md-body p').length === 2 &&
+        preview.querySelector('h1')?.textContent === '見出し' &&
+        preview.querySelector('li')?.textContent === '項目' &&
+        preview.querySelector('td')?.textContent === 'B' &&
+        preview.querySelector('pre code')?.textContent.trimEnd() === 'code 1\ncode 2',
+      'Markdown block rendering changed',
+    );
+    const draft = '変更後の一行目\n変更後の二行目';
+    t.edit(tab, draft);
+    await t.until(() => tab.previewText === draft);
+    t.assert(preview.querySelector('.md-body p br'), 'live mirror line break missing');
+    await exitEditMode(tab);
+    t.assert(
+      preview.querySelector('.md-body p')?.innerText === draft &&
+        tab.savedText === text &&
+        tab.draftText === draft,
+      'view mode line break or source changed',
+    );
+  },
   markdown_edit_mirror_focus: async () => {
     await t.ws([
       t.entry('README.md', '# Header\n\n[example](https://example.invalid)\n\n```js\nx\n```'),
