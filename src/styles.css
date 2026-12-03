@@ -1578,6 +1578,11 @@ button {
   vertical-align: bottom;
 }
 
+.csv-table-fixed thead th {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
 .csv-table thead th:last-child {
   border-right: 0;
 }

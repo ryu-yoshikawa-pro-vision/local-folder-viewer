@@ -324,9 +324,38 @@ export function rasterImagePixels(bytes, ext) {
     const count = view.getUint16(4, true);
     if (!has(6, count * 16)) return null;
     let max = 0;
+    const directoryEnd = 6 + count * 16;
+    const inspected = new Map();
     for (let i = 0; i < count; i++) {
       const pos = 6 + i * 16;
-      max = Math.max(max, (bytes[pos] || 256) * (bytes[pos + 1] || 256));
+      const width = bytes[pos] || 256;
+      const height = bytes[pos + 1] || 256;
+      const size = view.getUint32(pos + 8, true);
+      const offset = view.getUint32(pos + 12, true);
+      if (!size || offset < directoryEnd || !has(offset, size)) return null;
+      const key = offset + ':' + size;
+      let dimensions = inspected.get(key);
+      if (!dimensions) {
+        const payload = bytes.subarray(offset, offset + size);
+        const dib = new DataView(payload.buffer, payload.byteOffset, payload.byteLength);
+        if (size >= 24 && matches(offset + 1, 'PNG') && bytes[offset] === 0x89) {
+          const w = dib.getUint32(16);
+          const h = dib.getUint32(20);
+          if (rasterImagePixels(payload, 'png') !== pixels(w, h)) return null;
+          if (!pixels(w, h)) return null;
+          dimensions = [w, h];
+        } else if (size >= 12) {
+          const headerSize = dib.getUint32(0, true);
+          if (headerSize === 12) {
+            dimensions = [dib.getUint16(4, true), dib.getUint16(6, true) / 2];
+          } else if ([40, 52, 56, 108, 124].includes(headerSize) && size >= headerSize) {
+            dimensions = [dib.getInt32(4, true), dib.getInt32(8, true) / 2];
+          } else return null;
+        } else return null;
+        inspected.set(key, dimensions);
+      }
+      if (dimensions[0] !== width || dimensions[1] !== height) return null;
+      max = Math.max(max, width * height);
     }
     return max || null;
   }

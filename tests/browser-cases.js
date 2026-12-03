@@ -876,6 +876,55 @@ const regressionCases = {
     await exitEditMode(tab);
     t.assert(tab.headings[0] === heading, 'unchanged Markdown was rendered again');
   },
+  csv_long_header_wrap: async () => {
+    const header = ['VERY_LONG_COLUMN_HEADER'.repeat(8), ...Array(11).fill('column')].join(',');
+    await t.ws([t.entry('a.csv', header + '\n' + Array(12).fill('value').join(','))]);
+    const th = getActiveTab().renderedWrapEl.querySelector('th');
+    t.assert(th.textContent === header.split(',')[0], 'header text lost');
+    const range = document.createRange();
+    range.selectNodeContents(th);
+    const bounds = th.getBoundingClientRect();
+    for (const rect of range.getClientRects())
+      t.assert(rect.right <= bounds.right + 1, 'header overlaps next column');
+  },
+  edit_exit_parser_failure: async () => {
+    await t.ws([t.entry('a.md', '# Before')]);
+    const tab = getActiveTab();
+    t.edit(tab, '# Latest');
+    const parse = window.marked.parse;
+    try {
+      window.marked.parse = () => { throw new Error('test parse failure'); };
+      await exitEditMode(tab);
+      t.assert(!tab.isEditing && !tab.panelEl.classList.contains('is-editing'), 'editor state remained active');
+      t.assert(tab.headerEl.querySelector('[aria-label="編集"]') && tab.renderedWrapEl.querySelector('pre')?.textContent === '# Latest', 'view controls or source missing');
+      t.assert(tab.isDirty && tab.previewBudgetFallback, 'draft or retry lost');
+    } finally {
+      window.marked.parse = parse;
+    }
+    await renderEditableTabView(tab);
+    t.assert(tab.renderedWrapEl.querySelector('h1')?.textContent === 'Latest', 'retry failed');
+  },
+  reload_closed_tab_cancels: async () => {
+    const f = t.file('initial', { name: 'a.txt' });
+    await t.ws([f.entry], { writable: true });
+    const tab = getActiveTab();
+    const started = t.gate();
+    const release = t.gate();
+    const original = f.h.getFile;
+    f.h.getFile = async () => {
+      started.resolve();
+      await release.promise;
+      return original();
+    };
+    const loading = reloadTab(tab);
+    await started.promise;
+    const signal = tab.reloadController.signal;
+    await closeTab(tab.id);
+    t.assert(signal.aborted, 'closed tab did not cancel reload');
+    release.resolve();
+    await loading;
+    t.assert(!getActiveTab() && activeLoads === 0 && pendingReadBytes === 0, 'closed reload retained resources');
+  },
   inactive_table_width_and_focus: async () => {
     const text = ['header,header2', 'CSV_SENTINEL_8472,b', ...Array(1498).fill('a,b')].join('\n');
     await t.ws([t.entry('a.csv', text), t.entry('b.txt', 'other')]);

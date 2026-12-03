@@ -117,6 +117,7 @@ interface TabRecord {
   csvShowingSource?: boolean;
   renderSeq?: number;
   renderController?: AbortController;
+  reloadController?: AbortController;
   imageBytes?: number;
   sourceLineCount?: number;
   tabularStats?: { rowCount: number; colCount: number } | null;

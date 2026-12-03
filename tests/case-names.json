@@ -85,5 +85,8 @@
   "reused_image_budget_and_stale_error",
   "latest_selection_waits_for_capacity",
   "directory_heavy_search_yields",
-  "cancelled_mounted_image_read"
+  "cancelled_mounted_image_read",
+  "csv_long_header_wrap",
+  "edit_exit_parser_failure",
+  "reload_closed_tab_cancels"
 ]

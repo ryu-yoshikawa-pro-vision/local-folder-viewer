@@ -473,6 +473,7 @@ function revokeTabResources(tab) {
   if (!tab) return;
   tab.disposed = true;
   tab.renderController?.abort();
+  tab.reloadController?.abort();
   tab.renderSeq = (tab.renderSeq || 0) + 1;
   tab.pendingImageLoads = [];
   tab.editableHeadingCache = null;
@@ -1857,7 +1858,14 @@ async function attachMarkdownImage(tab, entry, img, src, isCurrent) {
     if (!isCurrent()) return;
     const reservation = file?.size ?? imgEntry.size ?? MAX_FILE_BYTES;
     assertSize(reservation, MAX_FILE_BYTES, '画像サイズ');
-    // A tab's own input reservation is already held while it is prepared. Count image I/O separately.
+    // Markdown images are hydrated only after the initial file reservation has been returned.
+    if (pendingReadBytes + reservation > MAX_TAB_BYTES) {
+      await waitForLoadCapacity(
+        () => pendingReadBytes + reservation <= MAX_TAB_BYTES,
+        imageSignal,
+      );
+    }
+    if (!isCurrent()) return;
     assertSize(pendingReadBytes + reservation, MAX_TAB_BYTES, '同時読み込みサイズ');
     pendingReadBytes += reservation;
     let imgBytes;
@@ -1980,9 +1988,13 @@ async function renderMarkdownBodyInto(tab, entry, text, container, isCurrent, pr
       tab.headings = [];
       return;
     }
-    // Estimate before the synchronous sanitizer, then reconcile before yielding.
-    // The parser may synthesize elements; only the actual count decides fallback.
-    reservePreviewElements(reservation, openingTags + frag.querySelectorAll('*').length + 1);
+    // Reserve the estimated DOM before calling the synchronous sanitizer.
+    // Reconcile the estimate with the actual number after sanitization.
+    if (!reserve(openingTags + frag.querySelectorAll('*').length + 1)) {
+      releasePreviewElements(reservation);
+      renderPreviewBudgetFallback(tab, text, computeByteLength(text, tab.eol, tab.hadBom), container);
+      return;
+    }
     let cleanHtml;
     try {
       cleanHtml = window.DOMPurify.sanitize(rawHtml, {
@@ -2345,6 +2357,8 @@ async function renderEditableTabView(tab) {
   if (!entry || !tab.renderedWrapEl || tab.disposed) return false;
   tab.renderController?.abort();
   tab.renderController = new AbortController();
+  tab.pendingImageLoads = [];
+  if (!tab.pendingOpen) tab.deferImageLoading = false;
   const seq = ++tab.renderSeq;
   const text = tab.draftText;
   const isCurrent = () =>
@@ -2381,6 +2395,7 @@ async function renderEditableTabView(tab) {
   }
 
   tab.previewSuppressed = false;
+  try {
   if (tab.kind === 'markdown') {
     await renderMarkdownBodyInto(tab, entry, text, tab.renderedWrapEl, isCurrent, previousText);
   } else if (tab.kind === 'tabular') {
@@ -2398,6 +2413,18 @@ async function renderEditableTabView(tab) {
     );
   } else {
     renderSourceBodyInto(tab, entry, text, byteLen, tab.renderedWrapEl);
+  }
+  } catch (err) {
+    if (!isCurrent()) return false;
+    releaseTabImages(tab);
+    releasePreviewElements(tab);
+    tab.headings = [];
+    tab.previewBudgetFallback = true;
+    const note = document.createElement('p');
+    note.className = 'subtle-note';
+    note.textContent = `プレビューを更新できません: ${err.message || err.name}。全文ソースを表示します。`;
+    tab.renderedWrapEl.replaceChildren(note, buildSourceCodeBlock(text, byteLen, '').frag);
+    if (tab.id === activeTabId) showNotice(note.textContent);
   }
   if (!isCurrent()) {
     // Do not release resources belonging to a newer rendering.
@@ -2790,6 +2817,9 @@ async function exitEditMode(tab) {
   tab.renderedWrapEl.classList.remove('is-mirror');
   tab.renderedWrapEl.removeAttribute('aria-hidden');
   setTabPreviewFocus(tab, tab.id === activeTabId);
+  syncPanelWidthClasses(tab);
+  renderEditableTabHeader(tab);
+  setTabPanelFocus(tab, tab.id === activeTabId);
 
   let rendered = true;
   try {
@@ -2804,11 +2834,11 @@ async function exitEditMode(tab) {
     rendered = false;
     showNotice(`プレビュー更新に失敗しました: ${err.message}`);
   }
-  if (!rendered || tab.disposed) return;
+  if (tab.disposed) return;
   syncPanelWidthClasses(tab);
   renderEditableTabHeader(tab);
   setTabPanelFocus(tab, tab.id === activeTabId);
-  if (tab.id === activeTabId) {
+  if (rendered && tab.id === activeTabId) {
     buildTocAndScrollSpy(tab);
   }
 }
@@ -2953,11 +2983,13 @@ async function reloadTab(tab) {
   const entry = workspaceFiles.get(tab.path);
   if (!entry?.fileHandle || tab.disposed || tab.isSaving || tab.isReloading) return;
   tab.isReloading = true;
+  const controller = new AbortController();
+  tab.reloadController = controller;
   syncReloadHeader(tab);
   const generation = openGeneration;
   const selection = selectionGeneration;
   try {
-    const replacement = await createTab(entry, { deferImageLoading: true });
+    const replacement = await createTab(entry, { deferImageLoading: true, signal: controller.signal });
     if (!replacement) return;
     const valid = () =>
       epoch === workspaceEpoch &&
@@ -3019,6 +3051,7 @@ async function reloadTab(tab) {
       showNotice(`再読み込みに失敗しました: ${err.message}`);
   } finally {
     tab.isReloading = false;
+    tab.reloadController = undefined;
     if (!tab.disposed) syncReloadHeader(tab);
   }
 }
@@ -3184,6 +3217,7 @@ async function createTab(entry, options = {}) {
     workspaceContentController.signal,
     openController.signal,
     ...(single || options.deferImageLoading ? [selectionController.signal] : []),
+    ...(options.signal ? [options.signal] : []),
   ]);
   // Only the newest single-mode selection waits; superseded waiters abort.
   if (single && activeLoads >= MAX_PENDING_LOADS)
@@ -3288,7 +3322,7 @@ async function loadTab(entry, options, workspaceSignalAtStart) {
       openMode: openModeAtStart,
       selectionGeneration: selectionGenerationAtStart,
       workspaceSignal: workspaceSignalAtStart,
-      deferImageLoading: Boolean(options.deferImageLoading),
+      deferImageLoading: Boolean(options.deferImageLoading || MARKDOWN_EXTS.has(entry.ext)),
       pendingImageLoads: [],
     };
     updateTabSemanticBanner(tab, false);
