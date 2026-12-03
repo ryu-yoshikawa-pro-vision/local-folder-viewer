@@ -796,7 +796,25 @@ const regressionCases = {
     setTabMode('multi');
     await openFile('other.txt');
     const scroll = tab.renderedWrapEl.querySelector('.csv-table-wrap');
-    t.assert(scroll && scroll.tabIndex === -1, 'inactive CSV scroller remains focusable');
+    t.assert(
+      scroll && scroll.tabIndex === -1,
+      'inactive CSV scroller remains focusable: found=' +
+        Boolean(scroll) +
+        ', tabindex=' +
+        (scroll ? scroll.getAttribute('tabindex') : 'missing') +
+        ', panelInactive=' +
+        tab.panelEl.classList.contains('is-inactive') +
+        ', mode=' +
+        tabMode +
+        ', tabs=' +
+        openTabs.length +
+        ', active=' +
+        (getActiveTab()?.path || 'none') +
+        ', kind=' +
+        tab.kind +
+        ', editable=' +
+        tab.editable,
+    );
     const sentinel = document.createElement('button');
     sentinel.type = 'button';
     sentinel.textContent = 'keyboard test sentinel';
