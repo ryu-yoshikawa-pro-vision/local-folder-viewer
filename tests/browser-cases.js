@@ -87,6 +87,18 @@ const t = {
   async ws(entries, opts = {}) {
     return applyWorkspaceEntries(entries, 'root', opts);
   },
+  async fillCsv(tab) {
+    while (true) {
+      const table = tab.renderedWrapEl.querySelector('table');
+      const more = tab.renderedWrapEl.querySelector('.csv-more-bar button');
+      if (!table || !more || more.disabled) return;
+      const before = table.tBodies[0].rows.length;
+      more.click();
+      await t.until(
+        () => tab.previewBudgetFallback || table.tBodies[0].rows.length > before || more.disabled,
+      );
+    }
+  },
   edit(tab, value) {
     enterEditMode(tab);
     tab.textareaEl.value = value;
@@ -525,6 +537,7 @@ const regressionCases = {
         a.tabularStats.rowCount === 2001,
       'cell cap wrong',
     );
+    await t.fillCsv(a);
     t.assert(a.renderedWrapEl.querySelector('.csv-more-bar button').disabled, 'cap not communicated');
     a.headerEl.querySelector('.btn-action').click();
     t.assert(a.renderedWrapEl.querySelector('pre').textContent === text, 'full source unavailable');
@@ -541,6 +554,16 @@ const regressionCases = {
     await closeAllTabs();
     await openFile('README.txt');
     t.assert(getActiveTab().draftText === 'zip hello', 'ZIP reopen failed');
+  },
+  zip_rejected_replacement: async () => {
+    const zip = new window.JSZip();
+    zip.file('a.txt', 'original');
+    zip.file('b.txt', 'second');
+    const bytes = await zip.generateAsync({ type: 'uint8array' });
+    await ingestZipFile(new File([bytes], 'original.zip'));
+    t.assert(!(await t.ws([])), 'empty replacement was accepted');
+    await openFile('b.txt');
+    t.assert(getActiveTab()?.draftText === 'second', 'rejected replacement broke ZIP reads');
   },
   zip_crc_mismatch: async () => {
     const zip = new window.JSZip();
@@ -739,16 +762,11 @@ const regressionCases = {
     t.assert(!complete, 'wide table was built in one task');
     await pending;
     const table = getActiveTab().renderedWrapEl.querySelector('table');
-    const more = getActiveTab().renderedWrapEl.querySelector('.csv-more-bar button');
     t.assert(
       getActiveTab().renderedWrapEl.querySelectorAll('td,th').length === 5100,
       'initial wide CSV exceeded its cell budget',
     );
-    while (more && !more.disabled) {
-      const before = table.tBodies[0].rows.length;
-      more.click();
-      await t.until(() => table.tBodies[0].rows.length > before || more.disabled);
-    }
+    await t.fillCsv(getActiveTab());
     t.assert(getActiveTab().renderedWrapEl.querySelectorAll('td,th').length === 100000, 'table incomplete');
     t.assert(
       table.classList.contains('csv-table-fixed') && getComputedStyle(table).tableLayout === 'fixed',
@@ -792,8 +810,9 @@ const regressionCases = {
     const header = Array.from({ length: 40 }, (_, i) => 'column-' + i).join(',');
     const row = Array(40).fill('value').join(',');
     await t.ws([t.entry('wide.csv', header + '\n' + row), t.entry('other.txt', 'other')]);
+    await setTabMode('multi');
+    await openFile('wide.csv');
     const tab = getActiveTab();
-    setTabMode('multi');
     await openFile('other.txt');
     const scroll = tab.renderedWrapEl.querySelector('.csv-table-wrap');
     t.assert(
@@ -823,7 +842,7 @@ const regressionCases = {
     window.__lfvFocusTest = { sentinel, scroll };
   },
   toc_large_render_completes: async () => {
-    await t.ws([t.entry('README.md', '# Heading\\n\\n'.repeat(1200))]);
+    await t.ws([t.entry('README.md', '# Heading\n\n'.repeat(1200))]);
     await t.until(() => tocStickyEl.querySelectorAll('.toc-btn').length === 1000);
     t.assert(tocStickyEl.textContent.includes('先頭1,000件'), 'large TOC truncation label missing');
   },
@@ -1033,9 +1052,11 @@ const regressionCases = {
   },
   aggregate_csv_budget: async () => {
     const row = Array(100).fill('x').join(',');
-    const text = Array(700).fill(row).join('\n');
+    const text = Array(980).fill(row).join('\n');
     await t.ws(['a.csv', 'b.csv', 'c.csv'].map((name) => t.entry(name, text)));
+    await t.fillCsv(getActiveTab());
     await openFile('b.csv');
+    await t.fillCsv(getActiveTab());
     await openFile('c.csv');
     const tab = getActiveTab();
     t.assert(
@@ -1063,22 +1084,26 @@ const regressionCases = {
     const wide = Array(700).fill(Array(100).fill('x').join(',')).join('\n');
     const narrow = Array(2001).fill(Array(40).fill('y').join(',')).join('\n');
     await t.ws([t.entry('a.csv', wide), t.entry('b.csv', wide), t.entry('c.csv', narrow)]);
+    await t.fillCsv(getActiveTab());
     await openFile('b.csv');
+    await t.fillCsv(getActiveTab());
     await openFile('c.csv');
     const tab = getActiveTab();
     const more = tab.renderedWrapEl.querySelector('.csv-more-bar button');
     t.assert(more && !more.disabled, 'initial progressive table missing');
-    more.click();
+    await t.fillCsv(tab);
     t.assert(
       tab.previewBudgetFallback && tab.renderedWrapEl.querySelector('pre').textContent === narrow,
       'progressive display bypassed limit',
     );
   },
   pending_preview_budget_release: async () => {
-    const text = Array(700).fill(Array(100).fill('x').join(',')).join('\n');
+    const text = Array(980).fill(Array(100).fill('x').join(',')).join('\n');
     await t.ws(['a.csv', 'b.csv', 'c.csv'].map((name) => t.entry(name, text)));
+    await t.fillCsv(getActiveTab());
     const base = availablePreviewElements(null);
     const detached = await createTab(workspaceFiles.get('b.csv'));
+    await t.fillCsv(detached);
     t.assert(availablePreviewElements(null) < base, 'detached preview was not reserved');
     const blocked = await createTab(workspaceFiles.get('c.csv'));
     t.assert(blocked.previewBudgetFallback, 'pending preview bypassed budget');

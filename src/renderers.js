@@ -171,7 +171,7 @@ export async function renderTabularBodyInto(
   table.className = 'csv-table';
   if (colCount >= 12 || maxRows * colCount >= 20000) {
     table.classList.add('csv-table-fixed');
-    table.style.setProperty('--csv-table-min-width', `${colCount * 64}px`);
+    table.style.setProperty('--csv-table-min-width', `${colCount * 88}px`);
   }
 
   const thead = document.createElement('thead');
@@ -226,7 +226,7 @@ export async function renderTabularBodyInto(
     return true;
   };
 
-  if (!(await appendBatch(CSV_INITIAL_ROWS))) return;
+  if (!(await appendBatch(initialRows))) return;
 
   if (renderedRows < dataRows.length) {
     const moreBar = document.createElement('div');

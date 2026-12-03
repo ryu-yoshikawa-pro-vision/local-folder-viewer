@@ -69,5 +69,6 @@
   "image_error_releases_reservation",
   "image_reload_reservation",
   "resource_lifecycle",
-  "toc_large_render_completes"
+  "toc_large_render_completes",
+  "zip_rejected_replacement"
 ]

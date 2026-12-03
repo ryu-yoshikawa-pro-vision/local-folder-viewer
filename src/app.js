@@ -124,6 +124,7 @@ let openGeneration = 0;
 let selectionGeneration = 0;
 let workspaceRequest = 0;
 let workspaceAbortController = new AbortController();
+let workspaceContentController = new AbortController();
 function nextWorkspaceRequest() {
   workspaceAbortController.abort();
   workspaceAbortController = new AbortController();
@@ -610,7 +611,7 @@ function createFrontmatterElement(fields, baseFilePath) {
  * 4. Workspace Registration & Tree Construction
  * =========================================================================
  */
-/** @param {{preferredRelPath?: string | null, dirHandle?: FolderHandle | null, writable?: boolean, fromZip?: boolean, request?: number}} options */
+/** @param {{preferredRelPath?: string | null, dirHandle?: FolderHandle | null, writable?: boolean, fromZip?: boolean, request?: number, contentController?: AbortController}} options */
 async function applyWorkspaceEntries(rawEntries, fallbackTitle, options = {}) {
   const {
     preferredRelPath = null,
@@ -618,6 +619,7 @@ async function applyWorkspaceEntries(rawEntries, fallbackTitle, options = {}) {
     writable = false,
     fromZip = false,
     request = nextWorkspaceRequest(),
+    contentController = new AbortController(),
   } = options;
   if (request !== workspaceRequest) return false;
   const includeDeveloperFiles = developerFilesEl.checked;
@@ -703,6 +705,8 @@ async function applyWorkspaceEntries(rawEntries, fallbackTitle, options = {}) {
   }
 
   workspaceEpoch++;
+  workspaceContentController.abort();
+  workspaceContentController = contentController;
   closeAllTabsInternal();
   strippedRootPrefix = nextRootPrefix;
   workspaceTitle = nextTitle;
@@ -739,8 +743,12 @@ async function applyWorkspaceEntries(rawEntries, fallbackTitle, options = {}) {
     initialPath = (rootReadme || anyReadme || firstMd || ordered[0])?.path || null;
   }
 
+  const committedEpoch = workspaceEpoch;
+  const initialSelection = selectionGeneration;
   syncWorkspaceChrome();
   await renderTree();
+  if (committedEpoch !== workspaceEpoch) return false;
+  if (initialSelection !== selectionGeneration) return true;
   if (initialPath) await openFile(initialPath);
   else showNotice('表示できるファイルがありません。', true);
   return true;
@@ -973,6 +981,8 @@ async function renderTreeInternal(q, key) {
       return;
     }
 
+    renderedTreeWorkspace = null;
+    renderedTreeKey = '';
     treeFileButtons.clear();
     treeDirButtons.clear();
     const focused = document.activeElement;
@@ -1012,7 +1022,10 @@ async function renderTreeInternal(q, key) {
     if (generation !== treeRenderGeneration) return;
     const currentActivePath = getActiveTab()?.path;
     const currentByPath = new Map(openTabs.map((tab) => [tab.path, tab]));
-    for (const btn of treeFileButtons.values()) updateTreeFileState(btn, currentActivePath, currentByPath);
+    for (const path of new Set([...nextPaths, ...currentByPath.keys()])) {
+      const btn = treeFileButtons.get(path);
+      if (btn) updateTreeFileState(btn, currentActivePath, currentByPath);
+    }
     previousTreePaths = new Set(currentByPath.keys());
     renderedTreeWorkspace = workspaceFiles;
     renderedTreeKey = key;
@@ -1106,11 +1119,7 @@ function setPanelKeyboardFocusEnabled(panelEl, enabled) {
 
 function setTabPreviewFocus(tab, enabled) {
   if (!tab.renderedWrapEl) return;
-  if (tab.kind === 'tabular') {
-    setPanelKeyboardFocusEnabled(tab.renderedWrapEl, enabled);
-  } else if (tab.kind === 'markdown') {
-    setPanelKeyboardFocusEnabled(tab.renderedWrapEl, enabled);
-  }
+  setPanelKeyboardFocusEnabled(tab.renderedWrapEl, enabled);
 }
 
 function setTabPanelFocus(tab, enabled) {
@@ -1736,7 +1745,8 @@ async function buildTocAndScrollSpy(tab) {
     mainScrollEl.removeEventListener('scroll', onScroll);
     cancelAnimationFrame(scrollFrame);
   };
-}async function attachMarkdownImage(tab, entry, img, src, isCurrent) {
+}
+async function attachMarkdownImage(tab, entry, img, src, isCurrent) {
   if (!isCurrent()) return;
   if (!src || /^(?:[a-z][a-z0-9+.-]*:|\/\/)/i.test(src)) {
     img.replaceWith(document.createTextNode(`[外部画像は読み込みません: ${img.alt || '画像'}]`));
@@ -3251,6 +3261,7 @@ async function ingestFileList(fileList, request = nextWorkspaceRequest()) {
 
 async function ingestZipFile(zipFile, request = nextWorkspaceRequest()) {
   const signal = workspaceAbortController.signal;
+  const contentController = new AbortController();
   if (request !== workspaceRequest) return;
   if (!window.JSZip) {
     showNotice('ZIP展開ライブラリが同梱されていません。正式版をビルドしてください。');
@@ -3281,10 +3292,14 @@ async function ingestZipFile(zipFile, request = nextWorkspaceRequest()) {
         entries.push({
           rawPath: zipObj.name,
           size: expected.size,
-          loadBytes: () => readZipEntry(zipObj, expected, signal),
+          loadBytes: () => readZipEntry(zipObj, expected, contentController.signal),
         });
       }
-      await applyWorkspaceEntries(entries, zipFile.name.replace(/\.zip$/i, ''), { request, fromZip: true });
+      await applyWorkspaceEntries(entries, zipFile.name.replace(/\.zip$/i, ''), {
+        request,
+        fromZip: true,
+        contentController,
+      });
     } catch (err) {
       if (request === workspaceRequest) showNotice(`ZIPを読み込めません: ${err.message}`);
     }
