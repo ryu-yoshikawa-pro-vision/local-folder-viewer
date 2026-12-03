@@ -2,8 +2,14 @@
 const MAX_METADATA_RECORDS = 100000;
 
 function pngPixels(bytes, view, matches) {
-  if (bytes.length < 45 || !matches(1, 'PNG') || bytes[0] !== 0x89 ||
-      view.getUint32(4) !== 0x0d0a1a0a || view.getUint32(8) !== 13 || !matches(12, 'IHDR'))
+  if (
+    bytes.length < 45 ||
+    !matches(1, 'PNG') ||
+    bytes[0] !== 0x89 ||
+    view.getUint32(4) !== 0x0d0a1a0a ||
+    view.getUint32(8) !== 13 ||
+    !matches(12, 'IHDR')
+  )
     return null;
   const width = view.getUint32(16);
   const height = view.getUint32(20);
@@ -22,8 +28,10 @@ function pngPixels(bytes, view, matches) {
       if (!declaredFrames) return null;
     } else if (matches(pos + 4, 'fcTL')) {
       if (!declaredFrames || size !== 26 || ++frameCount > declaredFrames) return null;
-      const w = view.getUint32(data + 4), h = view.getUint32(data + 8);
-      const x = view.getUint32(data + 12), y = view.getUint32(data + 16);
+      const w = view.getUint32(data + 4),
+        h = view.getUint32(data + 8);
+      const x = view.getUint32(data + 12),
+        y = view.getUint32(data + 16);
       if (!w || !h || x + w > width || y + h > height) return null;
     } else if (matches(pos + 4, 'IDAT')) {
       seenData = true;
@@ -190,22 +198,38 @@ function svgPixels(bytes) {
   }
   // XML parsing is performed in a detached document. Never mount the parsed SVG.
   // CSS and external resources can change intrinsic sizing; refuse these when sizing is not provable.
-  if (source.length > 1024 * 1024 || /<!DOCTYPE|<!ENTITY|<\?xml-stylesheet/i.test(source) ||
-      typeof DOMParser === 'undefined') return null;
+  if (
+    source.length > 1024 * 1024 ||
+    /<!DOCTYPE|<!ENTITY|<\?xml-stylesheet/i.test(source) ||
+    typeof DOMParser === 'undefined'
+  )
+    return null;
   const doc = new DOMParser().parseFromString(source, 'image/svg+xml');
   const root = doc.documentElement;
-  if (root.localName !== 'svg' || root.namespaceURI !== 'http://www.w3.org/2000/svg' ||
-      doc.getElementsByTagName('parsererror').length) return null;
+  if (
+    root.localName !== 'svg' ||
+    root.namespaceURI !== 'http://www.w3.org/2000/svg' ||
+    doc.getElementsByTagName('parsererror').length
+  )
+    return null;
   const elements = doc.getElementsByTagName('*');
   if (elements.length > 10000) return null;
   for (const el of elements) {
-    if (el.namespaceURI !== root.namespaceURI ||
-        /^(script|foreignObject|animate|animateMotion|animateTransform|set|style|image|feImage)$/i.test(el.localName))
+    if (
+      el.namespaceURI !== root.namespaceURI ||
+      /^(script|foreignObject|animate|animateMotion|animateTransform|set|style|image|feImage)$/i.test(
+        el.localName,
+      )
+    )
       return null;
     for (const attr of el.attributes) {
-      if (/^on/i.test(attr.localName) || attr.localName === 'style' ||
-          (attr.localName === 'href' && !attr.value.startsWith('#')) ||
-          /url\(\s*["']?(?!#)/i.test(attr.value)) return null;
+      if (
+        /^on/i.test(attr.localName) ||
+        attr.localName === 'style' ||
+        (attr.localName === 'href' && !attr.value.startsWith('#')) ||
+        /url\(\s*["']?(?!#)/i.test(attr.value)
+      )
+        return null;
     }
   }
   const length = (value) => {

@@ -697,6 +697,7 @@ const regressionCases = {
       const start = performance.now();
       await t.ws(entries);
       const loaded = performance.now();
+      if (window.__lfvPerfStrict) t.assert(loaded - start < 1200, 'tree load exceeded 1200ms');
       const first = fileTreeEl.querySelector('[data-file-path="file-00000.txt"]');
       t.assert(fileTreeEl.querySelectorAll('.tree-file-btn').length === count, 'tree entry count mismatch');
       t.assert(
@@ -707,10 +708,20 @@ const regressionCases = {
       const switched = performance.now();
       t.assert(fileTreeEl.querySelector('[data-file-path="file-00000.txt"]') === first, 'tree rebuilt');
       filterQuery = 'file-00001.txt';
-      renderTree();
+      await renderTree();
+      const filtered = performance.now();
       t.assert(fileTreeEl.querySelectorAll('.tree-file-btn').length === 1, 'filter failed');
+      filterQuery = '';
+      await renderTree();
+      const cleared = performance.now();
+      t.assert(fileTreeEl.querySelectorAll('.tree-file-btn').length === count, 'filter clear lost entries');
+      if (window.__lfvPerfStrict) {
+        t.assert(switched - loaded < 200, 'file switch exceeded 200ms');
+        t.assert(filtered - switched < 200, 'narrow filter exceeded 200ms');
+        t.assert(cleared - filtered < 1200, 'clear filter exceeded 1200ms');
+      }
       console.log(
-        `LFV_PERF count=${count} load=${(loaded - start).toFixed(1)}ms switch=${(switched - loaded).toFixed(1)}ms filter=${(performance.now() - switched).toFixed(1)}ms`,
+        `LFV_PERF count=${count} load=${(loaded - start).toFixed(1)}ms switch=${(switched - loaded).toFixed(1)}ms filter=${(filtered - switched).toFixed(1)}ms clear=${(cleared - filtered).toFixed(1)}ms`,
       );
     }
   },
@@ -747,7 +758,9 @@ const regressionCases = {
     t.assert(document.activeElement === filterInputEl, 'tree restored outdated focus');
   },
   nested_tree_expansion_yields: async () => {
-    const entries = Array.from({ length: 5000 }, (_, i) => t.entry('parent/child/file-' + i + '.txt', 'sample'));
+    const entries = Array.from({ length: 5000 }, (_, i) =>
+      t.entry('parent/child/file-' + i + '.txt', 'sample'),
+    );
     await t.ws(entries);
     const parent = treeDirButtons.get('parent');
     expandedDirs.delete('parent');
@@ -759,8 +772,10 @@ const regressionCases = {
     treeRevision++;
     updateTreeDirectory(closed);
     let done = false;
-    const rendering = renderTree().then(() => { done = true; });
-    await new Promise(resolve => setTimeout(resolve, 0));
+    const rendering = renderTree().then(() => {
+      done = true;
+    });
+    await new Promise((resolve) => setTimeout(resolve, 0));
     t.assert(!done, 'nested tree was rebuilt synchronously');
     await rendering;
     t.assert(fileTreeEl.querySelectorAll('.tree-file-btn').length === 5000, 'nested files missing');
@@ -841,7 +856,10 @@ const regressionCases = {
     t.assert(more && more.tabIndex === 0, 'active CSV control not focusable');
     await openFile('b.txt');
     t.assert(tab.panelEl.getBoundingClientRect().width === width, 'inactive table width changed');
-    t.assert(more.tabIndex === -1 && document.body.innerText.includes('CSV_SENTINEL_8472'), 'inactive CSV focus or DOM lost');
+    t.assert(
+      more.tabIndex === -1 && document.body.innerText.includes('CSV_SENTINEL_8472'),
+      'inactive CSV focus or DOM lost',
+    );
     await openFile('a.csv');
     t.assert(
       more.tabIndex === 0 && tab.panelEl.getBoundingClientRect().width === width,
@@ -924,35 +942,52 @@ const regressionCases = {
       tab.draftText,
       tab.renderedWrapEl,
       () => true,
-    ).then(() => { completed = true; });
+    ).then(() => {
+      completed = true;
+    });
     await timer;
     t.assert(yielded && !completed, 'Markdown rendering did not yield to the event loop');
     await rendering;
     t.assert(tab.headings.length === 20000, 'Markdown heading output was incomplete');
   },
   cancelled_single_read_releases_capacity: async () => {
-    await t.ws([t.entry('a.txt', 'a'), t.entry('c.txt', 'c'), {
-      rawPath: 'root/b.txt',
-      size: 1,
-      loadBytes: (signal) => new Promise((resolve, reject) => {
-        signal.addEventListener('abort', () => reject(new DOMException('cancelled', 'AbortError')), { once: true });
-      }),
-    }]);
+    await t.ws([
+      t.entry('a.txt', 'a'),
+      t.entry('c.txt', 'c'),
+      {
+        rawPath: 'root/b.txt',
+        size: 1,
+        loadBytes: (signal) =>
+          new Promise((resolve, reject) => {
+            signal.addEventListener('abort', () => reject(new DOMException('cancelled', 'AbortError')), {
+              once: true,
+            });
+          }),
+      },
+    ]);
     await setTabMode('single');
     const pending = openFile('b.txt');
     await t.until(() => pendingReadBytes > 0);
     await openFile('c.txt');
     await pending;
-    t.assert(getActiveTab().path === 'c.txt' && pendingReadBytes === 0 && activeLoads === 0, 'cancelled read retained capacity');
+    t.assert(
+      getActiveTab().path === 'c.txt' && pendingReadBytes === 0 && activeLoads === 0,
+      'cancelled read retained capacity',
+    );
   },
   reload_preview_budget: async () => {
     const text = 'paragraph\n\n'.repeat(45000);
-    const a = t.file(text, {name:'a.md'});
-    await t.ws([a.entry, ...['b.md','c.md','d.md'].map(name => t.entry(name, text))], {writable:true});
-    for (const name of ['b.md','c.md','d.md','a.md']) await openFile(name);
+    const a = t.file(text, { name: 'a.md' });
+    await t.ws([a.entry, ...['b.md', 'c.md', 'd.md'].map((name) => t.entry(name, text))], { writable: true });
+    for (const name of ['b.md', 'c.md', 'd.md', 'a.md']) await openFile(name);
     const old = getActiveTab();
     await reloadTab(old);
-    t.assert(old.disposed && !getActiveTab().previewBudgetFallback && getActiveTab().renderedWrapEl.querySelectorAll('p').length === 45000, 'reload degraded preview');
+    t.assert(
+      old.disposed &&
+        !getActiveTab().previewBudgetFallback &&
+        getActiveTab().renderedWrapEl.querySelectorAll('p').length === 45000,
+      'reload degraded preview',
+    );
   },
   stale_draft_render: async () => {
     await t.ws([t.entry('README.md', '# Original')]);
@@ -962,14 +997,32 @@ const regressionCases = {
     const rendering = renderEditableTabView(tab);
     t.edit(tab, '# Latest');
     t.assert(!(await rendering), 'superseded draft was committed');
-    t.assert(tab.renderedWrapEl.querySelector('h1')?.textContent === 'Original', 'last complete preview was lost');
+    t.assert(
+      tab.renderedWrapEl.querySelector('h1')?.textContent === 'Original',
+      'last complete preview was lost',
+    );
     await exitEditMode(tab);
-    t.assert(tab.previewText === '# Latest' && tab.headings[0].textContent === 'Latest', 'latest draft was lost');
+    t.assert(
+      tab.previewText === '# Latest' && tab.headings[0].textContent === 'Latest',
+      'latest draft was lost',
+    );
   },
   markdown_image_reuse: async () => {
-    const pixel = Uint8Array.from(atob('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+Wk3sAAAAASUVORK5CYII='), (c) => c.charCodeAt(0));
+    const pixel = Uint8Array.from(
+      atob('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+Wk3sAAAAASUVORK5CYII='),
+      (c) => c.charCodeAt(0),
+    );
     let reads = 0;
-    await t.ws([t.entry('README.md', '![pixel](pixel.png)'), {rawPath: 'root/pixel.png', loadBytes: async () => { reads++; return pixel; }}]);
+    await t.ws([
+      t.entry('README.md', '![pixel](pixel.png)'),
+      {
+        rawPath: 'root/pixel.png',
+        loadBytes: async () => {
+          reads++;
+          return pixel;
+        },
+      },
+    ]);
     const tab = getActiveTab();
     const url = tab.blobUrls.get('pixel.png');
     t.edit(tab, '![pixel](pixel.png)\n\nnew text');
@@ -980,18 +1033,26 @@ const regressionCases = {
     t.assert(tab.blobUrls.size === 0 && totalReservedImagePixels === 0, 'removed reference retained image');
   },
   svg_intrinsic_dimensions: async () => {
-    const svg = (attrs, body = '') => new TextEncoder().encode('<svg xmlns="http://www.w3.org/2000/svg" ' + attrs + '>' + body + '</svg>');
-    t.assert(rasterImagePixels(svg('width="20" height="10" viewBox="0 0 100000 100000"'), 'svg') === 200, 'viewBox was counted as pixels');
+    const svg = (attrs, body = '') =>
+      new TextEncoder().encode('<svg xmlns="http://www.w3.org/2000/svg" ' + attrs + '>' + body + '</svg>');
+    t.assert(
+      rasterImagePixels(svg('width="20" height="10" viewBox="0 0 100000 100000"'), 'svg') === 200,
+      'viewBox was counted as pixels',
+    );
     for (const input of [
       svg('viewBox="0 0 20 10"'),
       svg('width="20" height="10" style="width:100000px"'),
       svg('width="20" height="10"', '<style>svg { width: 100000px }</style>'),
       svg('width="20" height="10"', '<image href="https://example.invalid/x"/>'),
       svg('width="20" height="10"', '<g>'),
-    ]) t.assert(rasterImagePixels(input, 'svg') === null, 'unsafe or indeterminate SVG accepted');
+    ])
+      t.assert(rasterImagePixels(input, 'svg') === null, 'unsafe or indeterminate SVG accepted');
   },
   image_error_releases_reservation: async () => {
-    const broken = Uint8Array.from(atob('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+Wk3sAAAAASUVORK5CYII='), (c) => c.charCodeAt(0));
+    const broken = Uint8Array.from(
+      atob('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+Wk3sAAAAASUVORK5CYII='),
+      (c) => c.charCodeAt(0),
+    );
     // Corrupt the compressed data, but leave the PNG structure and dimensions intact.
     broken.fill(0, 41, 52);
     t.assert(rasterImagePixels(broken, 'png') === 1, 'fixture does not pass header validation');
@@ -1086,7 +1147,7 @@ const regressionCases = {
         t.ws([t.entry('a.md', markdown), t.entry('b.csv', csv), t.entry('a.txt', 'sample')]),
       );
       const csvMs = await measure('csv-render', () => openFile('b.csv'));
-      t.assert(csvMs < 500, 'CSV initial render exceeded 500ms: ' + csvMs.toFixed(1) + 'ms');
+      t.assert(csvMs < (window.__lfvPerfStrict ? 350 : 500), 'CSV initial render exceeded budget: ' + csvMs.toFixed(1) + 'ms');
       const csvTable = getActiveTab().renderedWrapEl.querySelector('table');
       const more = getActiveTab().renderedWrapEl.querySelector('.csv-more-bar button');
       const rowsBefore = csvTable.tBodies[0].rows.length;
@@ -1094,9 +1155,9 @@ const regressionCases = {
         more.click();
         await t.until(() => csvTable.tBodies[0].rows.length > rowsBefore);
       });
-      t.assert(csvBatchMs < 500, 'CSV batch exceeded 500ms: ' + csvBatchMs.toFixed(1) + 'ms');
+      t.assert(csvBatchMs < (window.__lfvPerfStrict ? 350 : 500), 'CSV batch exceeded budget: ' + csvBatchMs.toFixed(1) + 'ms');
       const switchMs = await measure('multi-tab-switch', () => openFile('a.md'));
-      t.assert(switchMs < 500, 'tab switch exceeded 500ms: ' + switchMs.toFixed(1) + 'ms');
+      t.assert(switchMs < (window.__lfvPerfStrict ? 300 : 500), 'tab switch exceeded budget: ' + switchMs.toFixed(1) + 'ms');
       await measure('markdown-scroll', () => {
         mainScrollEl.scrollTop = mainScrollEl.scrollHeight;
       });
@@ -1115,14 +1176,61 @@ const regressionCases = {
         'closed previews retained',
       );
       const maxLongTask = Math.max(0, ...longTasks);
-      t.assert(maxLongTask < 750, 'long task exceeded 750ms: ' + maxLongTask.toFixed(1) + 'ms');
+      t.assert(maxLongTask < (window.__lfvPerfStrict ? 300 : 750), 'long task exceeded budget: ' + maxLongTask.toFixed(1) + 'ms');
       console.log('LFV_PERF longtasks=' + longTasks.length + ' max=' + maxLongTask.toFixed(1) + 'ms');
     } finally {
       observer.disconnect();
     }
   },
+  full_csv_performance: async () => {
+    const frames = () => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    const measure = async (name, action) => {
+      const start = performance.now();
+      await action();
+      await frames();
+      const elapsed = performance.now() - start;
+      console.log('LFV_PERF full_csv=' + name + ' elapsed=' + elapsed.toFixed(1) + 'ms');
+      return elapsed;
+    };
+    const text = Array(1000).fill(Array(100).fill('cell').join(',')).join('\n');
+    await t.ws([t.entry('a.txt', 'other'), t.entry('b.csv', text)]);
+    await openFile('b.csv');
+    const tab = getActiveTab();
+    await measure('fill', () => t.fillCsv(tab));
+    t.assert(tab.renderedWrapEl.querySelectorAll('td,th').length === MAX_TABLE_CELLS, 'full table incomplete');
+    const away = await measure('switch-away', () => openFile('a.txt'));
+    const back = await measure('switch-back', () => openFile('b.csv'));
+    const scroll = await measure('scroll', () => {
+      mainScrollEl.scrollTop = mainScrollEl.scrollHeight;
+      const wrap = tab.renderedWrapEl.querySelector('.csv-table-wrap');
+      wrap.scrollLeft = wrap.scrollWidth;
+    });
+    if (window.__lfvPerfStrict) {
+      t.assert(away < 750 && back < 750 && scroll < 350, 'full CSV operation exceeded budget');
+    }
+  },
+  memory_lifecycle: async () => {
+    const content = '# Heading\n\nparagraph\n\n'.repeat(500);
+    const file = t.file(content, { name: 'a.md' });
+    await t.ws([file.entry, t.entry('b.csv', Array(100).fill('a,b,c').join('\n'))], { writable: true });
+    const a = getActiveTab();
+    await openFile('b.csv');
+    await openFile('a.md');
+    t.edit(a, content + '\nnew');
+    await exitEditMode(a);
+    const reloading = reloadTab(a);
+    await t.confirm(true);
+    await reloading;
+    closeAllTabsInternal();
+    syncWorkspaceChrome();
+    await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    t.assert(tabPanelsEl.children.length === 0 && availablePreviewElements(null) === MAX_PREVIEW_ELEMENTS && totalReservedImagePixels === 0 && pendingReadBytes === 0, 'lifecycle resources retained');
+  },
   image_pixel_budget: async () => {
-    const png = Uint8Array.from(atob('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+Wk3sAAAAASUVORK5CYII='), (c) => c.charCodeAt(0));
+    const png = Uint8Array.from(
+      atob('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+Wk3sAAAAASUVORK5CYII='),
+      (c) => c.charCodeAt(0),
+    );
     const view = new DataView(png.buffer);
     view.setUint32(16, 10000);
     view.setUint32(20, 10000);

@@ -99,7 +99,7 @@ test('raster header dimensions are checked without decoding', () => {
   const view = new DataView(ihdr.buffer);
   view.setUint32(0, 10000);
   view.setUint32(4, 10000);
-  const signature = Uint8Array.from([137,80,78,71,13,10,26,10]);
+  const signature = Uint8Array.from([137, 80, 78, 71, 13, 10, 26, 10]);
   const idat = chunk('IDAT', new Uint8Array(1));
   const iend = chunk('IEND', new Uint8Array());
   const png = Uint8Array.from([...signature, ...chunk('IHDR', ihdr), ...idat, ...iend]);
@@ -110,9 +110,21 @@ test('raster header dimensions are checked without decoding', () => {
   const fctl = new Uint8Array(26);
   new DataView(fctl.buffer).setUint32(4, 10000);
   new DataView(fctl.buffer).setUint32(8, 10000);
-  const prefix = [...signature, ...chunk('IHDR', ihdr), ...chunk('acTL', actl), ...chunk('fcTL', fctl), ...idat];
+  const prefix = [
+    ...signature,
+    ...chunk('IHDR', ihdr),
+    ...chunk('acTL', actl),
+    ...chunk('fcTL', fctl),
+    ...idat,
+  ];
   assert.equal(rasterImagePixels(Uint8Array.from([...prefix, ...iend]), 'png'), null);
-  assert.equal(rasterImagePixels(Uint8Array.from([...prefix, ...chunk('fcTL', fctl), ...chunk('fdAT', new Uint8Array(5)), ...iend]), 'png'), 200000000);
+  assert.equal(
+    rasterImagePixels(
+      Uint8Array.from([...prefix, ...chunk('fcTL', fctl), ...chunk('fdAT', new Uint8Array(5)), ...iend]),
+      'png',
+    ),
+    200000000,
+  );
   assert.equal(rasterImagePixels(png, 'svg'), null);
   const frame = [0x2c, 0, 0, 0, 0, 10, 0, 20, 0, 0, 2, 1, 0x44, 0];
   const gif = Uint8Array.from([71, 73, 70, 56, 57, 97, 10, 0, 20, 0, 0, 0, 0, ...frame, 0x3b]);

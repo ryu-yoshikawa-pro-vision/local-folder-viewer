@@ -21,7 +21,8 @@ for (const name of cases) {
     });
     await page.goto('/__test/');
     await expect(page.locator('#app')).toHaveAttribute('data-test-build', 'true');
-    const cdp = name === 'performance_profile' ? await page.context().newCDPSession(page) : null;
+    await page.evaluate((strict) => { window.__lfvPerfStrict = strict; }, process.env.LFV_PERF === '1');
+    const cdp = ['performance_profile', 'memory_lifecycle'].includes(name) ? await page.context().newCDPSession(page) : null;
     const logMemory = async (label) => {
       if (!cdp) return;
       await cdp.send('HeapProfiler.collectGarbage');
@@ -43,7 +44,8 @@ for (const name of cases) {
       const snapshot = Object.fromEntries(
         names.filter((name) => values[name] !== undefined).map((name) => [name, values[name]]),
       );
-      console.log('LFV_PERF metrics=' + label + ' ' + JSON.stringify(snapshot));
+      const connectedElements = await page.evaluate(() => document.querySelectorAll('*').length);
+      console.log('LFV_PERF metrics=' + label + ' ' + JSON.stringify({ ...snapshot, connectedElements }));
     };
     if (cdp) await cdp.send('Performance.enable');
     await logMemory('before');
@@ -61,8 +63,21 @@ for (const name of cases) {
     }
     await logMemory('after');
     if (cdp) {
-      await runCase();
-      await logMemory('after-repeat');
+      const repeats = name === 'memory_lifecycle' && process.env.LFV_PERF === '1' ? 8 : 3;
+      for (let i = 2; i <= repeats; i++) {
+        await runCase();
+        await logMemory('after-repeat-' + i);
+      }
+      if (name === 'memory_lifecycle') {
+        try {
+          const { detachedNodes } = await cdp.send('DOM.getDetachedDomNodes');
+          console.log('LFV_PERF detached=' + JSON.stringify(detachedNodes.map(({treeNode, retainedNodeIds}) => ({
+            name: treeNode.nodeName, retained: retainedNodeIds.length,
+          }))));
+        } catch (error) {
+          console.log('LFV_PERF detached-unavailable=' + error.message);
+        }
+      }
       await cdp.detach();
     }
     expect(errors).toEqual([]);

@@ -84,9 +84,18 @@ export async function readFileBytes(file, signal = undefined) {
     const reader = new FileReader();
     const abort = () => reader.abort();
     const cleanup = () => signal.removeEventListener('abort', abort);
-    reader.onload = () => { cleanup(); resolve(new Uint8Array(/** @type {ArrayBuffer} */ (reader.result))); };
-    reader.onerror = () => { cleanup(); reject(reader.error); };
-    reader.onabort = () => { cleanup(); reject(new DOMException('ファイル読み込みがキャンセルされました。', 'AbortError')); };
+    reader.onload = () => {
+      cleanup();
+      resolve(new Uint8Array(/** @type {ArrayBuffer} */ (reader.result)));
+    };
+    reader.onerror = () => {
+      cleanup();
+      reject(reader.error);
+    };
+    reader.onabort = () => {
+      cleanup();
+      reject(new DOMException('ファイル読み込みがキャンセルされました。', 'AbortError'));
+    };
     signal.addEventListener('abort', abort, { once: true });
     reader.readAsArrayBuffer(file);
   });

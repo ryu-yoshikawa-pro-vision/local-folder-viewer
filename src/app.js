@@ -1847,392 +1847,392 @@ async function renderMarkdownBodyInto(tab, entry, text, container, isCurrent) {
     return false;
   };
   try {
-  if (text.length >= 65536) {
-    await new Promise((resolve) => setTimeout(resolve, 0));
-    if (!isCurrent()) return;
-  }
-  const frag = document.createDocumentFragment();
-
-  const { fields, body, error } = parseFrontmatter(text);
-  if (error) {
-    const note = document.createElement('p');
-    note.className = 'subtle-note';
-    note.textContent = 'YAMLメタデータを解析できないため原文を表示します。';
-    const pre = document.createElement('pre');
-    pre.className = 'plain-fallback';
-    pre.textContent = error;
-    frag.append(note, pre);
-  }
-  if (fields) {
-    frag.appendChild(createFrontmatterElement(fields, entry.path));
-  }
-
-  const canSanitizeAndParse =
-    typeof window.marked?.parse === 'function' && typeof window.DOMPurify?.sanitize === 'function';
-
-  if (!canSanitizeAndParse) {
-    const note = document.createElement('p');
-    note.className = 'subtle-note';
-    note.textContent = 'Markdownパーサーを読み込めないため、プレーンテキストとして表示しています。';
-    const pre = document.createElement('pre');
-    pre.className = 'plain-fallback';
-    // A plain fallback must not retain a potentially large frontmatter DOM.
-    pre.textContent = text;
-    releasePreviewElements(tab);
-    container.replaceChildren(note, pre);
-    tab.headings = [];
-    return;
-  }
-
-  const rawHtml = window.marked.parse(body, { gfm: true, breaks: false });
-  if (text.length >= 65536) {
-    await new Promise((resolve) => setTimeout(resolve, 0));
-    if (!isCurrent()) return;
-  }
-  let tagCount = 0;
-  let tagScanStart = performance.now();
-  for (let pos = rawHtml.indexOf('<'); pos >= 0; pos = rawHtml.indexOf('<', pos + 1)) {
-    if (++tagCount > MAX_MARKDOWN_NODES * 2) break;
-    if (tagCount % 4096 === 0 && performance.now() - tagScanStart >= 8) {
+    if (text.length >= 65536) {
       await new Promise((resolve) => setTimeout(resolve, 0));
       if (!isCurrent()) return;
-      tagScanStart = performance.now();
     }
-  }
-  if (tagCount > MAX_MARKDOWN_NODES * 2 || rawHtml.length > MAX_TEXT_BYTES) {
-    const note = document.createElement('p');
-    note.textContent = 'Markdownの解析結果が上限を超えたため、ソースを表示します。';
-    releasePreviewElements(tab);
-    container.replaceChildren(
-      note,
-      buildSourceCodeBlock(text, new TextEncoder().encode(text).length, '').frag,
-    );
-    tab.headings = [];
-    return;
-  }
-  const cleanHtml = window.DOMPurify.sanitize(rawHtml, {
-    ALLOWED_TAGS: [
-      'h1',
-      'h2',
-      'h3',
-      'h4',
-      'h5',
-      'h6',
-      'p',
-      'a',
-      'img',
-      'ul',
-      'ol',
-      'li',
-      'blockquote',
-      'pre',
-      'code',
-      'em',
-      'strong',
-      'del',
-      's',
-      'hr',
-      'br',
-      'table',
-      'thead',
-      'tbody',
-      'tr',
-      'th',
-      'td',
-      'input',
-      'details',
-      'summary',
-      'div',
-      'span',
-      'sup',
-      'sub',
-      'kbd',
-    ],
-    ALLOWED_ATTR: [
-      'href',
-      'src',
-      'alt',
-      'title',
-      'class',
-      'type',
-      'checked',
-      'disabled',
-      'start',
-      'colspan',
-      'rowspan',
-      'align',
-      'open',
-    ],
-    ALLOW_DATA_ATTR: false,
-    ALLOW_ARIA_ATTR: false,
-    SANITIZE_NAMED_PROPS: true,
-    RETURN_DOM_FRAGMENT: true,
-  });
+    const frag = document.createDocumentFragment();
 
-  if (text.length >= 65536) {
-    await new Promise((resolve) => setTimeout(resolve, 0));
-    if (!isCurrent()) return;
-  }
-  const article = document.createElement('div');
-  article.className = 'md-body';
-  const sanitizedElements = cleanHtml.querySelectorAll('*');
-  if (sanitizedElements.length > MAX_MARKDOWN_NODES) {
-    const note = document.createElement('p');
-    note.textContent = 'Markdownの要素数が上限を超えたため、ソースを表示します。';
-    releasePreviewElements(tab);
-    container.replaceChildren(
-      note,
-      buildSourceCodeBlock(text, new TextEncoder().encode(text).length, '').frag,
-    );
-    tab.headings = [];
-    return;
-  }
-  const sanitizedCount = sanitizedElements.length + frag.querySelectorAll('*').length;
-  if (!reserve(sanitizedCount + 1)) {
-    releasePreviewElements(reservation);
-    renderPreviewBudgetFallback(tab, text, computeByteLength(text, tab.eol, tab.hadBom), container);
-    return;
-  }
-  const imageSources = new Map();
-  let sanitizeWorkStart = performance.now();
-  let sanitizedIndex = 0;
-  for (const el of sanitizedElements) {
-    const language =
-      el.localName === 'code'
-        ? (el.getAttribute('class') || '').match(/(?:^|\s)language-[\w+-]+(?=\s|$)/)?.[0].trim()
-        : null;
-    el.removeAttribute('class');
-    if (language) el.className = language;
-    if (el.localName === 'img') {
-      imageSources.set(el, el.getAttribute('src') || '');
-      el.removeAttribute('src');
+    const { fields, body, error } = parseFrontmatter(text);
+    if (error) {
+      const note = document.createElement('p');
+      note.className = 'subtle-note';
+      note.textContent = 'YAMLメタデータを解析できないため原文を表示します。';
+      const pre = document.createElement('pre');
+      pre.className = 'plain-fallback';
+      pre.textContent = error;
+      frag.append(note, pre);
     }
-    if (++sanitizedIndex % 256 === 0 && performance.now() - sanitizeWorkStart >= 8) {
+    if (fields) {
+      frag.appendChild(createFrontmatterElement(fields, entry.path));
+    }
+
+    const canSanitizeAndParse =
+      typeof window.marked?.parse === 'function' && typeof window.DOMPurify?.sanitize === 'function';
+
+    if (!canSanitizeAndParse) {
+      const note = document.createElement('p');
+      note.className = 'subtle-note';
+      note.textContent = 'Markdownパーサーを読み込めないため、プレーンテキストとして表示しています。';
+      const pre = document.createElement('pre');
+      pre.className = 'plain-fallback';
+      // A plain fallback must not retain a potentially large frontmatter DOM.
+      pre.textContent = text;
+      releasePreviewElements(tab);
+      container.replaceChildren(note, pre);
+      tab.headings = [];
+      return;
+    }
+
+    const rawHtml = window.marked.parse(body, { gfm: true, breaks: false });
+    if (text.length >= 65536) {
       await new Promise((resolve) => setTimeout(resolve, 0));
       if (!isCurrent()) return;
-      sanitizeWorkStart = performance.now();
     }
-  }
-  article.appendChild(cleanHtml);
-  frag.appendChild(article);
-
-  // 1. Wrap every <table> in <div class="table-wrap">
-  let tableWorkStart = performance.now();
-  let tableIndex = 0;
-  for (const table of article.querySelectorAll('table')) {
-    const wrap = document.createElement('div');
-    wrap.className = 'table-wrap';
-    table.parentNode.insertBefore(wrap, table);
-    wrap.appendChild(table);
-    if (++tableIndex % 64 === 0 && performance.now() - tableWorkStart >= 8) {
-      await new Promise((resolve) => setTimeout(resolve, 0));
-      if (!isCurrent()) return;
-      tableWorkStart = performance.now();
-    }
-  }
-
-  // 2. Ensure only disabled checkboxes remain among <input> elements
-  let inputWorkStart = performance.now();
-  let inputIndex = 0;
-  for (const input of article.querySelectorAll('input')) {
-    if ((input.getAttribute('type') || '').toLowerCase() !== 'checkbox') {
-      input.remove();
-    } else {
-      input.disabled = true;
-      input.setAttribute('disabled', '');
-    }
-    if (++inputIndex % 128 === 0 && performance.now() - inputWorkStart >= 8) {
-      await new Promise((resolve) => setTimeout(resolve, 0));
-      if (!isCurrent()) return;
-      inputWorkStart = performance.now();
-    }
-  }
-
-  // 3. Assign tab-scoped duplicate-safe IDs to H1–H4 so open tabs never collide
-  const headings = Array.from(
-    /** @type {NodeListOf<HTMLElement>} */ (article.querySelectorAll('h1, h2, h3, h4')),
-  );
-  const usedIds = new Set();
-  const nextSuffix = new Map();
-  let headingWorkStart = performance.now();
-  for (let idx = 0; idx < headings.length; idx++) {
-    const h = headings[idx];
-    const { id, rawSlug } = slugifyScopedHeading(tab.id, h.textContent, idx, usedIds, nextSuffix);
-    h.id = id;
-    h.dataset.headingSlug = rawSlug;
-    if ((idx + 1) % 256 === 0 && performance.now() - headingWorkStart >= 8) {
-      await new Promise((resolve) => setTimeout(resolve, 0));
-      if (!isCurrent()) return;
-      headingWorkStart = performance.now();
-    }
-  }
-
-  // 4. Highlight fenced code blocks & wrap with quiet copy bar
-  // Reserve wrappers and highlighting before generating their additional DOM.
-  const wrapperCount = article.querySelectorAll('pre > code').length * 4 +
-    article.querySelectorAll('.table-wrap').length;
-  let reservedCount = sanitizedCount + 1 + wrapperCount;
-  if (!reserve(reservedCount)) {
-    releasePreviewElements(reservation);
-    renderPreviewBudgetFallback(tab, text, computeByteLength(text, tab.eol, tab.hadBom), container);
-    return;
-  }
-  let remainingHighlightElements = Math.max(0, availablePreviewElements(reservation) - reservedCount);
-  let remainingHighlightChars = MD_CODE_HIGHLIGHT_LIMIT;
-  let codeWorkStart = performance.now();
-  let codeBlockIndex = 0;
-  for (const codeEl of article.querySelectorAll('pre > code')) {
-    const preEl = codeEl.parentElement;
-    const rawCode = codeEl.textContent || '';
-    const match = (codeEl.className || '').match(/language-([\w+-]+)/);
-    const rawLang = match ? match[1].toLowerCase() : '';
-    const mappedLang = EXT_TO_HLJS[rawLang] || rawLang;
-
-    if (
-      window.hljs &&
-      mappedLang &&
-      window.hljs.getLanguage(mappedLang) &&
-      rawCode.length < MD_CODE_HIGHLIGHT_LIMIT &&
-      rawCode.length <= remainingHighlightChars &&
-      remainingHighlightElements > 0
-    ) {
-      remainingHighlightChars -= rawCode.length;
-      try {
-        const html = window.hljs.highlight(rawCode, {
-          language: mappedLang,
-          ignoreIllegals: true,
-        }).value;
-        const spans = (html.match(/<span\b/g) || []).length;
-        if (spans <= remainingHighlightElements && reserve(reservedCount + spans)) {
-          remainingHighlightElements -= spans;
-          reservedCount += spans;
-          codeEl.innerHTML = html;
-        }
-      } catch (_) {}
-    }
-    codeEl.classList.add('hljs');
-
-    const wrap = document.createElement('div');
-    wrap.className = 'md-pre-wrap';
-
-    const bar = document.createElement('div');
-    bar.className = 'md-pre-bar';
-
-    const langLabel = document.createElement('span');
-    langLabel.className = 'md-pre-lang';
-    langLabel.textContent = rawLang || 'code';
-
-    const copyBtn = document.createElement('button');
-    copyBtn.type = 'button';
-    copyBtn.className = 'md-pre-copy';
-    setActionIcon(copyBtn, 'copy', 'コピー');
-    copyBtn.addEventListener('click', () => copyText(rawCode, copyBtn));
-
-    bar.appendChild(langLabel);
-    bar.appendChild(copyBtn);
-
-    preEl.parentNode.insertBefore(wrap, preEl);
-    wrap.appendChild(bar);
-    wrap.appendChild(preEl);
-    if (++codeBlockIndex % 32 === 0 && performance.now() - codeWorkStart >= 8) {
-      await new Promise((resolve) => setTimeout(resolve, 0));
-      if (!isCurrent()) return;
-      codeWorkStart = performance.now();
-    }
-  }
-
-  // 5. Intercept links (external -> _blank, #hash -> scoped smooth scroll, relative -> openFile)
-  let linkWorkStart = performance.now();
-  let linkIndex = 0;
-  for (const a of /** @type {NodeListOf<HTMLAnchorElement>} */ (article.querySelectorAll('a[href]'))) {
-    const href = a.getAttribute('href');
-    if (++linkIndex % 256 === 0 && performance.now() - linkWorkStart >= 8) {
-      await new Promise((resolve) => setTimeout(resolve, 0));
-      if (!isCurrent()) return;
-      linkWorkStart = performance.now();
-    }
-    if (!href) continue;
-    a.removeAttribute('href');
-    a.setAttribute('role', 'link');
-    a.tabIndex = 0;
-    a.addEventListener('keydown', (e) => {
-      if (e.key === 'Enter' && !a.hasAttribute('href')) {
-        e.preventDefault();
-        a.click();
+    let tagCount = 0;
+    let tagScanStart = performance.now();
+    for (let pos = rawHtml.indexOf('<'); pos >= 0; pos = rawHtml.indexOf('<', pos + 1)) {
+      if (++tagCount > MAX_MARKDOWN_NODES * 2) break;
+      if (tagCount % 4096 === 0 && performance.now() - tagScanStart >= 8) {
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        if (!isCurrent()) return;
+        tagScanStart = performance.now();
       }
+    }
+    if (tagCount > MAX_MARKDOWN_NODES * 2 || rawHtml.length > MAX_TEXT_BYTES) {
+      const note = document.createElement('p');
+      note.textContent = 'Markdownの解析結果が上限を超えたため、ソースを表示します。';
+      releasePreviewElements(tab);
+      container.replaceChildren(
+        note,
+        buildSourceCodeBlock(text, new TextEncoder().encode(text).length, '').frag,
+      );
+      tab.headings = [];
+      return;
+    }
+    const cleanHtml = window.DOMPurify.sanitize(rawHtml, {
+      ALLOWED_TAGS: [
+        'h1',
+        'h2',
+        'h3',
+        'h4',
+        'h5',
+        'h6',
+        'p',
+        'a',
+        'img',
+        'ul',
+        'ol',
+        'li',
+        'blockquote',
+        'pre',
+        'code',
+        'em',
+        'strong',
+        'del',
+        's',
+        'hr',
+        'br',
+        'table',
+        'thead',
+        'tbody',
+        'tr',
+        'th',
+        'td',
+        'input',
+        'details',
+        'summary',
+        'div',
+        'span',
+        'sup',
+        'sub',
+        'kbd',
+      ],
+      ALLOWED_ATTR: [
+        'href',
+        'src',
+        'alt',
+        'title',
+        'class',
+        'type',
+        'checked',
+        'disabled',
+        'start',
+        'colspan',
+        'rowspan',
+        'align',
+        'open',
+      ],
+      ALLOW_DATA_ATTR: false,
+      ALLOW_ARIA_ATTR: false,
+      SANITIZE_NAMED_PROPS: true,
+      RETURN_DOM_FRAGMENT: true,
     });
 
-    if (href.startsWith('#')) {
-      a.addEventListener('click', (e) => {
-        e.preventDefault();
-        const target = findHeadingByHash(tab, href.slice(1));
-        if (target) scrollMainToElement(target, true);
-      });
-      continue;
+    if (text.length >= 65536) {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      if (!isCurrent()) return;
     }
-
-    if (/^(https?:|mailto:|tel:)/i.test(href)) {
-      a.href = href;
-      a.setAttribute('target', '_blank');
-      a.setAttribute('rel', 'noopener noreferrer');
-      a.title = href;
-      continue;
-    }
-
-    const resolved = resolveWorkspacePath(entry.path, href);
-    if (resolved) {
-      a.addEventListener('click', (e) => {
-        e.preventDefault();
-        openFile(resolved.path, resolved.hash);
-      });
-    } else {
-      a.addEventListener('click', () => showNotice('ワークスペース内でリンク先を解決できません。'));
-    }
-  }
-
-  if (!reserve(frag.querySelectorAll('*').length)) {
-    releasePreviewElements(reservation);
-    renderPreviewBudgetFallback(tab, text, computeByteLength(text, tab.eol, tab.hadBom), container);
-    return;
-  }
-  transferPreviewElements(reservation, tab);
-  container.replaceChildren(frag);
-  if (tab.id !== activeTabId || tab.isEditing) setPanelKeyboardFocusEnabled(container, false);
-  tab.headings = headings;
-
-  // Keep existing URLs only for references that still exist in this rendering.
-  const referencedPaths = new Set();
-  for (const src of imageSources.values()) {
-    const resolved = resolveWorkspacePath(entry.path, src);
-    if (resolved) referencedPaths.add(resolved.path);
-  }
-  for (const [path, url] of tab.blobUrls) {
-    if (!referencedPaths.has(path)) releaseTabImage(tab, path, url);
-  }
-  // 6. Resolve local images after the sanitized DOM has been mounted.
-  for (const [img, src] of imageSources) {
-    if (!isCurrent()) return;
-    if (tab.deferImageLoading) {
-      const renderSeq = tab.renderSeq;
-      tab.pendingImageLoads.push(() =>
-        attachMarkdownImage(
-          tab,
-          entry,
-          img,
-          src,
-          () =>
-            !tab.disposed &&
-            renderSeq === tab.renderSeq &&
-            text === tab.draftText &&
-            !tab.renderController?.signal.aborted &&
-            tab.epoch === workspaceEpoch &&
-            (!tab.pendingOpen || !tab.workspaceSignal?.aborted),
-        ),
+    const article = document.createElement('div');
+    article.className = 'md-body';
+    const sanitizedElements = cleanHtml.querySelectorAll('*');
+    if (sanitizedElements.length > MAX_MARKDOWN_NODES) {
+      const note = document.createElement('p');
+      note.textContent = 'Markdownの要素数が上限を超えたため、ソースを表示します。';
+      releasePreviewElements(tab);
+      container.replaceChildren(
+        note,
+        buildSourceCodeBlock(text, new TextEncoder().encode(text).length, '').frag,
       );
-    } else {
-      await attachMarkdownImage(tab, entry, img, src, isCurrent);
+      tab.headings = [];
+      return;
     }
-  }
+    const sanitizedCount = sanitizedElements.length + frag.querySelectorAll('*').length;
+    if (!reserve(sanitizedCount + 1)) {
+      releasePreviewElements(reservation);
+      renderPreviewBudgetFallback(tab, text, computeByteLength(text, tab.eol, tab.hadBom), container);
+      return;
+    }
+    const imageSources = new Map();
+    let sanitizeWorkStart = performance.now();
+    let sanitizedIndex = 0;
+    for (const el of sanitizedElements) {
+      const language =
+        el.localName === 'code'
+          ? (el.getAttribute('class') || '').match(/(?:^|\s)language-[\w+-]+(?=\s|$)/)?.[0].trim()
+          : null;
+      el.removeAttribute('class');
+      if (language) el.className = language;
+      if (el.localName === 'img') {
+        imageSources.set(el, el.getAttribute('src') || '');
+        el.removeAttribute('src');
+      }
+      if (++sanitizedIndex % 256 === 0 && performance.now() - sanitizeWorkStart >= 8) {
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        if (!isCurrent()) return;
+        sanitizeWorkStart = performance.now();
+      }
+    }
+    article.appendChild(cleanHtml);
+    frag.appendChild(article);
+
+    // 1. Wrap every <table> in <div class="table-wrap">
+    let tableWorkStart = performance.now();
+    let tableIndex = 0;
+    for (const table of article.querySelectorAll('table')) {
+      const wrap = document.createElement('div');
+      wrap.className = 'table-wrap';
+      table.parentNode.insertBefore(wrap, table);
+      wrap.appendChild(table);
+      if (++tableIndex % 64 === 0 && performance.now() - tableWorkStart >= 8) {
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        if (!isCurrent()) return;
+        tableWorkStart = performance.now();
+      }
+    }
+
+    // 2. Ensure only disabled checkboxes remain among <input> elements
+    let inputWorkStart = performance.now();
+    let inputIndex = 0;
+    for (const input of article.querySelectorAll('input')) {
+      if ((input.getAttribute('type') || '').toLowerCase() !== 'checkbox') {
+        input.remove();
+      } else {
+        input.disabled = true;
+        input.setAttribute('disabled', '');
+      }
+      if (++inputIndex % 128 === 0 && performance.now() - inputWorkStart >= 8) {
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        if (!isCurrent()) return;
+        inputWorkStart = performance.now();
+      }
+    }
+
+    // 3. Assign tab-scoped duplicate-safe IDs to H1–H4 so open tabs never collide
+    const headings = Array.from(
+      /** @type {NodeListOf<HTMLElement>} */ (article.querySelectorAll('h1, h2, h3, h4')),
+    );
+    const usedIds = new Set();
+    const nextSuffix = new Map();
+    let headingWorkStart = performance.now();
+    for (let idx = 0; idx < headings.length; idx++) {
+      const h = headings[idx];
+      const { id, rawSlug } = slugifyScopedHeading(tab.id, h.textContent, idx, usedIds, nextSuffix);
+      h.id = id;
+      h.dataset.headingSlug = rawSlug;
+      if ((idx + 1) % 256 === 0 && performance.now() - headingWorkStart >= 8) {
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        if (!isCurrent()) return;
+        headingWorkStart = performance.now();
+      }
+    }
+
+    // 4. Highlight fenced code blocks & wrap with quiet copy bar
+    // Reserve wrappers and highlighting before generating their additional DOM.
+    const wrapperCount =
+      article.querySelectorAll('pre > code').length * 4 + article.querySelectorAll('.table-wrap').length;
+    let reservedCount = sanitizedCount + 1 + wrapperCount;
+    if (!reserve(reservedCount)) {
+      releasePreviewElements(reservation);
+      renderPreviewBudgetFallback(tab, text, computeByteLength(text, tab.eol, tab.hadBom), container);
+      return;
+    }
+    let remainingHighlightElements = Math.max(0, availablePreviewElements(reservation) - reservedCount);
+    let remainingHighlightChars = MD_CODE_HIGHLIGHT_LIMIT;
+    let codeWorkStart = performance.now();
+    let codeBlockIndex = 0;
+    for (const codeEl of article.querySelectorAll('pre > code')) {
+      const preEl = codeEl.parentElement;
+      const rawCode = codeEl.textContent || '';
+      const match = (codeEl.className || '').match(/language-([\w+-]+)/);
+      const rawLang = match ? match[1].toLowerCase() : '';
+      const mappedLang = EXT_TO_HLJS[rawLang] || rawLang;
+
+      if (
+        window.hljs &&
+        mappedLang &&
+        window.hljs.getLanguage(mappedLang) &&
+        rawCode.length < MD_CODE_HIGHLIGHT_LIMIT &&
+        rawCode.length <= remainingHighlightChars &&
+        remainingHighlightElements > 0
+      ) {
+        remainingHighlightChars -= rawCode.length;
+        try {
+          const html = window.hljs.highlight(rawCode, {
+            language: mappedLang,
+            ignoreIllegals: true,
+          }).value;
+          const spans = (html.match(/<span\b/g) || []).length;
+          if (spans <= remainingHighlightElements && reserve(reservedCount + spans)) {
+            remainingHighlightElements -= spans;
+            reservedCount += spans;
+            codeEl.innerHTML = html;
+          }
+        } catch (_) {}
+      }
+      codeEl.classList.add('hljs');
+
+      const wrap = document.createElement('div');
+      wrap.className = 'md-pre-wrap';
+
+      const bar = document.createElement('div');
+      bar.className = 'md-pre-bar';
+
+      const langLabel = document.createElement('span');
+      langLabel.className = 'md-pre-lang';
+      langLabel.textContent = rawLang || 'code';
+
+      const copyBtn = document.createElement('button');
+      copyBtn.type = 'button';
+      copyBtn.className = 'md-pre-copy';
+      setActionIcon(copyBtn, 'copy', 'コピー');
+      copyBtn.addEventListener('click', () => copyText(rawCode, copyBtn));
+
+      bar.appendChild(langLabel);
+      bar.appendChild(copyBtn);
+
+      preEl.parentNode.insertBefore(wrap, preEl);
+      wrap.appendChild(bar);
+      wrap.appendChild(preEl);
+      if (++codeBlockIndex % 32 === 0 && performance.now() - codeWorkStart >= 8) {
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        if (!isCurrent()) return;
+        codeWorkStart = performance.now();
+      }
+    }
+
+    // 5. Intercept links (external -> _blank, #hash -> scoped smooth scroll, relative -> openFile)
+    let linkWorkStart = performance.now();
+    let linkIndex = 0;
+    for (const a of /** @type {NodeListOf<HTMLAnchorElement>} */ (article.querySelectorAll('a[href]'))) {
+      const href = a.getAttribute('href');
+      if (++linkIndex % 256 === 0 && performance.now() - linkWorkStart >= 8) {
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        if (!isCurrent()) return;
+        linkWorkStart = performance.now();
+      }
+      if (!href) continue;
+      a.removeAttribute('href');
+      a.setAttribute('role', 'link');
+      a.tabIndex = 0;
+      a.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter' && !a.hasAttribute('href')) {
+          e.preventDefault();
+          a.click();
+        }
+      });
+
+      if (href.startsWith('#')) {
+        a.addEventListener('click', (e) => {
+          e.preventDefault();
+          const target = findHeadingByHash(tab, href.slice(1));
+          if (target) scrollMainToElement(target, true);
+        });
+        continue;
+      }
+
+      if (/^(https?:|mailto:|tel:)/i.test(href)) {
+        a.href = href;
+        a.setAttribute('target', '_blank');
+        a.setAttribute('rel', 'noopener noreferrer');
+        a.title = href;
+        continue;
+      }
+
+      const resolved = resolveWorkspacePath(entry.path, href);
+      if (resolved) {
+        a.addEventListener('click', (e) => {
+          e.preventDefault();
+          openFile(resolved.path, resolved.hash);
+        });
+      } else {
+        a.addEventListener('click', () => showNotice('ワークスペース内でリンク先を解決できません。'));
+      }
+    }
+
+    if (!reserve(frag.querySelectorAll('*').length)) {
+      releasePreviewElements(reservation);
+      renderPreviewBudgetFallback(tab, text, computeByteLength(text, tab.eol, tab.hadBom), container);
+      return;
+    }
+    transferPreviewElements(reservation, tab);
+    container.replaceChildren(frag);
+    if (tab.id !== activeTabId || tab.isEditing) setPanelKeyboardFocusEnabled(container, false);
+    tab.headings = headings;
+
+    // Keep existing URLs only for references that still exist in this rendering.
+    const referencedPaths = new Set();
+    for (const src of imageSources.values()) {
+      const resolved = resolveWorkspacePath(entry.path, src);
+      if (resolved) referencedPaths.add(resolved.path);
+    }
+    for (const [path, url] of tab.blobUrls) {
+      if (!referencedPaths.has(path)) releaseTabImage(tab, path, url);
+    }
+    // 6. Resolve local images after the sanitized DOM has been mounted.
+    for (const [img, src] of imageSources) {
+      if (!isCurrent()) return;
+      if (tab.deferImageLoading) {
+        const renderSeq = tab.renderSeq;
+        tab.pendingImageLoads.push(() =>
+          attachMarkdownImage(
+            tab,
+            entry,
+            img,
+            src,
+            () =>
+              !tab.disposed &&
+              renderSeq === tab.renderSeq &&
+              text === tab.draftText &&
+              !tab.renderController?.signal.aborted &&
+              tab.epoch === workspaceEpoch &&
+              (!tab.pendingOpen || !tab.workspaceSignal?.aborted),
+          ),
+        );
+      } else {
+        await attachMarkdownImage(tab, entry, img, src, isCurrent);
+      }
+    }
   } finally {
     releasePreviewElements(reservation);
   }
@@ -3109,114 +3109,118 @@ async function loadTab(entry, options = {}) {
   assertSize(pendingReadBytes + reservedBytes, MAX_TAB_BYTES, '同時読み込みサイズ');
   pendingReadBytes += reservedBytes;
   try {
-  const bytes = metadataOnly ? null : file ? await readFileBytes(file, workspaceSignalAtStart) : await entry.loadBytes(workspaceSignalAtStart);
-  const byteLength = bytes?.byteLength ?? knownSize;
-  assertSize(byteLength, MAX_FILE_BYTES, 'ファイルサイズ');
-  if (epochAtStart !== workspaceEpoch || workspaceSignalAtStart.aborted) return null;
-  if (openModeAtStart === 'multi' && !options.deferImageLoading)
-    assertSize(retainedTabBytes() + byteLength, MAX_TAB_BYTES, '開いているタブの合計サイズ');
+    const bytes = metadataOnly
+      ? null
+      : file
+        ? await readFileBytes(file, workspaceSignalAtStart)
+        : await entry.loadBytes(workspaceSignalAtStart);
+    const byteLength = bytes?.byteLength ?? knownSize;
+    assertSize(byteLength, MAX_FILE_BYTES, 'ファイルサイズ');
+    if (epochAtStart !== workspaceEpoch || workspaceSignalAtStart.aborted) return null;
+    if (openModeAtStart === 'multi' && !options.deferImageLoading)
+      assertSize(retainedTabBytes() + byteLength, MAX_TAB_BYTES, '開いているタブの合計サイズ');
 
-  const tabId = `t${nextTabNumericId++}`;
-  const fullPath = getFullDisplayPath(entry.path);
+    const tabId = `t${nextTabNumericId++}`;
+    const fullPath = getFullDisplayPath(entry.path);
 
-  const panelEl = document.createElement('article');
-  panelEl.className = 'tab-panel is-inactive';
-  panelEl.dataset.tabId = tabId;
-  panelEl.dataset.filePath = fullPath;
-  panelEl.setAttribute('aria-label', `タブファイル: ${fullPath}`);
+    const panelEl = document.createElement('article');
+    panelEl.className = 'tab-panel is-inactive';
+    panelEl.dataset.tabId = tabId;
+    panelEl.dataset.filePath = fullPath;
+    panelEl.setAttribute('aria-label', `タブファイル: ${fullPath}`);
 
-  // Visually-hidden semantic file boundary header so Gemini in Chrome clearly identifies each tab's path & state
-  const semanticBannerEl = document.createElement('div');
-  semanticBannerEl.className = 'sr-only';
+    // Visually-hidden semantic file boundary header so Gemini in Chrome clearly identifies each tab's path & state
+    const semanticBannerEl = document.createElement('div');
+    semanticBannerEl.className = 'sr-only';
 
-  const bodyEl = document.createElement('div');
-  bodyEl.className = 'tab-panel-body';
+    const bodyEl = document.createElement('div');
+    bodyEl.className = 'tab-panel-body';
 
-  panelEl.appendChild(semanticBannerEl);
-  panelEl.appendChild(bodyEl);
+    panelEl.appendChild(semanticBannerEl);
+    panelEl.appendChild(bodyEl);
 
-  /** @type {TabRecord} */
-  const tab = {
-    id: tabId,
-    epoch: epochAtStart,
-    path: entry.path,
-    name: entry.name,
-    ext: entry.ext,
-    kind: 'source',
-    editable: false,
-    isEditing: false,
-    isDirty: false,
-    isSaving: false,
-    justSaved: false,
-    savedText: '',
-    draftText: '',
-    eol: '\n',
-    hadBom: false,
-    currentByteLength: byteLength,
-    panelEl,
-    semanticBannerEl,
-    bodyEl,
-    headerEl: null,
-    renderedWrapEl: null,
-    editorWrapEl: null,
-    textareaEl: null,
-    headings: [],
-    blobUrls: new Map(),
-    scrollTop: 0,
-    lastActiveTick: 0,
-    mirrorTimer: null,
-    disposed: false,
-    pendingOpen: true,
-    openGeneration: openGenerationAtStart,
-    openMode: openModeAtStart,
-    selectionGeneration: selectionGenerationAtStart,
-    workspaceSignal: workspaceSignalAtStart,
-    deferImageLoading: Boolean(options.deferImageLoading),
-    pendingImageLoads: [],
-  };
-  updateTabSemanticBanner(tab, false);
+    /** @type {TabRecord} */
+    const tab = {
+      id: tabId,
+      epoch: epochAtStart,
+      path: entry.path,
+      name: entry.name,
+      ext: entry.ext,
+      kind: 'source',
+      editable: false,
+      isEditing: false,
+      isDirty: false,
+      isSaving: false,
+      justSaved: false,
+      savedText: '',
+      draftText: '',
+      eol: '\n',
+      hadBom: false,
+      currentByteLength: byteLength,
+      panelEl,
+      semanticBannerEl,
+      bodyEl,
+      headerEl: null,
+      renderedWrapEl: null,
+      editorWrapEl: null,
+      textareaEl: null,
+      headings: [],
+      blobUrls: new Map(),
+      scrollTop: 0,
+      lastActiveTick: 0,
+      mirrorTimer: null,
+      disposed: false,
+      pendingOpen: true,
+      openGeneration: openGenerationAtStart,
+      openMode: openModeAtStart,
+      selectionGeneration: selectionGenerationAtStart,
+      workspaceSignal: workspaceSignalAtStart,
+      deferImageLoading: Boolean(options.deferImageLoading),
+      pendingImageLoads: [],
+    };
+    updateTabSemanticBanner(tab, false);
 
-  if (Object.prototype.hasOwnProperty.call(IMAGE_MIMES, entry.ext)) {
-    populateImagePanel(tab, entry, bytes);
-  } else if (
-    BINARY_EXTS.has(entry.ext) ||
-    (bytes &&
-      hasNullByte(bytes) &&
-      !(bytes[0] === 0xff && bytes[1] === 0xfe) &&
-      !(bytes[0] === 0xfe && bytes[1] === 0xff))
-  ) {
-    populateBinaryPanel(tab, entry, byteLength);
-  } else {
-    const limit = MARKDOWN_EXTS.has(entry.ext)
-      ? MAX_MARKDOWN_BYTES
-      : TABULAR_EXTS.has(entry.ext)
-        ? MAX_TABLE_BYTES
-        : MAX_TEXT_BYTES;
-    assertSize(byteLength, limit, 'テキストプレビューサイズ');
-    try {
-      const ready = await setupEditableTextPanel(tab, entry, bytes);
-      if (!ready) {
+    if (Object.prototype.hasOwnProperty.call(IMAGE_MIMES, entry.ext)) {
+      populateImagePanel(tab, entry, bytes);
+    } else if (
+      BINARY_EXTS.has(entry.ext) ||
+      (bytes &&
+        hasNullByte(bytes) &&
+        !(bytes[0] === 0xff && bytes[1] === 0xfe) &&
+        !(bytes[0] === 0xfe && bytes[1] === 0xff))
+    ) {
+      populateBinaryPanel(tab, entry, byteLength);
+    } else {
+      const limit = MARKDOWN_EXTS.has(entry.ext)
+        ? MAX_MARKDOWN_BYTES
+        : TABULAR_EXTS.has(entry.ext)
+          ? MAX_TABLE_BYTES
+          : MAX_TEXT_BYTES;
+      assertSize(byteLength, limit, 'テキストプレビューサイズ');
+      try {
+        const ready = await setupEditableTextPanel(tab, entry, bytes);
+        if (!ready) {
+          revokeTabResources(tab);
+          return null;
+        }
+      } catch (err) {
         revokeTabResources(tab);
-        return null;
+        throw err;
       }
-    } catch (err) {
-      revokeTabResources(tab);
-      throw err;
     }
-  }
 
-  if (
-    epochAtStart !== workspaceEpoch ||
-    tab.disposed ||
-    (tab.pendingOpen &&
-      (tab.workspaceSignal?.aborted ||
-        tab.openGeneration !== openGeneration ||
-        (tab.openMode === 'single' && tab.selectionGeneration !== selectionGeneration)))
-  ) {
-    revokeTabResources(tab);
-    return null;
-  }
-  return tab;
+    if (
+      epochAtStart !== workspaceEpoch ||
+      tab.disposed ||
+      (tab.pendingOpen &&
+        (tab.workspaceSignal?.aborted ||
+          tab.openGeneration !== openGeneration ||
+          (tab.openMode === 'single' && tab.selectionGeneration !== selectionGeneration)))
+    ) {
+      revokeTabResources(tab);
+      return null;
+    }
+    return tab;
   } finally {
     pendingReadBytes -= reservedBytes;
   }
@@ -3443,7 +3447,12 @@ async function ingestZipFile(zipFile, request = nextWorkspaceRequest()) {
         entries.push({
           rawPath: zipObj.name,
           size: expected.size,
-          loadBytes: (signal) => readZipEntry(zipObj, expected, signal ? AbortSignal.any([signal, contentController.signal]) : contentController.signal),
+          loadBytes: (signal) =>
+            readZipEntry(
+              zipObj,
+              expected,
+              signal ? AbortSignal.any([signal, contentController.signal]) : contentController.signal,
+            ),
         });
       }
       await applyWorkspaceEntries(entries, zipFile.name.replace(/\.zip$/i, ''), {
