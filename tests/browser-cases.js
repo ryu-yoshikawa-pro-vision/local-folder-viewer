@@ -28,6 +28,7 @@ const t = {
   entry(name, content, delay) {
     return {
       rawPath: 'root/' + name,
+      size: t.bytes(content).byteLength,
       loadBytes: async () => {
         if (delay) await delay;
         return t.bytes(content);
@@ -1031,6 +1032,24 @@ const regressionCases = {
     t.edit(tab, '# No image');
     await exitEditMode(tab);
     t.assert(tab.blobUrls.size === 0 && totalReservedImagePixels === 0, 'removed reference retained image');
+  },
+  reused_image_budget_and_stale_error: async () => {
+    const svg = '<svg xmlns="http://www.w3.org/2000/svg" width="2" height="2"/>';
+    await t.ws([t.entry('README.md', '![pixel](pixel.svg)'), t.entry('pixel.svg', svg), t.entry('z.txt', 'z')]);
+    const tab = getActiveTab();
+    const old = tab.renderedWrapEl.querySelector('img');
+    const url = tab.blobUrls.get('pixel.svg');
+    t.edit(tab, '![pixel](pixel.svg)\nchanged');
+    await exitEditMode(tab);
+    old.dispatchEvent(new Event('error'));
+    t.assert(tab.blobUrls.get('pixel.svg') === url && tab.renderedWrapEl.querySelector('img'), 'stale image event released current URL');
+    await openFile('z.txt');
+    const other = getActiveTab();
+    other.currentByteLength = MAX_TAB_BYTES - tab.currentByteLength - tab.imageBytes;
+    await openFile('README.md');
+    t.edit(tab, tab.draftText + ' more text');
+    await exitEditMode(tab);
+    t.assert(retainedTabBytes() <= MAX_TAB_BYTES && !tab.blobUrls.has('pixel.svg'), 'reused image exceeded aggregate bytes');
   },
   svg_intrinsic_dimensions: async () => {
     const svg = (attrs, body = '') =>

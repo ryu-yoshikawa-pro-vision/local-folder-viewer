@@ -365,7 +365,7 @@ function getTabBlobUrl(tab, keyPath, bytes, mimeType, ext) {
 
 function attachTabImage(tab, img, path, url) {
   const fail = (err) => {
-    if (tab.blobUrls.get(path) !== url) return;
+    if (tab.disposed || !tab.panelEl.contains(img) || tab.blobUrls.get(path) !== url) return;
     for (const candidate of tab.panelEl.querySelectorAll('img')) {
       if (candidate.getAttribute('src') !== url) continue;
       candidate.removeAttribute('src');
@@ -1798,17 +1798,31 @@ async function attachMarkdownImage(tab, entry, img, src, isCurrent) {
   try {
     if (imgEntry.size != null) assertSize(imgEntry.size, MAX_FILE_BYTES, '画像サイズ');
     if (tab.blobUrls.has(imgEntry.path)) {
-      attachTabImage(tab, img, imgEntry.path, tab.blobUrls.get(imgEntry.path));
+      const url = tab.blobUrls.get(imgEntry.path);
+      const retained = openTabs.filter((t) => t !== tab).reduce((sum, t) => sum + tabRetainedBytes(t), 0);
+      if (retained + tabRetainedBytes(tab) > MAX_TAB_BYTES) {
+        // All occurrences share the same URL and reservation.
+        for (const candidate of tab.panelEl.querySelectorAll('img')) {
+          if (candidate.getAttribute('src') === url)
+            candidate.replaceWith(document.createTextNode(`[画像を表示できません: ${candidate.alt || imgEntry.path} (タブ合計サイズ上限)]`));
+        }
+        releaseTabImage(tab, imgEntry.path, url);
+        throw new Error('タブ合計サイズが上限を超えています。');
+      }
+      attachTabImage(tab, img, imgEntry.path, url);
       return;
     }
     const imageSignal = tab.pendingOpen ? tab.workspaceSignal : tab.renderController?.signal;
-    const reservation = imgEntry.size ?? MAX_FILE_BYTES;
+    const file = imgEntry.fileHandle ? await imgEntry.fileHandle.getFile() : null;
+    if (!isCurrent()) return;
+    const reservation = file?.size ?? imgEntry.size ?? MAX_FILE_BYTES;
+    assertSize(reservation, MAX_FILE_BYTES, '画像サイズ');
     // A tab's own input reservation is already held while it is prepared. Count image I/O separately.
     assertSize(pendingReadBytes + reservation, MAX_TAB_BYTES, '同時読み込みサイズ');
     pendingReadBytes += reservation;
     let imgBytes;
     try {
-      imgBytes = await imgEntry.loadBytes(imageSignal);
+      imgBytes = file ? await readFileBytes(file, imageSignal) : await imgEntry.loadBytes(imageSignal);
     } finally {
       pendingReadBytes -= reservation;
     }
@@ -1833,19 +1847,26 @@ async function attachMarkdownImage(tab, entry, img, src, isCurrent) {
   }
 }
 
-async function renderMarkdownBodyInto(tab, entry, text, container, isCurrent) {
+async function renderMarkdownBodyInto(tab, entry, text, container, isCurrent, previousText = undefined) {
   // Retain the previous preview while preparing its replacement, subject to the same DOM budget.
   const reservation = { disposed: false };
   const reserve = (count) => {
     if (reservePreviewElements(reservation, count)) return true;
     if (container.childNodes.length) {
-      container.replaceChildren();
+      // The old detailed DOM can be released without leaving the document empty.
+      const source = previousText ?? text;
+      const note = document.createElement('p');
+      note.className = 'subtle-note';
+      note.textContent = 'プレビュー更新中のためソースを表示しています。';
+      container.replaceChildren(note, buildSourceCodeBlock(source, source.length, '').frag);
       tab.headings = [];
       releasePreviewElements(tab);
+      if (tab.id === activeTabId) clearToc();
       return reservePreviewElements(reservation, count);
     }
     return false;
   };
+  let mountedImages = [];
   try {
     if (text.length >= 65536) {
       await new Promise((resolve) => setTimeout(resolve, 0));
@@ -1864,6 +1885,12 @@ async function renderMarkdownBodyInto(tab, entry, text, container, isCurrent) {
       frag.append(note, pre);
     }
     if (fields) {
+      const fieldElements = 2 + fields.reduce((sum, { value }) =>
+        sum + 2 + (Array.isArray(value) ? value.length + 1 : 1), 0);
+      if (!reserve(fieldElements + frag.querySelectorAll('*').length)) {
+        renderPreviewBudgetFallback(tab, text, computeByteLength(text, tab.eol, tab.hadBom), container);
+        return;
+      }
       frag.appendChild(createFrontmatterElement(fields, entry.path));
     }
 
@@ -1890,9 +1917,11 @@ async function renderMarkdownBodyInto(tab, entry, text, container, isCurrent) {
       if (!isCurrent()) return;
     }
     let tagCount = 0;
+    let openingTags = 0;
     let tagScanStart = performance.now();
     for (let pos = rawHtml.indexOf('<'); pos >= 0; pos = rawHtml.indexOf('<', pos + 1)) {
       if (++tagCount > MAX_MARKDOWN_NODES * 2) break;
+      if (/[a-zA-Z]/.test(rawHtml[pos + 1] || '')) openingTags++;
       if (tagCount % 4096 === 0 && performance.now() - tagScanStart >= 8) {
         await new Promise((resolve) => setTimeout(resolve, 0));
         if (!isCurrent()) return;
@@ -1910,6 +1939,9 @@ async function renderMarkdownBodyInto(tab, entry, text, container, isCurrent) {
       tab.headings = [];
       return;
     }
+    // Estimate before the synchronous sanitizer, then reconcile before yielding.
+    // The parser may synthesize elements; only the actual count decides fallback.
+    reservePreviewElements(reservation, openingTags + frag.querySelectorAll('*').length + 1);
     const cleanHtml = window.DOMPurify.sanitize(rawHtml, {
       ALLOWED_TAGS: [
         'h1',
@@ -1969,10 +2001,6 @@ async function renderMarkdownBodyInto(tab, entry, text, container, isCurrent) {
       RETURN_DOM_FRAGMENT: true,
     });
 
-    if (text.length >= 65536) {
-      await new Promise((resolve) => setTimeout(resolve, 0));
-      if (!isCurrent()) return;
-    }
     const article = document.createElement('div');
     article.className = 'md-body';
     const sanitizedElements = cleanHtml.querySelectorAll('*');
@@ -1992,6 +2020,10 @@ async function renderMarkdownBodyInto(tab, entry, text, container, isCurrent) {
       releasePreviewElements(reservation);
       renderPreviewBudgetFallback(tab, text, computeByteLength(text, tab.eol, tab.hadBom), container);
       return;
+    }
+    if (text.length >= 65536) {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      if (!isCurrent()) return;
     }
     const imageSources = new Map();
     let sanitizeWorkStart = performance.now();
@@ -2016,6 +2048,13 @@ async function renderMarkdownBodyInto(tab, entry, text, container, isCurrent) {
     article.appendChild(cleanHtml);
     frag.appendChild(article);
 
+    // Reserve the wrapper elements before adding them.
+    const tableCount = article.querySelectorAll('table').length;
+    let reservedCount = sanitizedCount + 1 + tableCount;
+    if (!reserve(reservedCount)) {
+      renderPreviewBudgetFallback(tab, text, computeByteLength(text, tab.eol, tab.hadBom), container);
+      return;
+    }
     // 1. Wrap every <table> in <div class="table-wrap">
     let tableWorkStart = performance.now();
     let tableIndex = 0;
@@ -2069,9 +2108,8 @@ async function renderMarkdownBodyInto(tab, entry, text, container, isCurrent) {
 
     // 4. Highlight fenced code blocks & wrap with quiet copy bar
     // Reserve wrappers and highlighting before generating their additional DOM.
-    const wrapperCount =
-      article.querySelectorAll('pre > code').length * 4 + article.querySelectorAll('.table-wrap').length;
-    let reservedCount = sanitizedCount + 1 + wrapperCount;
+    // Include the copy button's SVG icon in the conservative reservation.
+    reservedCount += article.querySelectorAll('pre > code').length * 8;
     if (!reserve(reservedCount)) {
       releasePreviewElements(reservation);
       renderPreviewBudgetFallback(tab, text, computeByteLength(text, tab.eol, tab.hadBom), container);
@@ -2197,6 +2235,8 @@ async function renderMarkdownBodyInto(tab, entry, text, container, isCurrent) {
     }
     transferPreviewElements(reservation, tab);
     container.replaceChildren(frag);
+    mountedImages = [...imageSources.keys()];
+    if (tab.id === activeTabId) clearToc();
     if (tab.id !== activeTabId || tab.isEditing) setPanelKeyboardFocusEnabled(container, false);
     tab.headings = headings;
 
@@ -2234,6 +2274,12 @@ async function renderMarkdownBodyInto(tab, entry, text, container, isCurrent) {
       }
     }
   } finally {
+    if (!isCurrent()) {
+      for (const img of mountedImages) {
+        if (container.contains(img) && !img.hasAttribute('src'))
+          img.replaceWith(document.createTextNode(`[画像の読み込みを中止: ${img.alt || '画像'}]`));
+      }
+    }
     releasePreviewElements(reservation);
   }
 }
@@ -2263,6 +2309,7 @@ async function renderEditableTabView(tab) {
       (!tab.workspaceSignal?.aborted &&
         tab.openGeneration === openGeneration &&
         (tab.openMode !== 'single' || tab.selectionGeneration === selectionGeneration)));
+  const previousText = tab.previewText;
   tab.previewText = undefined;
   if (tab.id === activeTabId) clearToc();
   if (tab.kind !== 'markdown') {
@@ -2287,7 +2334,7 @@ async function renderEditableTabView(tab) {
 
   tab.previewSuppressed = false;
   if (tab.kind === 'markdown') {
-    await renderMarkdownBodyInto(tab, entry, text, tab.renderedWrapEl, isCurrent);
+    await renderMarkdownBodyInto(tab, entry, text, tab.renderedWrapEl, isCurrent, previousText);
   } else if (tab.kind === 'tabular') {
     await renderTabularBodyInto(
       tab,
@@ -2914,7 +2961,9 @@ async function reloadTab(tab) {
       await hydrateDeferredImages(replacement);
     }
   } catch (err) {
-    showNotice(`再読み込みに失敗しました: ${err.message}`);
+    if (err.name !== 'AbortError' && epoch === workspaceEpoch && !tab.disposed &&
+        generation === openGeneration && selection === selectionGeneration)
+      showNotice(`再読み込みに失敗しました: ${err.message}`);
   } finally {
     tab.isReloading = false;
     if (!tab.disposed) syncReloadHeader(tab);

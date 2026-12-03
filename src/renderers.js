@@ -13,7 +13,7 @@ import { countLines } from './utils.js';
 import { parseDelimitedTable } from './delimited.js';
 
 // Reservations include detached panels being loaded. Plain text fallbacks contain only a few elements.
-/** @type {Map<TabRecord, number>} */
+/** @type {Map<{disposed: boolean}, number>} */
 const previewElements = new Map();
 
 export function availablePreviewElements(tab) {
