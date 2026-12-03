@@ -1088,6 +1088,20 @@ const regressionCases = {
       'reload double-counted image pixels',
     );
   },
+  image_reload_aggregate_limit: async () => {
+    const source = '<svg xmlns="http://www.w3.org/2000/svg" width="4000" height="4000"><rect width="4000" height="4000" fill="red"/></svg>';
+    const first = t.file(source, {name:'a.svg'});
+    const second = t.file(source, {name:'b.svg'});
+    await t.ws([first.entry, second.entry], {writable:true});
+    await openFile('b.svg');
+    const old = getActiveTab();
+    await t.until(() => old.bodyEl.querySelector('img')?.naturalWidth === 4000);
+    t.assert(totalReservedImagePixels === MAX_TOTAL_IMAGE_PIXELS, 'aggregate limit fixture invalid');
+    await reloadTab(old);
+    const replacement = getActiveTab();
+    await t.until(() => replacement.bodyEl.querySelector('img')?.naturalWidth === 4000);
+    t.assert(old.disposed && totalReservedImagePixels === MAX_TOTAL_IMAGE_PIXELS && imagePixelReservations.size === 2, 'reload lost image at aggregate limit');
+  },
   resource_lifecycle: async () => {
     const pixel = Uint8Array.from(
       atob('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+Wk3sAAAAASUVORK5CYII='),

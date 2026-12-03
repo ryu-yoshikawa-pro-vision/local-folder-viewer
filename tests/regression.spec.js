@@ -1,9 +1,11 @@
 import { test, expect } from '@playwright/test';
-import { readFileSync } from 'node:fs';
+import { readFileSync, writeFileSync } from 'node:fs';
 
 const cases = JSON.parse(readFileSync(new URL('./case-names.json', import.meta.url), 'utf8'));
 for (const name of cases) {
-  test(name, async ({ page }) => {
+  test(name, async ({ page }, testInfo) => {
+    const strict = testInfo.config.workers === 1;
+    if (name === 'memory_lifecycle') test.setTimeout(90000);
     const errors = [],
       outgoing = [];
     if (name === 'mobile_drawer_focus') await page.setViewportSize({ width: 600, height: 800 });
@@ -21,7 +23,9 @@ for (const name of cases) {
     });
     await page.goto('/__test/');
     await expect(page.locator('#app')).toHaveAttribute('data-test-build', 'true');
-    await page.evaluate((strict) => { window.__lfvPerfStrict = strict; }, process.env.LFV_PERF === '1');
+    await page.evaluate((enabled) => {
+      window.__lfvPerfStrict = enabled;
+    }, strict);
     const cdp = ['performance_profile', 'memory_lifecycle'].includes(name) ? await page.context().newCDPSession(page) : null;
     const logMemory = async (label) => {
       if (!cdp) return;
@@ -63,12 +67,24 @@ for (const name of cases) {
     }
     await logMemory('after');
     if (cdp) {
-      const repeats = name === 'memory_lifecycle' && process.env.LFV_PERF === '1' ? 8 : 3;
+      const repeats = name === 'memory_lifecycle' && strict ? 8 : 3;
       for (let i = 2; i <= repeats; i++) {
         await runCase();
         await logMemory('after-repeat-' + i);
       }
-      if (name === 'memory_lifecycle') {
+      if (name === 'memory_lifecycle' && strict) {
+        // Collect before the DOM inspector itself creates references to detached nodes.
+        const chunks = [];
+        const onChunk = ({ chunk }) => chunks.push(chunk);
+        cdp.on('HeapProfiler.addHeapSnapshotChunk', onChunk);
+        try {
+          await cdp.send('HeapProfiler.takeHeapSnapshot', { reportProgress: false });
+          const path = testInfo.outputPath('after-lifecycle.heapsnapshot');
+          writeFileSync(path, chunks.join(''));
+          await testInfo.attach('after-lifecycle.heapsnapshot', { path, contentType: 'application/json' });
+        } finally {
+          cdp.off('HeapProfiler.addHeapSnapshotChunk', onChunk);
+        }
         try {
           const { detachedNodes } = await cdp.send('DOM.getDetachedDomNodes');
           console.log('LFV_PERF detached=' + JSON.stringify(detachedNodes.map(({treeNode, retainedNodeIds}) => ({

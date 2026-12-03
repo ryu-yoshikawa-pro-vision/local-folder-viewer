@@ -411,7 +411,7 @@ async function hydrateDeferredImages(tab) {
   tab.pendingImageLoads = [];
   tab.deferImageLoading = false;
   for (const load of pending) {
-    if (tab.disposed || tab.epoch !== workspaceEpoch) break;
+    if (tab.disposed || tab.epoch !== workspaceEpoch || tab.renderController?.signal.aborted) break;
     await load();
   }
 }
@@ -2274,7 +2274,8 @@ async function renderEditableTabView(tab) {
   const byteLen = updateTabByteLength(tab);
   const limit =
     tab.kind === 'markdown' ? MAX_MARKDOWN_BYTES : tab.kind === 'tabular' ? MAX_TABLE_BYTES : MAX_TEXT_BYTES;
-  if (byteLen > limit || (openTabs.includes(tab) && retainedTabBytes() > MAX_TAB_BYTES)) {
+  const retainedWithoutOwnImages = openTabs.includes(tab) ? retainedTabBytes() - (tab.imageBytes || 0) : 0;
+  if (byteLen > limit || retainedWithoutOwnImages > MAX_TAB_BYTES) {
     tab.previewSuppressed = true;
     tab.tabularStats = null;
     releaseTabImages(tab);
@@ -3088,7 +3089,6 @@ async function createTab(entry, options = {}) {
 async function loadTab(entry, options = {}) {
   const epochAtStart = workspaceEpoch;
   const workspaceSignalAtStart = AbortSignal.any([
-    workspaceAbortController.signal,
     workspaceContentController.signal,
     openController.signal,
     ...(tabMode === 'single' || options.deferImageLoading ? [selectionController.signal] : []),

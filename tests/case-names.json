@@ -80,5 +80,6 @@
   "tree_focus_during_rebuild",
   "nested_tree_expansion_yields",
   "full_csv_performance",
-  "memory_lifecycle"
+  "memory_lifecycle",
+  "image_reload_aggregate_limit"
 ]

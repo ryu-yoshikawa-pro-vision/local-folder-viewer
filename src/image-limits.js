@@ -246,8 +246,13 @@ export function rasterImagePixels(bytes, ext) {
   if (!(bytes instanceof Uint8Array) || bytes.length < 2) return null;
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   const has = (offset, length) => offset >= 0 && offset + length <= bytes.length;
-  const matches = (offset, ascii) =>
-    has(offset, ascii.length) && [...ascii].every((ch, i) => bytes[offset + i] === ch.charCodeAt(0));
+  const matches = (offset, ascii) => {
+    if (!has(offset, ascii.length)) return false;
+    for (let i = 0; i < ascii.length; i++) {
+      if (bytes[offset + i] !== ascii.charCodeAt(i)) return false;
+    }
+    return true;
+  };
   if (ext === 'svg') return svgPixels(bytes);
   if (ext === 'avif') return avifPixels(bytes, view, matches);
   if (ext === 'png') return pngPixels(bytes, view, matches);
