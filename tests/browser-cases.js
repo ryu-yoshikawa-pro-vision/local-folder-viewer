@@ -1382,6 +1382,7 @@ const regressionCases = {
     );
     const a = getActiveTab();
     t.assert(a.blobUrls.size === 1 && totalReservedImagePixels === 4, 'memory image fixture not loaded');
+    t.assert(window.DOMPurify.removed.length === 0, 'sanitizer retained diagnostic DOM');
     await openFile('b.csv');
     await openFile('a.md');
     t.edit(a, content + '\nnew');
@@ -1396,7 +1397,8 @@ const regressionCases = {
       tabPanelsEl.children.length === 0 &&
         availablePreviewElements(null) === MAX_PREVIEW_ELEMENTS &&
         totalReservedImagePixels === 0 &&
-        pendingReadBytes === 0,
+        pendingReadBytes === 0 &&
+        window.DOMPurify.removed.length === 0,
       'lifecycle resources retained',
     );
   },

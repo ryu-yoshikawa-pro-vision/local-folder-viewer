@@ -7,6 +7,7 @@ interface Window {
     ): { type: string; raw: string; text?: string; depth?: number }[];
   };
   DOMPurify?: {
+    removed?: unknown[];
     sanitize(
       text: string,
       options: {
