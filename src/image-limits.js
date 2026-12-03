@@ -224,7 +224,8 @@ function svgPixels(bytes) {
   const ids = new Map();
   const uses = [];
   const gradients = [];
-  const geometryLength = (el) => (el.getAttribute('d')?.length || 0) + (el.getAttribute('points')?.length || 0);
+  const geometryLength = (el) =>
+    (el.getAttribute('d')?.length || 0) + (el.getAttribute('points')?.length || 0);
   let expandedGeometry = 0;
   const safeStyle =
     /^(fill|fill-opacity|fill-rule|stroke|stroke-width|stroke-opacity|stroke-linecap|stroke-linejoin|stroke-miterlimit|stroke-dasharray|stroke-dashoffset|opacity|color|stop-color|stop-opacity|font-family|font-size|font-weight|font-style|text-anchor|display|visibility)$/i;
@@ -276,7 +277,12 @@ function svgPixels(bytes) {
     let current = gradient;
     while (current.hasAttribute('href') || current.hasAttributeNS('http://www.w3.org/1999/xlink', 'href')) {
       current = localTarget(current);
-      if (!current || !['linearGradient', 'radialGradient'].includes(current.localName) || seen.has(current) || seen.size >= 64)
+      if (
+        !current ||
+        !['linearGradient', 'radialGradient'].includes(current.localName) ||
+        seen.has(current) ||
+        seen.size >= 64
+      )
         return null;
       seen.add(current);
     }

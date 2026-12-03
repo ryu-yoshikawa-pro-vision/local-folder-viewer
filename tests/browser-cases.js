@@ -1278,7 +1278,13 @@ const regressionCases = {
     for (const input of [
       svg('width="20" height="10"', '<g id="p"><use href="#p"/></g>'),
       svg('width="20" height="10"', '<linearGradient id="a" href="#b"/><linearGradient id="b" href="#a"/>'),
-      svg('width="300" height="300"', '<defs><path id="p" d="M0 0 ' + 'L100 100 '.repeat(1000) + '"/></defs>' + '<use href="#p"/>'.repeat(500)),
+      svg(
+        'width="300" height="300"',
+        '<defs><path id="p" d="M0 0 ' +
+          'L100 100 '.repeat(1000) +
+          '"/></defs>' +
+          '<use href="#p"/>'.repeat(500),
+      ),
       svg('width="20" height="10"', '<filter id="f"><feGaussianBlur stdDeviation="100"/></filter>'),
       svg('width="20" height="10" style="width:100000px"'),
       svg('width="20" height="10"', '<style>svg { width: 100000px }</style>'),

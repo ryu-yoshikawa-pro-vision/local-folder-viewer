@@ -69,7 +69,9 @@ for (const name of cases) {
         const values = Object.fromEntries(metrics.map(({ name, value }) => [name, value]));
         const fields = ['ScriptDuration', 'LayoutDuration', 'RecalcStyleDuration', 'TaskDuration'];
         if (previous) {
-          const delta = Object.fromEntries(fields.map((field) => [field, Math.round((values[field] - previous[field]) * 1000)]));
+          const delta = Object.fromEntries(
+            fields.map((field) => [field, Math.round((values[field] - previous[field]) * 1000)]),
+          );
           console.log('LFV_PERF full-csv-cdp=' + label + ' ' + JSON.stringify(delta));
         }
         previous = values;
