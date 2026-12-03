@@ -1851,6 +1851,7 @@ async function attachMarkdownImage(tab, entry, img, src, isCurrent) {
     img.replaceWith(document.createTextNode(`[非対応の画像: ${img.alt || src}]`));
     return;
   }
+  let hasLoadSlot = false;
   try {
     if (imgEntry.size != null) assertSize(imgEntry.size, MAX_FILE_BYTES, '画像サイズ');
     if (tab.blobUrls.has(imgEntry.path)) {
@@ -1873,6 +1874,14 @@ async function attachMarkdownImage(tab, entry, img, src, isCurrent) {
       return;
     }
     const imageSignal = tab.pendingOpen ? tab.workspaceSignal : tab.renderController?.signal;
+    // Deferred images share the same concurrency limit as tab creation.
+    while (activeLoads >= MAX_PENDING_LOADS) {
+      await waitForLoadCapacity(() => activeLoads < MAX_PENDING_LOADS, imageSignal);
+      if (!isCurrent()) return;
+    }
+    if (!isCurrent()) return;
+    activeLoads++;
+    hasLoadSlot = true;
     const file = imgEntry.fileHandle ? await imgEntry.fileHandle.getFile() : null;
     if (!isCurrent()) return;
     const reservation = file?.size ?? imgEntry.size ?? MAX_FILE_BYTES;
@@ -1910,6 +1919,11 @@ async function attachMarkdownImage(tab, entry, img, src, isCurrent) {
   } catch (err) {
     if (isCurrent() && img.parentNode)
       img.replaceWith(document.createTextNode(`[画像を表示できません: ${img.alt || src} (${err.message})]`));
+  } finally {
+    if (hasLoadSlot) {
+      activeLoads--;
+      notifyLoadCapacity();
+    }
   }
 }
 
@@ -2843,6 +2857,7 @@ async function exitEditMode(tab) {
   try {
     if (
       tab.previewText !== tab.draftText ||
+      tab.renderController?.signal.aborted ||
       tab.previewSuppressed ||
       tab.previewBudgetFallback ||
       retainedTabBytes() > MAX_TAB_BYTES
@@ -3238,7 +3253,7 @@ async function createTab(entry, options = {}) {
     ...(options.signal ? [options.signal] : []),
   ]);
   // Only the newest single-mode selection waits; superseded waiters abort.
-  if (single && activeLoads >= MAX_PENDING_LOADS)
+  while (single && activeLoads >= MAX_PENDING_LOADS)
     await waitForLoadCapacity(() => activeLoads < MAX_PENDING_LOADS, signal);
   if (activeLoads >= MAX_PENDING_LOADS) throw new Error('同時読み込みの上限に達しています。');
   signal.throwIfAborted();
@@ -3461,6 +3476,8 @@ async function openFile(relPath, targetHash = '') {
       tab.pendingOpen = false;
       tabPanelsEl.appendChild(tab.panelEl);
       openTabs.push(tab);
+      // The tab is committed; image hydration must not reserve a second tab slot.
+      pendingOpenPromises.delete(relPath);
       if (selection === selectionGeneration || !getActiveTab())
         activateTab(tab.id, { targetHash, preserveScroll: false });
       else syncWorkspaceChrome();

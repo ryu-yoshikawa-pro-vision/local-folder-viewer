@@ -880,6 +880,128 @@ const regressionCases = {
     await exitEditMode(tab);
     t.assert(tab.headings[0] === heading, 'unchanged Markdown was rendered again');
   },
+  csv_edit_undo_restores_append: async () => {
+    const text = ['header,value', ...Array(1300).fill('a,b')].join('\n');
+    await t.ws([t.entry('a.csv', text)]);
+    const tab = getActiveTab();
+    t.edit(tab, text + 'x');
+    t.edit(tab, text);
+    await exitEditMode(tab);
+    const table = tab.renderedWrapEl.querySelector('table');
+    const before = table.tBodies[0].rows.length;
+    const more = tab.renderedWrapEl.querySelector('.csv-more-bar button');
+    more.click();
+    await t.until(() => table.tBodies[0].rows.length > before);
+    t.assert(
+      table.tBodies[0].rows.length === 1300 && !tab.renderedWrapEl.querySelector('.csv-more-bar'),
+      'undo disabled CSV append',
+    );
+  },
+  committed_image_tab_capacity_and_reopen: async () => {
+    const started = t.gate();
+    const release = t.gate();
+    const svg = '<svg xmlns="http://www.w3.org/2000/svg" width="2" height="2"/>';
+    const fillers = Array.from({ length: MAX_TABS - 3 }, (_, i) => 'file-' + i + '.txt');
+    let reads = 0;
+    await t.ws(
+      [
+        t.entry('a.txt', 'a'),
+        ...fillers.map((name) => t.entry(name, 'x')),
+        t.entry('image.md', '![pixel](pixel.svg)'),
+        t.entry('z.txt', 'z'),
+        {
+          rawPath: 'root/pixel.svg',
+          size: t.bytes(svg).length,
+          loadBytes: async () => {
+            if (++reads === 1) {
+              started.resolve();
+              await release.promise;
+            }
+            return t.bytes(svg);
+          },
+        },
+      ],
+      { preferredRelPath: 'a.txt' },
+    );
+    for (const name of fillers) await openFile(name);
+    const pending = openFile('image.md');
+    try {
+      await started.promise;
+      const old = findTabByPath('image.md');
+      t.assert(openTabs.length === MAX_TABS - 1 && old, 'image tab not committed');
+      await openFile('z.txt');
+      t.assert(openTabs.length === MAX_TABS && findTabByPath('z.txt'), 'committed tab counted twice');
+      await closeTab(old.id);
+      await openFile('image.md');
+      const replacement = findTabByPath('image.md');
+      t.assert(
+        replacement && replacement !== old && replacement.blobUrls.has('pixel.svg') && reads === 2,
+        'closed image tab could not reopen during stale read',
+      );
+      t.assert(openTabs.length === MAX_TABS, 'reopened tab count incorrect');
+    } finally {
+      release.resolve();
+      await pending;
+    }
+    t.assert(
+      activeLoads === 0 && pendingReadBytes === 0 && pendingOpenPromises.size === 0,
+      'image tab retained loading state',
+    );
+  },
+  markdown_image_concurrency: async () => {
+    const gates = Array.from({ length: MAX_PENDING_LOADS + 2 }, () => t.gate());
+    const names = gates.map((_, i) => 'doc-' + i + '.md');
+    const svg = '<svg xmlns="http://www.w3.org/2000/svg" width="2" height="2"/>';
+    let reads = 0;
+    let inFlight = 0;
+    let peak = 0;
+    await t.ws([
+      ...names.map((name) => t.entry(name, '# Original')),
+      {
+        rawPath: 'root/pixel.svg',
+        size: t.bytes(svg).length,
+        loadBytes: async () => {
+          const gate = gates[reads++];
+          inFlight++;
+          peak = Math.max(peak, inFlight);
+          try {
+            await gate.promise;
+            return t.bytes(svg);
+          } finally {
+            inFlight--;
+          }
+        },
+      },
+    ]);
+    for (const name of names) await openFile(name);
+    const tabs = names.map((name) => findTabByPath(name));
+    const renders = tabs.map((tab) => {
+      t.edit(tab, '![pixel](pixel.svg)');
+      return exitEditMode(tab);
+    });
+    try {
+      await t.until(() => reads >= MAX_PENDING_LOADS && loadCapacityWaiters.size === 2);
+      t.assert(reads === MAX_PENDING_LOADS, 'image concurrency limit exceeded');
+      const cancelled = tabs[tabs.length - 1];
+      t.edit(cancelled, '# Original');
+      await exitEditMode(cancelled);
+      await t.until(() => loadCapacityWaiters.size === 1);
+      gates[0].resolve();
+      await t.until(() => reads === MAX_PENDING_LOADS + 1);
+      t.assert(peak === MAX_PENDING_LOADS, 'queued image exceeded concurrency limit');
+    } finally {
+      for (const gate of gates) gate.resolve();
+      await Promise.all(renders);
+    }
+    t.assert(
+      reads === MAX_PENDING_LOADS + 1 &&
+        activeLoads === 0 &&
+        pendingReadBytes === 0 &&
+        loadCapacityWaiters.size === 0,
+      'image concurrency slot leaked or cancelled read started',
+    );
+    t.assert(tabs[tabs.length - 1].blobUrls.size === 0, 'cancelled image retained URL');
+  },
   csv_cancelled_append: async () => {
     const text = Array(1000).fill(Array(100).fill('cell').join(',')).join('\n');
     await t.ws([t.entry('a.csv', text)]);

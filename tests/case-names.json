@@ -91,5 +91,8 @@
   "reload_closed_tab_cancels",
   "image_waits_for_read_capacity",
   "aggregate_preview_performance",
-  "csv_cancelled_append"
+  "csv_cancelled_append",
+  "csv_edit_undo_restores_append",
+  "committed_image_tab_capacity_and_reopen",
+  "markdown_image_concurrency"
 ]
