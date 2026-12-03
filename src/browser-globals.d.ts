@@ -101,6 +101,14 @@ interface TabRecord {
   lastActiveTick: number;
   mirrorTimer: number | null;
   disposed: boolean;
+  pendingOpen?: boolean;
+  openGeneration?: number;
+  openMode?: 'single' | 'multi';
+  selectionGeneration?: number;
+  workspaceSignal?: AbortSignal;
+  deferImageLoading?: boolean;
+  pendingImageLoads?: (() => void | Promise<void>)[];
+  editableHeadingCache?: { text: string; headings: { text: string; level: number; offset: number }[] } | null;
   savedBytes?: Uint8Array;
   encoding?: string;
   mixedEol?: boolean;

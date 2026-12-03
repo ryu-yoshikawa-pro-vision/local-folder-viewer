@@ -1896,7 +1896,7 @@ async function renderMarkdownBodyInto(tab, entry, text, container, isCurrent) {
   // 5. Intercept links (external -> _blank, #hash -> scoped smooth scroll, relative -> openFile)
   let linkWorkStart = performance.now();
   let linkIndex = 0;
-  for (const a of article.querySelectorAll('a[href]')) {
+  for (const a of /** @type {NodeListOf<HTMLAnchorElement>} */ (article.querySelectorAll('a[href]'))) {
     const href = a.getAttribute('href');
     if (!href) continue;
     a.removeAttribute('href');
@@ -2316,22 +2316,20 @@ function attachTextareaEditorShortcuts(textarea, ext, onModified) {
 }
 
 function scheduleLiveDomMirrorUpdate(tab) {
-  if (tab.mirrorTimer) {
-    clearTimeout(tab.mirrorTimer);
-  }
+  if (tab.mirrorTimer) clearTimeout(tab.mirrorTimer);
   tab.mirrorTimer = setTimeout(async () => {
     tab.mirrorTimer = null;
     if (tab.disposed) return;
+    let rendered = false;
     try {
-      const rendered = await renderEditableTabView(tab);
+      rendered = await renderEditableTabView(tab);
       if (!rendered || tab.disposed) return;
       setTabPanelFocus(tab, tab.id === activeTabId);
     } catch (err) {
       if (!tab.disposed) showNotice(`プレビューを更新できません: ${err.message}`);
     }
-    if (tab.id === activeTabId && tab.kind === 'markdown') {
+    if (rendered && !tab.disposed && tab.id === activeTabId && tab.kind === 'markdown')
       buildTocAndScrollSpy(tab);
-    }
   }, 400);
 }
 
@@ -2788,13 +2786,17 @@ async function createTab(entry, options = {}) {
 
 async function loadTab(entry, options = {}) {
   const epochAtStart = workspaceEpoch;
+  const workspaceSignalAtStart = workspaceAbortController.signal;
+  const openGenerationAtStart = openGeneration;
+  const selectionGenerationAtStart = selectionGeneration;
+  const openModeAtStart = tabMode;
   if (entry.size != null) assertSize(entry.size, MAX_FILE_BYTES, 'ファイルサイズ');
   const metadataOnly = BINARY_EXTS.has(entry.ext) && (entry.fileHandle || entry.metadataOnly);
   const bytes = metadataOnly ? null : await entry.loadBytes();
   const byteLength =
     bytes?.byteLength ?? (entry.fileHandle ? (await entry.fileHandle.getFile()).size : entry.size);
   assertSize(byteLength, MAX_FILE_BYTES, 'ファイルサイズ');
-  if (epochAtStart !== workspaceEpoch) return null;
+  if (epochAtStart !== workspaceEpoch || workspaceSignalAtStart.aborted) return null;
 
   const tabId = `t${nextTabNumericId++}`;
   const fullPath = getFullDisplayPath(entry.path);
@@ -2847,10 +2849,10 @@ async function loadTab(entry, options = {}) {
     mirrorTimer: null,
     disposed: false,
     pendingOpen: true,
-    openGeneration,
-    openMode: tabMode,
-    selectionGeneration,
-    workspaceSignal: workspaceAbortController.signal,
+    openGeneration: openGenerationAtStart,
+    openMode: openModeAtStart,
+    selectionGeneration: selectionGenerationAtStart,
+    workspaceSignal: workspaceSignalAtStart,
     deferImageLoading: Boolean(options.deferImageLoading),
     pendingImageLoads: [],
   };
