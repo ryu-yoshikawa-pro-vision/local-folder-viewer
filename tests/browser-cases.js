@@ -676,6 +676,7 @@ const regressionCases = {
       const loaded = performance.now();
       const first = fileTreeEl.querySelector('[data-file-path="file-00000.txt"]');
       t.assert(fileTreeEl.querySelectorAll('.tree-file-btn').length === count, 'tree entry count mismatch');
+      t.assert(getComputedStyle(first).contentVisibility === 'auto', 'off-screen tree row rendering is not deferred');
       await openFile('file-00001.txt');
       const switched = performance.now();
       t.assert(fileTreeEl.querySelector('[data-file-path="file-00000.txt"]') === first, 'tree rebuilt');
@@ -734,7 +735,10 @@ const regressionCases = {
     await new Promise((resolve) => setTimeout(resolve, 0));
     t.assert(!complete, 'wide table was built in one task');
     await pending;
+    const table = getActiveTab().renderedWrapEl.querySelector('table');
     t.assert(getActiveTab().renderedWrapEl.querySelectorAll('td,th').length === 100000, 'table incomplete');
+    t.assert(table.classList.contains('csv-table-fixed') && getComputedStyle(table).tableLayout === 'fixed',
+      'large CSV did not use fixed table layout');
   },
   unchanged_preview_reused: async () => {
     await t.ws([t.entry('README.md', '# Heading\n\nBody')]);
@@ -753,6 +757,7 @@ const regressionCases = {
     t.assert(more && more.tabIndex === 0, 'active CSV control not focusable');
     await openFile('b.txt');
     t.assert(tab.panelEl.getBoundingClientRect().width === width, 'inactive table width changed');
+    t.assert(getComputedStyle(tab.panelEl).contain.includes('layout'), 'inactive panel layout containment missing');
     t.assert(more.tabIndex === -1 && document.body.innerText.includes('a'), 'inactive CSV focus or DOM lost');
     await openFile('a.csv');
     t.assert(
@@ -769,6 +774,113 @@ const regressionCases = {
     t.assert(!(await t.ws(entries)), 'generated directories bypassed tree limit');
     t.assert(getActiveTab() === previous && workspaceFiles.has('old.txt'), 'workspace was discarded');
   },
+  inactive_scroll_focus: async () => {
+    const header = Array.from({ length: 40 }, (_, i) => 'column-' + i).join(',');
+    const row = Array(40).fill('value').join(',');
+    await t.ws([t.entry('wide.csv', header + '\n' + row), t.entry('other.txt', 'other')]);
+    const tab = getActiveTab();
+    await openFile('other.txt');
+    const scroll = tab.renderedWrapEl.querySelector('.csv-table-wrap');
+    t.assert(scroll && scroll.tabIndex === -1, 'inactive CSV scroller remains focusable');
+    const sentinel = document.createElement('button');
+    sentinel.type = 'button';
+    sentinel.textContent = 'keyboard test sentinel';
+    sentinel.tabIndex = 0;
+    scroll.parentNode.insertBefore(sentinel, scroll);
+    window.__lfvFocusTest = { sentinel, scroll };
+  },
+  toc_cache_reuse: async () => {
+    await t.ws([t.entry('README.md', '# One\n\n## Two')]);
+    const tab = getActiveTab();
+    enterEditMode(tab);
+    tab.editableHeadingCache = null;
+    const original = window.marked.lexer;
+    let calls = 0;
+    window.marked.lexer = (...args) => {
+      calls++;
+      return original.apply(window.marked, args);
+    };
+    try {
+      buildTocAndScrollSpy(tab);
+      buildTocAndScrollSpy(tab);
+    } finally {
+      window.marked.lexer = original;
+    }
+    t.assert(calls === 1, 'expected one heading parse, got ' + calls);
+  },
+  markdown_render_yields: async () => {
+    await t.ws([t.entry('README.md', '# Small')]);
+    const tab = getActiveTab();
+    tab.draftText = '# Heading\n\n'.repeat(20000);
+    tab.editableHeadingCache = null;
+    const original = window.marked.parse;
+    let parseReturned = false;
+    let yieldedBeforeRenderCompleted = false;
+    let renderCompleted = false;
+    window.marked.parse = (...args) => {
+      const result = original.apply(window.marked, args);
+      parseReturned = true;
+      setTimeout(() => {
+        if (parseReturned && !renderCompleted) yieldedBeforeRenderCompleted = true;
+      }, 0);
+      return result;
+    };
+    try {
+      await renderEditableTabView(tab);
+      renderCompleted = true;
+    } finally {
+      window.marked.parse = original;
+    }
+    t.assert(yieldedBeforeRenderCompleted, 'Markdown DOM processing did not yield after parsing');
+  },
+  image_error_releases_reservation: async () => {
+    const broken = new Uint8Array(24);
+    broken.set([0x89, 0x50, 0x4e, 0x47], 0);
+    broken.set([0x49, 0x48, 0x44, 0x52], 12);
+    const view = new DataView(broken.buffer);
+    view.setUint32(16, 1);
+    view.setUint32(20, 1);
+    await t.ws([
+      t.entry('README.md', '![broken](broken.png)'),
+      { rawPath: 'root/broken.png', loadBytes: async () => broken },
+    ]);
+    const tab = getActiveTab();
+    await t.until(() => tab.blobUrls.size === 0 && tab.imageBytes === 0);
+    t.assert(!imagePixelReservations.has(tab) && totalReservedImagePixels === 0,
+      'failed image retained reservation');
+  },
+  image_reload_reservation: async () => {
+    const pixel = Uint8Array.from(
+      atob('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+Wk3sAAAAASUVORK5CYII='),
+      (c) => c.charCodeAt(0),
+    );
+    const file = t.file(pixel, { name: 'pixel.png' });
+    await t.ws([file.entry], { writable: true });
+    const oldTab = getActiveTab();
+    await t.until(() => oldTab.bodyEl.querySelector('img')?.naturalWidth === 1);
+    t.assert(totalReservedImagePixels === 1, 'initial image reservation incorrect');
+    await reloadTab(oldTab);
+    const replacement = getActiveTab();
+    await t.until(() => replacement.bodyEl.querySelector('img')?.naturalWidth === 1);
+    t.assert(totalReservedImagePixels === 1 && imagePixelReservations.size === 1,
+      'reload double-counted image pixels');
+  },
+  resource_lifecycle: async () => {
+    const pixel = Uint8Array.from(
+      atob('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+Wk3sAAAAASUVORK5CYII='),
+      (c) => c.charCodeAt(0),
+    );
+    const entries = Array.from({ length: 20 }, (_, i) => t.entry('doc-' + i + '.md', '![pixel](pixel.png)'));
+    entries.push({ rawPath: 'root/pixel.png', loadBytes: async () => pixel });
+    await t.ws(entries);
+    for (let i = 0; i < 20; i++) {
+      const tab = await createTab(workspaceFiles.get('doc-' + i + '.md'));
+      await t.until(() => tab.blobUrls.size === 1 && tab.panelEl.querySelector('img')?.naturalWidth === 1);
+      revokeTabResources(tab);
+      t.assert(totalReservedImagePixels === 0 && imagePixelReservations.size === 0,
+        'image reservation leaked after close');
+    }
+  },
   performance_profile: async () => {
     const frames = () =>
       new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
@@ -779,9 +891,15 @@ const regressionCases = {
     observer.observe({ type: 'longtask', buffered: false });
     const measure = async (name, action) => {
       const start = performance.now();
+      const taskStart = longTasks.length;
       await action();
       await frames();
-      console.log(`LFV_PERF operation=${name} elapsed=${(performance.now() - start).toFixed(1)}ms`);
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      const elapsed = performance.now() - start;
+      const tasks = longTasks.slice(taskStart);
+      console.log('LFV_PERF operation=' + name + ' elapsed=' + elapsed.toFixed(1) +
+        'ms longtasks=' + tasks.length + ' max=' + Math.max(0, ...tasks).toFixed(1) + 'ms');
+      return elapsed;
     };
     try {
       const markdown = '# Heading\n\nParagraph **bold** [link](a.txt)\n\n'.repeat(1000);
@@ -789,8 +907,10 @@ const regressionCases = {
       await measure('markdown-render', () =>
         t.ws([t.entry('a.md', markdown), t.entry('b.csv', csv), t.entry('a.txt', 'sample')]),
       );
-      await measure('csv-render', () => openFile('b.csv'));
-      await measure('multi-tab-switch', () => openFile('a.md'));
+      const csvMs = await measure('csv-render', () => openFile('b.csv'));
+      t.assert(csvMs < 1500, 'CSV render exceeded 1500ms: ' + csvMs.toFixed(1) + 'ms');
+      const switchMs = await measure('multi-tab-switch', () => openFile('a.md'));
+      t.assert(switchMs < 500, 'tab switch exceeded 500ms: ' + switchMs.toFixed(1) + 'ms');
       await measure('markdown-scroll', () => {
         mainScrollEl.scrollTop = mainScrollEl.scrollHeight;
       });
@@ -808,7 +928,9 @@ const regressionCases = {
         tabPanelsEl.children.length === 0 && availablePreviewElements(null) === MAX_PREVIEW_ELEMENTS,
         'closed previews retained',
       );
-      console.log(`LFV_PERF longtasks=${longTasks.length} max=${Math.max(0, ...longTasks).toFixed(1)}ms`);
+      const maxLongTask = Math.max(0, ...longTasks);
+      t.assert(maxLongTask < 750, 'long task exceeded 750ms: ' + maxLongTask.toFixed(1) + 'ms');
+      console.log('LFV_PERF longtasks=' + longTasks.length + ' max=' + maxLongTask.toFixed(1) + 'ms');
     } finally {
       observer.disconnect();
     }
