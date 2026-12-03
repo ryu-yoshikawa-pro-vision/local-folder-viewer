@@ -29,6 +29,7 @@ for (const name of cases) {
     const cdp = ['performance_profile', 'memory_lifecycle'].includes(name)
       ? await page.context().newCDPSession(page)
       : null;
+    let initialNodes;
     const logMemory = async (label) => {
       if (!cdp) return;
       await cdp.send('HeapProfiler.collectGarbage');
@@ -51,6 +52,11 @@ for (const name of cases) {
         names.filter((name) => values[name] !== undefined).map((name) => [name, values[name]]),
       );
       const connectedElements = await page.evaluate(() => document.querySelectorAll('*').length);
+      if (label === 'before') initialNodes = values.Nodes;
+      else if (name === 'memory_lifecycle' && strict) {
+        // GC'd native node count may vary slightly with Chromium internals; catch substantial retained previews.
+        expect(values.Nodes - initialNodes).toBeLessThan(500);
+      }
       console.log('LFV_PERF metrics=' + label + ' ' + JSON.stringify({ ...snapshot, connectedElements }));
     };
     if (cdp) await cdp.send('Performance.enable');
@@ -62,6 +68,16 @@ for (const name of cases) {
         await window.__lfvRegression[caseName]();
       }, name);
     await runCase();
+    if (name === 'inactive_table_width_and_focus') {
+      // Leave the CSV inactive and check that its unique text is still exposed to Chromium AX.
+      const ax = await page.context().newCDPSession(page);
+      try {
+        const { nodes } = await ax.send('Accessibility.getFullAXTree');
+        expect(nodes.some((node) => !node.ignored && node.name?.value === 'CSV_SENTINEL_8472')).toBeTruthy();
+      } finally {
+        await ax.detach();
+      }
+    }
     if (name === 'inactive_scroll_focus') {
       await page.evaluate(() => window.__lfvFocusTest.sentinel.focus());
       await page.keyboard.press('Tab');

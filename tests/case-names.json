@@ -88,5 +88,7 @@
   "cancelled_mounted_image_read",
   "csv_long_header_wrap",
   "edit_exit_parser_failure",
-  "reload_closed_tab_cancels"
+  "reload_closed_tab_cancels",
+  "image_waits_for_read_capacity",
+  "aggregate_preview_performance"
 ]

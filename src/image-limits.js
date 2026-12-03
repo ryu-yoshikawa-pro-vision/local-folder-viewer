@@ -326,6 +326,7 @@ export function rasterImagePixels(bytes, ext) {
     let max = 0;
     const directoryEnd = 6 + count * 16;
     const inspected = new Map();
+    let inspectedBytes = 0;
     for (let i = 0; i < count; i++) {
       const pos = 6 + i * 16;
       const width = bytes[pos] || 256;
@@ -336,6 +337,8 @@ export function rasterImagePixels(bytes, ext) {
       const key = offset + ':' + size;
       let dimensions = inspected.get(key);
       if (!dimensions) {
+        inspectedBytes += size;
+        if (inspectedBytes > bytes.length - directoryEnd) return null;
         const payload = bytes.subarray(offset, offset + size);
         const dib = new DataView(payload.buffer, payload.byteOffset, payload.byteLength);
         if (size >= 24 && matches(offset + 1, 'PNG') && bytes[offset] === 0x89) {

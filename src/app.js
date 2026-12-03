@@ -902,6 +902,34 @@ const treeFileButtons = new Map();
 const treeDirButtons = new Map();
 let previousTreePaths = new Set();
 
+function makeTreeDirectory(dir, depth, isOpen) {
+  const group = document.createElement('div');
+  const btn = document.createElement('button');
+  btn.type = 'button';
+  btn.className = 'tree-dir-btn';
+  btn.dataset.dirKey = dir.key;
+  btn.setAttribute('aria-expanded', String(isOpen));
+  btn.style.paddingLeft = `${14 + depth * 14}px`;
+  btn.innerHTML = `${isOpen ? ICON_CHEVRON_D : ICON_CHEVRON_R}${iconSvg(isOpen ? 'folder' : 'folderClosed', 'tree-icon')}<span class="tree-name"></span>`;
+  btn.querySelector('.tree-name').textContent = dir.name;
+  treeDirButtons.set(dir.key, btn);
+  group.appendChild(btn);
+  return group;
+}
+
+function makeTreeFile(file, depth, activePath, openTabByPath) {
+  const btn = document.createElement('button');
+  btn.type = 'button';
+  btn.className = 'tree-file-btn';
+  btn.dataset.filePath = file.path;
+  btn.style.paddingLeft = `${14 + depth * 14 + 20}px`;
+  btn.innerHTML = `${getFileIconSvg(file.ext)}<span class="tree-name"></span>`;
+  btn.querySelector('.tree-name').textContent = file.name;
+  updateTreeFileState(btn, activePath, openTabByPath);
+  treeFileButtons.set(file.path, btn);
+  return btn;
+}
+
 function buildTreeDom(
   node,
   depth,
@@ -910,46 +938,17 @@ function buildTreeDom(
   openTabByPath = new Map(openTabs.map((t) => [t.path, t])),
 ) {
   const frag = document.createDocumentFragment();
-
   for (const dir of node.dirs.values()) {
     const isOpen = forceExpand || expandedDirs.has(dir.key);
-    const group = document.createElement('div');
-
-    const btn = document.createElement('button');
-    btn.type = 'button';
-    btn.className = 'tree-dir-btn';
-    btn.dataset.dirKey = dir.key;
-    btn.setAttribute('aria-expanded', String(isOpen));
-    btn.style.paddingLeft = `${14 + depth * 14}px`;
-    btn.innerHTML = `${isOpen ? ICON_CHEVRON_D : ICON_CHEVRON_R}${iconSvg(isOpen ? 'folder' : 'folderClosed', 'tree-icon')}<span class="tree-name"></span>`;
-    btn.querySelector('.tree-name').textContent = dir.name;
-    treeDirButtons.set(dir.key, btn);
-    group.appendChild(btn);
-
-    if (isOpen) {
-      group.appendChild(buildTreeDom(dir, depth + 1, forceExpand, activePath, openTabByPath));
-    }
+    const group = makeTreeDirectory(dir, depth, isOpen);
+    if (isOpen) group.appendChild(buildTreeDom(dir, depth + 1, forceExpand, activePath, openTabByPath));
     frag.appendChild(group);
   }
-
-  for (const file of node.files) {
-    const btn = document.createElement('button');
-    btn.type = 'button';
-    btn.className = 'tree-file-btn';
-    btn.dataset.filePath = file.path;
-    btn.style.paddingLeft = `${14 + depth * 14 + 20}px`;
-    btn.innerHTML = `${getFileIconSvg(file.ext)}<span class="tree-name"></span>`;
-    btn.querySelector('.tree-name').textContent = file.name;
-    updateTreeFileState(btn, activePath, openTabByPath);
-    treeFileButtons.set(file.path, btn);
-
-    frag.appendChild(btn);
-  }
-
+  for (const file of node.files) frag.appendChild(makeTreeFile(file, depth, activePath, openTabByPath));
   return frag;
 }
 
-async function buildTreeDomChunked(node, depth, forceExpand, activePath, openTabByPath, generation) {
+async function buildTreeDomChunked(node, depth, forceExpand, activePath, openTabByPath, generation, destination = fileTreeEl) {
   const fragment = document.createDocumentFragment();
   const stack = [{ node, depth, parent: fragment }];
   let created = 0;
@@ -960,17 +959,7 @@ async function buildTreeDomChunked(node, depth, forceExpand, activePath, openTab
     const childTasks = [];
     for (const dir of task.node.dirs.values()) {
       const isOpen = forceExpand || expandedDirs.has(dir.key);
-      const group = document.createElement('div');
-      const btn = document.createElement('button');
-      btn.type = 'button';
-      btn.className = 'tree-dir-btn';
-      btn.dataset.dirKey = dir.key;
-      btn.setAttribute('aria-expanded', String(isOpen));
-      btn.style.paddingLeft = `${14 + task.depth * 14}px`;
-      btn.innerHTML = `${isOpen ? ICON_CHEVRON_D : ICON_CHEVRON_R}${iconSvg(isOpen ? 'folder' : 'folderClosed', 'tree-icon')}<span class="tree-name"></span>`;
-      btn.querySelector('.tree-name').textContent = dir.name;
-      treeDirButtons.set(dir.key, btn);
-      group.appendChild(btn);
+      const group = makeTreeDirectory(dir, task.depth, isOpen);
       task.parent.appendChild(group);
       if (isOpen) childTasks.push({ node: dir, depth: task.depth + 1, parent: group });
       created++;
@@ -981,16 +970,7 @@ async function buildTreeDomChunked(node, depth, forceExpand, activePath, openTab
       }
     }
     for (const file of task.node.files) {
-      const btn = document.createElement('button');
-      btn.type = 'button';
-      btn.className = 'tree-file-btn';
-      btn.dataset.filePath = file.path;
-      btn.style.paddingLeft = `${14 + task.depth * 14 + 20}px`;
-      btn.innerHTML = `${getFileIconSvg(file.ext)}<span class="tree-name"></span>`;
-      btn.querySelector('.tree-name').textContent = file.name;
-      updateTreeFileState(btn, activePath, openTabByPath);
-      treeFileButtons.set(file.path, btn);
-      task.parent.appendChild(btn);
+      task.parent.appendChild(makeTreeFile(file, task.depth, activePath, openTabByPath));
       created++;
       if (created % 512 === 0 || performance.now() - chunkStart >= 12) {
         await new Promise((resolve) => setTimeout(resolve, 0));
@@ -1001,7 +981,7 @@ async function buildTreeDomChunked(node, depth, forceExpand, activePath, openTab
     for (let i = childTasks.length - 1; i >= 0; i--) stack.push(childTasks[i]);
   }
   if (generation !== treeRenderGeneration) return false;
-  fileTreeEl.appendChild(fragment);
+  destination.appendChild(fragment);
   return true;
 }
 
@@ -1110,7 +1090,7 @@ async function renderTreeInternal(q, key) {
 
 // An ordinary expand/collapse changes only that directory's descendants.
 function updateTreeDirectory(btn) {
-  if (filterQuery.trim() || renderedTreeWorkspace !== workspaceFiles || !workspaceTree) {
+  if (treeRenderPending || filterQuery.trim() || renderedTreeWorkspace !== workspaceFiles || !workspaceTree) {
     renderTree();
     return;
   }
@@ -1124,10 +1104,6 @@ function updateTreeDirectory(btn) {
   }
   const group = btn.parentElement;
   const isOpen = expandedDirs.has(key);
-  if (isOpen && countVisibleTreeEntries(node, false) > 1000) {
-    renderTree();
-    return;
-  }
   for (const child of group.querySelectorAll('.tree-file-btn, .tree-dir-btn')) {
     if (child === btn) continue;
     if (child.hasAttribute('data-file-path')) treeFileButtons.delete(child.getAttribute('data-file-path'));
@@ -1137,8 +1113,42 @@ function updateTreeDirectory(btn) {
   btn.setAttribute('aria-expanded', String(isOpen));
   btn.innerHTML = `${isOpen ? ICON_CHEVRON_D : ICON_CHEVRON_R}${iconSvg(isOpen ? 'folder' : 'folderClosed', 'tree-icon')}<span class="tree-name"></span>`;
   btn.querySelector('.tree-name').textContent = node.name;
+  const keyAtStart = JSON.stringify(['', treeRevision]);
+  if (isOpen && countVisibleTreeEntries(node, false) > 1000) {
+    const generation = ++treeRenderGeneration;
+    const workspace = workspaceFiles;
+    const activePath = getActiveTab()?.path;
+    const byPath = new Map(openTabs.map((tab) => [tab.path, tab]));
+    treeRenderPending = true;
+    pendingTreeWorkspace = workspace;
+    pendingTreeKey = keyAtStart;
+    // A superseding search/expansion invalidates the incomplete subtree.
+    renderedTreeKey = '';
+    treeRenderPromise = (async () => {
+      try {
+        if (!(await buildTreeDomChunked(node, parts.length, false, activePath, byPath, generation, group))) return;
+        if (generation !== treeRenderGeneration) return;
+        const currentByPath = new Map(openTabs.map((tab) => [tab.path, tab]));
+        for (const path of new Set([...previousTreePaths, ...byPath.keys(), ...currentByPath.keys()])) {
+          const button = treeFileButtons.get(path);
+          if (button) updateTreeFileState(button, getActiveTab()?.path, currentByPath);
+        }
+        previousTreePaths = new Set(currentByPath.keys());
+        renderedTreeKey = keyAtStart;
+      } catch (err) {
+        if (generation === treeRenderGeneration) showNotice(`ファイル一覧を描画できません: ${err.message}`);
+      } finally {
+        if (generation === treeRenderGeneration) {
+          treeRenderPending = false;
+          pendingTreeWorkspace = null;
+          pendingTreeKey = '';
+        }
+      }
+    })();
+    return;
+  }
   if (isOpen) group.appendChild(buildTreeDom(node, parts.length, false));
-  renderedTreeKey = JSON.stringify(['', treeRevision]);
+  renderedTreeKey = keyAtStart;
 }
 
 /**

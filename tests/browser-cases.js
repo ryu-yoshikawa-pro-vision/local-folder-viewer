@@ -780,7 +780,9 @@ const regressionCases = {
     const entries = Array.from({ length: 5000 }, (_, i) =>
       t.entry('parent/child/file-' + i + '.txt', 'sample'),
     );
+    entries.push(t.entry('sibling.txt', 'sibling'));
     await t.ws(entries);
+    const sibling = treeFileButtons.get('sibling.txt');
     const parent = treeDirButtons.get('parent');
     expandedDirs.delete('parent');
     treeRevision++;
@@ -798,7 +800,8 @@ const regressionCases = {
     await new Promise((resolve) => setTimeout(resolve, 0));
     t.assert(!done, 'nested tree was rebuilt synchronously');
     await rendering;
-    t.assert(fileTreeEl.querySelectorAll('.tree-file-btn').length === 5000, 'nested files missing');
+    t.assert(fileTreeEl.querySelectorAll('.tree-file-btn').length === 5001, 'nested files missing');
+    t.assert(treeFileButtons.get('sibling.txt') === sibling, 'unrelated subtree was rebuilt');
     const expandMs = performance.now() - started;
     const collapseStart = performance.now();
     treeDirButtons.get('parent').click();
@@ -904,6 +907,31 @@ const regressionCases = {
     await renderEditableTabView(tab);
     t.assert(tab.renderedWrapEl.querySelector('h1')?.textContent === 'Latest', 'retry failed');
   },
+  image_waits_for_read_capacity: async () => {
+    const gate1 = t.gate();
+    const gate2 = t.gate();
+    const svg = '<svg xmlns="http://www.w3.org/2000/svg" width="2" height="2"/>';
+    let imageReads = 0;
+    await t.ws([
+      t.entry('a.txt', 'other'),
+      { ...t.entry('b.txt', 'b', gate1.promise), size: MAX_FILE_BYTES },
+      { ...t.entry('c.txt', 'c', gate2.promise), size: MAX_FILE_BYTES - 1024 },
+      t.entry('d.md', '![pixel](pixel.svg)'),
+      { rawPath: 'root/pixel.svg', size: 2048, loadBytes: async () => { imageReads++; return t.bytes(svg); } },
+    ]);
+    const b = openFile('b.txt');
+    const c = openFile('c.txt');
+    await t.until(() => activeLoads === 2);
+    const d = openFile('d.md');
+    await t.until(() => loadCapacityWaiters.size === 1);
+    t.assert(imageReads === 0 && getActiveTab().path === 'd.md', 'image did not wait after tab commitment');
+    gate1.resolve();
+    await d;
+    t.assert(imageReads === 1 && getActiveTab().blobUrls.has('pixel.svg'), 'image did not retry after capacity returned');
+    gate2.resolve();
+    await Promise.all([b, c]);
+    t.assert(pendingReadBytes === 0 && loadCapacityWaiters.size === 0, 'capacity leaked');
+  },
   reload_closed_tab_cancels: async () => {
     const f = t.file('initial', { name: 'a.txt' });
     await t.ws([f.entry], { writable: true });
@@ -943,6 +971,7 @@ const regressionCases = {
       more.tabIndex === 0 && tab.panelEl.getBoundingClientRect().width === width,
       'focus not restored',
     );
+    await openFile('b.txt');
   },
   tree_model_entry_cap: async () => {
     await t.ws([t.entry('old.txt', 'old')]);
@@ -1014,18 +1043,35 @@ const regressionCases = {
       }, 0),
     );
     let completed = false;
-    const rendering = renderMarkdownBodyInto(
-      tab,
-      workspaceFiles.get(tab.path),
-      tab.draftText,
-      tab.renderedWrapEl,
-      () => true,
-    ).then(() => {
-      completed = true;
-    });
-    await timer;
-    t.assert(yielded && !completed, 'Markdown rendering did not yield to the event loop');
-    await rendering;
+    let afterSanitize = false;
+    const sanitized = t.gate();
+    const sanitize = window.DOMPurify.sanitize;
+    window.DOMPurify.sanitize = (...args) => {
+      const result = sanitize(...args);
+      setTimeout(() => {
+        afterSanitize = !completed;
+        sanitized.resolve();
+      }, 0);
+      return result;
+    };
+    try {
+      const rendering = renderMarkdownBodyInto(
+        tab,
+        workspaceFiles.get(tab.path),
+        tab.draftText,
+        tab.renderedWrapEl,
+        () => true,
+      ).then(() => {
+        completed = true;
+      });
+      await timer;
+      t.assert(yielded && !completed, 'Markdown rendering did not yield to the event loop');
+      await sanitized.promise;
+      t.assert(afterSanitize, 'Markdown did not yield after sanitization');
+      await rendering;
+    } finally {
+      window.DOMPurify.sanitize = sanitize;
+    }
     t.assert(tab.headings.length === 20000, 'Markdown heading output was incomplete');
   },
   cancelled_single_read_releases_capacity: async () => {
@@ -1334,9 +1380,10 @@ const regressionCases = {
     try {
       const markdown = '# Heading\n\nParagraph **bold** [link](a.txt)\n\n'.repeat(1000);
       const csv = Array(600).fill(Array(100).fill('value').join(',')).join('\n');
-      await measure('markdown-render', () =>
+      const markdownMs = await measure('markdown-render', () =>
         t.ws([t.entry('a.md', markdown), t.entry('b.csv', csv), t.entry('a.txt', 'sample')]),
       );
+      if (window.__lfvPerfStrict) t.assert(markdownMs < 500, 'Markdown render exceeded budget');
       const csvMs = await measure('csv-render', () => openFile('b.csv'));
       t.assert(
         csvMs < (window.__lfvPerfStrict ? 350 : 500),
@@ -1420,6 +1467,26 @@ const regressionCases = {
     if (window.__lfvPerfStrict) {
       t.assert(away < 750 && back < 750 && scroll < 350, 'full CSV operation exceeded budget');
     }
+  },
+  aggregate_preview_performance: async () => {
+    const markdown = 'paragraph\n\n'.repeat(45000);
+    await t.ws(['a.md', 'b.md', 'c.md', 'd.md'].map((name) => t.entry(name, markdown)));
+    for (const name of ['b.md', 'c.md', 'd.md']) await openFile(name);
+    t.assert(availablePreviewElements(null) < 25000, 'aggregate fixture below target');
+    const frames = () => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    const start = performance.now();
+    await openFile('a.md');
+    await frames();
+    const switched = performance.now() - start;
+    const tab = getActiveTab();
+    const editStart = performance.now();
+    t.edit(tab, markdown + '\nlatest');
+    await exitEditMode(tab);
+    await frames();
+    const edited = performance.now() - editStart;
+    t.assert(tab.previewText === tab.draftText && !tab.previewBudgetFallback, 'aggregate preview edit failed');
+    console.log('LFV_PERF aggregate-switch=' + switched.toFixed(1) + 'ms edit=' + edited.toFixed(1) + 'ms');
+    if (window.__lfvPerfStrict) t.assert(switched < 1500 && edited < 4000, 'aggregate operations exceeded budget');
   },
   memory_lifecycle: async () => {
     const content = '# Heading\n\nparagraph\n\n'.repeat(500) + '![pixel](pixel.svg)';
