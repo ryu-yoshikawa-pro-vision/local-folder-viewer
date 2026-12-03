@@ -782,6 +782,7 @@ const regressionCases = {
     );
     entries.push(t.entry('sibling.txt', 'sibling'));
     await t.ws(entries);
+    await renderTree();
     const sibling = treeFileButtons.get('sibling.txt');
     const parent = treeDirButtons.get('parent');
     expandedDirs.delete('parent');
@@ -912,10 +913,13 @@ const regressionCases = {
     await t.ws([t.entry('a.md', '# Before')]);
     const tab = getActiveTab();
     t.edit(tab, '# Latest');
-    const parse = window.marked.parse;
+    const marked = window.marked;
     try {
-      window.marked.parse = () => {
-        throw new Error('test parse failure');
+      window.marked = {
+        ...marked,
+        parse() {
+          throw new Error('test parse failure');
+        },
       };
       await exitEditMode(tab);
       t.assert(
@@ -929,7 +933,7 @@ const regressionCases = {
       );
       t.assert(tab.isDirty && tab.previewBudgetFallback, 'draft or retry lost');
     } finally {
-      window.marked.parse = parse;
+      window.marked = marked;
     }
     await renderEditableTabView(tab);
     t.assert(tab.renderedWrapEl.querySelector('h1')?.textContent === 'Latest', 'retry failed');
@@ -939,21 +943,24 @@ const regressionCases = {
     const gate2 = t.gate();
     const svg = '<svg xmlns="http://www.w3.org/2000/svg" width="2" height="2"/>';
     let imageReads = 0;
-    await t.ws([
-      t.entry('a.txt', 'other'),
-      { ...t.entry('b.txt', 'b', gate1.promise), size: MAX_FILE_BYTES },
-      { ...t.entry('c.txt', 'c', gate2.promise), size: MAX_FILE_BYTES - 1024 },
-      t.entry('d.md', '![pixel](pixel.svg)'),
-      t.entry('e.md', '![pixel](pixel.svg)'),
-      {
-        rawPath: 'root/pixel.svg',
-        size: 2048,
-        loadBytes: async () => {
-          imageReads++;
-          return t.bytes(svg);
+    await t.ws(
+      [
+        t.entry('a.txt', 'other'),
+        { ...t.entry('b.txt', 'b', gate1.promise), size: MAX_FILE_BYTES },
+        { ...t.entry('c.txt', 'c', gate2.promise), size: MAX_FILE_BYTES - 1024 },
+        t.entry('d.md', '![pixel](pixel.svg)'),
+        t.entry('e.md', '![pixel](pixel.svg)'),
+        {
+          rawPath: 'root/pixel.svg',
+          size: 2048,
+          loadBytes: async () => {
+            imageReads++;
+            return t.bytes(svg);
+          },
         },
-      },
-    ]);
+      ],
+      { preferredRelPath: 'a.txt' },
+    );
     const b = openFile('b.txt');
     const c = openFile('c.txt');
     await t.until(() => activeLoads === 2);
@@ -1540,7 +1547,11 @@ const regressionCases = {
   },
   aggregate_preview_performance: async () => {
     const markdown = 'paragraph\n\n'.repeat(45000);
-    await t.ws(['a.md', 'b.md', 'c.md', 'd.md'].map((name) => t.entry(name, markdown)));
+    const file = t.file(markdown, { name: 'a.md' });
+    await t.ws([file.entry, ...['b.md', 'c.md', 'd.md'].map((name) => t.entry(name, markdown))], {
+      writable: true,
+      preferredRelPath: 'a.md',
+    });
     for (const name of ['b.md', 'c.md', 'd.md']) await openFile(name);
     t.assert(availablePreviewElements(null) < 25000, 'aggregate fixture below target');
     const frames = () =>
@@ -1559,9 +1570,27 @@ const regressionCases = {
       tab.previewText === tab.draftText && !tab.previewBudgetFallback,
       'aggregate preview edit failed',
     );
-    console.log('LFV_PERF aggregate-switch=' + switched.toFixed(1) + 'ms edit=' + edited.toFixed(1) + 'ms');
+    const reloadStart = performance.now();
+    const reloading = reloadTab(tab);
+    await t.confirm(true);
+    await reloading;
+    await frames();
+    const reloaded = performance.now() - reloadStart;
+    t.assert(
+      tab.disposed && getActiveTab().renderedWrapEl.querySelectorAll('p').length === 45000,
+      'aggregate reload lost preview',
+    );
+    console.log(
+      'LFV_PERF aggregate-switch=' +
+        switched.toFixed(1) +
+        'ms edit=' +
+        edited.toFixed(1) +
+        'ms reload=' +
+        reloaded.toFixed(1) +
+        'ms',
+    );
     if (window.__lfvPerfStrict)
-      t.assert(switched < 1500 && edited < 4000, 'aggregate operations exceeded budget');
+      t.assert(switched < 1500 && edited < 4000 && reloaded < 4000, 'aggregate operations exceeded budget');
   },
   memory_lifecycle: async () => {
     const content = '# Heading\n\nparagraph\n\n'.repeat(500) + '![pixel](pixel.svg)';
