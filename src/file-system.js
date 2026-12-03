@@ -72,9 +72,24 @@ export function assertSize(size, limit, label) {
   }
 }
 
-export async function readFileBytes(file) {
+export async function readFileBytes(file, signal) {
   assertSize(file.size, MAX_FILE_BYTES, 'ファイルサイズ');
-  return new Uint8Array(await file.arrayBuffer());
+  signal?.throwIfAborted();
+  if (!signal || typeof FileReader === 'undefined' || !(file instanceof Blob)) {
+    const bytes = new Uint8Array(await file.arrayBuffer());
+    signal?.throwIfAborted();
+    return bytes;
+  }
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    const abort = () => reader.abort();
+    const cleanup = () => signal.removeEventListener('abort', abort);
+    reader.onload = () => { cleanup(); resolve(new Uint8Array(/** @type {ArrayBuffer} */ (reader.result))); };
+    reader.onerror = () => { cleanup(); reject(reader.error); };
+    reader.onabort = () => { cleanup(); reject(new DOMException('ファイル読み込みがキャンセルされました。', 'AbortError')); };
+    signal.addEventListener('abort', abort, { once: true });
+    reader.readAsArrayBuffer(file);
+  });
 }
 
 export function bytesEqual(a, b) {

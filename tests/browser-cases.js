@@ -901,6 +901,30 @@ const regressionCases = {
     await rendering;
     t.assert(tab.headings.length === 20000, 'Markdown heading output was incomplete');
   },
+  cancelled_single_read_releases_capacity: async () => {
+    await t.ws([t.entry('a.txt', 'a'), t.entry('c.txt', 'c'), {
+      rawPath: 'root/b.txt',
+      size: 1,
+      loadBytes: (signal) => new Promise((resolve, reject) => {
+        signal.addEventListener('abort', () => reject(new DOMException('cancelled', 'AbortError')), { once: true });
+      }),
+    }]);
+    await setTabMode('single');
+    const pending = openFile('b.txt');
+    await t.until(() => pendingReadBytes > 0);
+    await openFile('c.txt');
+    await pending;
+    t.assert(getActiveTab().path === 'c.txt' && pendingReadBytes === 0 && activeLoads === 0, 'cancelled read retained capacity');
+  },
+  reload_preview_budget: async () => {
+    const text = 'paragraph\n\n'.repeat(45000);
+    const a = t.file(text, {name:'a.md'});
+    await t.ws([a.entry, ...['b.md','c.md','d.md'].map(name => t.entry(name, text))], {writable:true});
+    for (const name of ['b.md','c.md','d.md','a.md']) await openFile(name);
+    const old = getActiveTab();
+    await reloadTab(old);
+    t.assert(old.disposed && !getActiveTab().previewBudgetFallback && getActiveTab().renderedWrapEl.querySelectorAll('p').length === 45000, 'reload degraded preview');
+  },
   stale_draft_render: async () => {
     await t.ws([t.entry('README.md', '# Original')]);
     const tab = getActiveTab();
@@ -937,12 +961,10 @@ const regressionCases = {
     ]) t.assert(rasterImagePixels(input, 'svg') === null, 'unsafe or indeterminate SVG accepted');
   },
   image_error_releases_reservation: async () => {
-    const broken = new Uint8Array(24);
-    broken.set([0x89, 0x50, 0x4e, 0x47], 0);
-    broken.set([0x49, 0x48, 0x44, 0x52], 12);
-    const view = new DataView(broken.buffer);
-    view.setUint32(16, 1);
-    view.setUint32(20, 1);
+    const broken = Uint8Array.from(atob('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+Wk3sAAAAASUVORK5CYII='), (c) => c.charCodeAt(0));
+    // Corrupt the compressed data, but leave the PNG structure and dimensions intact.
+    broken.fill(0, 41, 52);
+    t.assert(rasterImagePixels(broken, 'png') === 1, 'fixture does not pass header validation');
     await t.ws([
       t.entry('README.md', '![broken](broken.png)'),
       { rawPath: 'root/broken.png', loadBytes: async () => broken },

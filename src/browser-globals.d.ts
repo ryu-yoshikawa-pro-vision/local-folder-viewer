@@ -64,7 +64,7 @@ interface WorkspaceFile {
   ext: string;
   size?: number;
   metadataOnly?: boolean;
-  loadBytes(): Promise<Uint8Array>;
+  loadBytes(signal?: AbortSignal): Promise<Uint8Array>;
   fileHandle: ViewerFileHandle | null;
 }
 interface TabRecord {
@@ -115,6 +115,7 @@ interface TabRecord {
   canSave?: boolean;
   csvShowingSource?: boolean;
   renderSeq?: number;
+  renderController?: AbortController;
   imageBytes?: number;
   sourceLineCount?: number;
   tabularStats?: { rowCount: number; colCount: number } | null;

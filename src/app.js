@@ -122,6 +122,13 @@ let pendingOpenPromises = new Map(); // relPath -> Promise<TabRecord|null> (prev
 let workspaceEpoch = 0;
 let openGeneration = 0;
 let selectionGeneration = 0;
+let selectionController = new AbortController();
+let openController = new AbortController();
+function nextSelectionGeneration() {
+  selectionController.abort();
+  selectionController = new AbortController();
+  return ++selectionGeneration;
+}
 let workspaceRequest = 0;
 let workspaceAbortController = new AbortController();
 let workspaceContentController = new AbortController();
@@ -133,10 +140,13 @@ function nextWorkspaceRequest() {
 let loadingCount = 0;
 let loadingTimer = null;
 let activeLoads = 0;
+let pendingReadBytes = 0;
 
 function invalidatePendingOpens() {
   openGeneration++;
-  selectionGeneration++;
+  openController.abort();
+  openController = new AbortController();
+  nextSelectionGeneration();
   pendingOpenPromises.clear();
 }
 
@@ -429,6 +439,7 @@ function editExceedsTabBudget() {
 function revokeTabResources(tab) {
   if (!tab) return;
   tab.disposed = true;
+  tab.renderController?.abort();
   tab.renderSeq = (tab.renderSeq || 0) + 1;
   tab.pendingImageLoads = [];
   tab.editableHeadingCache = null;
@@ -1282,7 +1293,7 @@ function renderTabBar() {
     }
 
     selectBtn.addEventListener('click', () => {
-      selectionGeneration++;
+      nextSelectionGeneration();
       activateTab(tab.id);
     });
 
@@ -1789,7 +1800,17 @@ async function attachMarkdownImage(tab, entry, img, src, isCurrent) {
       attachTabImage(tab, img, imgEntry.path, tab.blobUrls.get(imgEntry.path));
       return;
     }
-    const imgBytes = await imgEntry.loadBytes();
+    const imageSignal = tab.pendingOpen ? tab.workspaceSignal : tab.renderController?.signal;
+    const reservation = imgEntry.size ?? MAX_FILE_BYTES;
+    // A tab's own input reservation is already held while it is prepared. Count image I/O separately.
+    assertSize(pendingReadBytes + reservation, MAX_TAB_BYTES, '同時読み込みサイズ');
+    pendingReadBytes += reservation;
+    let imgBytes;
+    try {
+      imgBytes = await imgEntry.loadBytes(imageSignal);
+    } finally {
+      pendingReadBytes -= reservation;
+    }
     if (!isCurrent()) return;
     assertSize(imgBytes.byteLength, MAX_FILE_BYTES, '画像サイズ');
     const previous = tab.imageBytes || 0;
@@ -1806,7 +1827,7 @@ async function attachMarkdownImage(tab, entry, img, src, isCurrent) {
     imageByteReservations.get(tab).set(imgEntry.path, imgBytes.byteLength);
     attachTabImage(tab, img, imgEntry.path, url);
   } catch (err) {
-    if (img.parentNode)
+    if (isCurrent() && img.parentNode)
       img.replaceWith(document.createTextNode(`[画像を表示できません: ${img.alt || src} (${err.message})]`));
   }
 }
@@ -2203,11 +2224,14 @@ function updateTabByteLength(tab) {
 async function renderEditableTabView(tab) {
   const entry = workspaceFiles.get(tab.path);
   if (!entry || !tab.renderedWrapEl || tab.disposed) return false;
+  tab.renderController?.abort();
+  tab.renderController = new AbortController();
   const seq = ++tab.renderSeq;
   const text = tab.draftText;
   const isCurrent = () =>
     !tab.disposed &&
     seq === tab.renderSeq &&
+    !tab.renderController.signal.aborted &&
     text === tab.draftText &&
     tab.epoch === workspaceEpoch &&
     (!tab.pendingOpen ||
@@ -2579,6 +2603,7 @@ function ensureEditorTextareaMounted(tab) {
   const handleEditChange = () => {
     if (tab.draftText === ta.value) return;
     tab.draftText = ta.value;
+    tab.renderController?.abort();
     tab.editableHeadingCache = null;
     if (tab.id === activeTabId) clearToc();
     const nextDirty = tab.draftText !== tab.savedText;
@@ -3035,17 +3060,34 @@ async function createTab(entry, options = {}) {
 
 async function loadTab(entry, options = {}) {
   const epochAtStart = workspaceEpoch;
-  const workspaceSignalAtStart = workspaceAbortController.signal;
+  const workspaceSignalAtStart = AbortSignal.any([
+    workspaceAbortController.signal,
+    workspaceContentController.signal,
+    openController.signal,
+    ...(tabMode === 'single' || options.deferImageLoading ? [selectionController.signal] : []),
+  ]);
   const openGenerationAtStart = openGeneration;
   const selectionGenerationAtStart = selectionGeneration;
   const openModeAtStart = tabMode;
-  if (entry.size != null) assertSize(entry.size, MAX_FILE_BYTES, 'ファイルサイズ');
-  const metadataOnly = BINARY_EXTS.has(entry.ext) && (entry.fileHandle || entry.metadataOnly);
-  const bytes = metadataOnly ? null : await entry.loadBytes();
-  const byteLength =
-    bytes?.byteLength ?? (entry.fileHandle ? (await entry.fileHandle.getFile()).size : entry.size);
+  const file = entry.fileHandle ? await entry.fileHandle.getFile() : null;
+  if (epochAtStart !== workspaceEpoch || workspaceSignalAtStart.aborted) return null;
+  const knownSize = file?.size ?? entry.size;
+  const metadataOnly = BINARY_EXTS.has(entry.ext) && (file || entry.metadataOnly);
+  if (knownSize != null) {
+    assertSize(knownSize, MAX_FILE_BYTES, 'ファイルサイズ');
+    if (openModeAtStart === 'multi' && !options.deferImageLoading)
+      assertSize(retainedTabBytes() + knownSize, MAX_TAB_BYTES, '開いているタブの合計サイズ');
+  }
+  const reservedBytes = metadataOnly ? 0 : (knownSize ?? MAX_FILE_BYTES);
+  assertSize(pendingReadBytes + reservedBytes, MAX_TAB_BYTES, '同時読み込みサイズ');
+  pendingReadBytes += reservedBytes;
+  try {
+  const bytes = metadataOnly ? null : file ? await readFileBytes(file, workspaceSignalAtStart) : await entry.loadBytes(workspaceSignalAtStart);
+  const byteLength = bytes?.byteLength ?? knownSize;
   assertSize(byteLength, MAX_FILE_BYTES, 'ファイルサイズ');
   if (epochAtStart !== workspaceEpoch || workspaceSignalAtStart.aborted) return null;
+  if (openModeAtStart === 'multi' && !options.deferImageLoading)
+    assertSize(retainedTabBytes() + byteLength, MAX_TAB_BYTES, '開いているタブの合計サイズ');
 
   const tabId = `t${nextTabNumericId++}`;
   const fullPath = getFullDisplayPath(entry.path);
@@ -3148,12 +3190,15 @@ async function loadTab(entry, options = {}) {
     return null;
   }
   return tab;
+  } finally {
+    pendingReadBytes -= reservedBytes;
+  }
 }
 
 async function openFile(relPath, targetHash = '') {
   const entry = workspaceFiles.get(relPath);
   if (!entry) return;
-  const selection = ++selectionGeneration;
+  const selection = nextSelectionGeneration();
   const generation = openGeneration;
   const epoch = workspaceEpoch;
   const mode = tabMode;
@@ -3276,7 +3321,7 @@ async function collectFromFsHandle(
     out.push({
       rawPath: parentPath ? `${parentPath}/${handle.name}` : handle.name,
       fileHandle: handle,
-      loadBytes: async () => readFileBytes(await handle.getFile()),
+      loadBytes: async (signal) => readFileBytes(await handle.getFile(), signal),
     });
   }
 }
@@ -3330,7 +3375,7 @@ async function ingestFileList(fileList, request = nextWorkspaceRequest()) {
     rawPath: file.webkitRelativePath || file.name,
     size: file.size,
     metadataOnly: true,
-    loadBytes: () => readFileBytes(file),
+    loadBytes: (signal) => readFileBytes(file, signal),
   }));
   await withLoadingBar(() => applyWorkspaceEntries(entries, 'ローカルフォルダ', { request }));
 }
@@ -3371,7 +3416,7 @@ async function ingestZipFile(zipFile, request = nextWorkspaceRequest()) {
         entries.push({
           rawPath: zipObj.name,
           size: expected.size,
-          loadBytes: () => readZipEntry(zipObj, expected, contentController.signal),
+          loadBytes: (signal) => readZipEntry(zipObj, expected, signal ? AbortSignal.any([signal, contentController.signal]) : contentController.signal),
         });
       }
       await applyWorkspaceEntries(entries, zipFile.name.replace(/\.zip$/i, ''), {
@@ -3415,7 +3460,7 @@ async function collectFromFsEntry(entry, parentPath, out, state, depth = 0, requ
       rawPath: parentPath ? `${parentPath}/${entry.name}` : entry.name,
       size: file.size,
       metadataOnly: true,
-      loadBytes: () => readFileBytes(file),
+      loadBytes: (signal) => readFileBytes(file, signal),
     });
   }
 }
