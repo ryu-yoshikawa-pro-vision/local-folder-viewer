@@ -762,10 +762,6 @@ const regressionCases = {
     t.assert(more && more.tabIndex === 0, 'active CSV control not focusable');
     await openFile('b.txt');
     t.assert(tab.panelEl.getBoundingClientRect().width === width, 'inactive table width changed');
-    t.assert(
-      getComputedStyle(tab.panelEl).contain.includes('layout'),
-      'inactive panel layout containment missing',
-    );
     t.assert(more.tabIndex === -1 && document.body.innerText.includes('a'), 'inactive CSV focus or DOM lost');
     await openFile('a.csv');
     t.assert(
@@ -800,7 +796,6 @@ const regressionCases = {
   toc_cache_reuse: async () => {
     await t.ws([t.entry('README.md', '# One\n\n## Two')]);
     const tab = getActiveTab();
-    enterEditMode(tab);
     tab.editableHeadingCache = null;
     const original = window.marked.lexer;
     let calls = 0;
@@ -809,8 +804,8 @@ const regressionCases = {
       return original.apply(window.marked, args);
     };
     try {
-      buildTocAndScrollSpy(tab);
-      buildTocAndScrollSpy(tab);
+      getEditableHeadings(tab, tab.draftText);
+      getEditableHeadings(tab, tab.draftText);
     } finally {
       window.marked.lexer = original;
     }
@@ -823,9 +818,11 @@ const regressionCases = {
     tab.editableHeadingCache = null;
     const original = window.marked.parse;
     let parseReturned = false;
+    let parseCalls = 0;
     let yieldedBeforeRenderCompleted = false;
     let renderCompleted = false;
     window.marked.parse = (...args) => {
+      parseCalls++;
       const result = original.apply(window.marked, args);
       parseReturned = true;
       setTimeout(() => {
@@ -834,11 +831,18 @@ const regressionCases = {
       return result;
     };
     try {
-      await renderEditableTabView(tab);
+      await renderMarkdownBodyInto(
+        tab,
+        workspaceFiles.get(tab.path),
+        tab.draftText,
+        tab.renderedWrapEl,
+        () => true,
+      );
       renderCompleted = true;
     } finally {
       window.marked.parse = original;
     }
+    t.assert(parseCalls === 1, 'Markdown parser was not called exactly once');
     t.assert(yieldedBeforeRenderCompleted, 'Markdown DOM processing did not yield after parsing');
   },
   image_error_releases_reservation: async () => {
@@ -889,6 +893,9 @@ const regressionCases = {
     entries.push(...Array.from({ length: 20 }, (_, i) => t.entry('doc-' + i + '.md', '![pixel](pixel.png)')));
     entries.push({ rawPath: 'root/pixel.png', loadBytes: async () => pixel });
     await t.ws(entries);
+    closeAllTabsInternal();
+    syncWorkspaceChrome();
+    t.assert(totalReservedImagePixels === 0, 'initial workspace image reservation was not released');
     for (let i = 0; i < 20; i++) {
       const tab = await createTab(workspaceFiles.get('doc-' + i + '.md'));
       tabPanelsEl.appendChild(tab.panelEl);

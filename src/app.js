@@ -1106,10 +1106,7 @@ function setPanelKeyboardFocusEnabled(panelEl, enabled) {
 function setTabPreviewFocus(tab, enabled) {
   if (!tab.renderedWrapEl) return;
   if (tab.kind === 'tabular') {
-    // Cells contain text only. Only the direct more bar can have a focusable control.
-    for (const child of tab.renderedWrapEl.children) {
-      if (child.classList.contains('csv-more-bar')) setPanelKeyboardFocusEnabled(child, enabled);
-    }
+    setPanelKeyboardFocusEnabled(tab.renderedWrapEl, enabled);
   } else if (tab.kind === 'markdown') {
     setPanelKeyboardFocusEnabled(tab.renderedWrapEl, enabled);
   }
