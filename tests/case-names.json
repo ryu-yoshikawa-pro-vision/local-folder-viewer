@@ -76,5 +76,7 @@
   "stale_draft_render",
   "markdown_image_reuse",
   "cancelled_single_read_releases_capacity",
-  "reload_preview_budget"
+  "reload_preview_budget",
+  "tree_focus_during_rebuild",
+  "nested_tree_expansion_yields"
 ]

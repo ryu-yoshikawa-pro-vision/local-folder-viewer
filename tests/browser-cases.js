@@ -736,6 +736,35 @@ const regressionCases = {
     await renderTree();
     t.assert(fileTreeEl.querySelectorAll('.tree-file-btn').length === 5000, 'clearing filter lost files');
   },
+  tree_focus_during_rebuild: async () => {
+    const entries = Array.from({ length: 5000 }, (_, i) => t.entry('group/file-' + i + '.txt', 'sample'));
+    await t.ws(entries);
+    fileTreeEl.querySelector('.tree-file-btn').focus();
+    filterQuery = 'file-';
+    const rendering = renderTree();
+    filterInputEl.focus();
+    await rendering;
+    t.assert(document.activeElement === filterInputEl, 'tree restored outdated focus');
+  },
+  nested_tree_expansion_yields: async () => {
+    const entries = Array.from({ length: 5000 }, (_, i) => t.entry('parent/child/file-' + i + '.txt', 'sample'));
+    await t.ws(entries);
+    const parent = treeDirButtons.get('parent');
+    expandedDirs.delete('parent');
+    treeRevision++;
+    updateTreeDirectory(parent);
+    await renderTree();
+    const closed = treeDirButtons.get('parent');
+    expandedDirs.add('parent');
+    treeRevision++;
+    updateTreeDirectory(closed);
+    let done = false;
+    const rendering = renderTree().then(() => { done = true; });
+    await new Promise(resolve => setTimeout(resolve, 0));
+    t.assert(!done, 'nested tree was rebuilt synchronously');
+    await rendering;
+    t.assert(fileTreeEl.querySelectorAll('.tree-file-btn').length === 5000, 'nested files missing');
+  },
   incremental_tree_and_tabs: async () => {
     const entries = Array.from({ length: 1000 }, (_, i) => t.entry(`file-${i}.txt`, 'sample'));
     await t.ws(entries);
@@ -804,7 +833,7 @@ const regressionCases = {
     t.assert(tab.headings[0] === heading, 'unchanged Markdown was rendered again');
   },
   inactive_table_width_and_focus: async () => {
-    const text = Array(1500).fill('a,b').join('\n');
+    const text = ['header,header2', 'CSV_SENTINEL_8472,b', ...Array(1498).fill('a,b')].join('\n');
     await t.ws([t.entry('a.csv', text), t.entry('b.txt', 'other')]);
     const tab = getActiveTab();
     const width = tab.panelEl.getBoundingClientRect().width;
@@ -812,7 +841,7 @@ const regressionCases = {
     t.assert(more && more.tabIndex === 0, 'active CSV control not focusable');
     await openFile('b.txt');
     t.assert(tab.panelEl.getBoundingClientRect().width === width, 'inactive table width changed');
-    t.assert(more.tabIndex === -1 && document.body.innerText.includes('a'), 'inactive CSV focus or DOM lost');
+    t.assert(more.tabIndex === -1 && document.body.innerText.includes('CSV_SENTINEL_8472'), 'inactive CSV focus or DOM lost');
     await openFile('a.csv');
     t.assert(
       more.tabIndex === 0 && tab.panelEl.getBoundingClientRect().width === width,
@@ -933,6 +962,7 @@ const regressionCases = {
     const rendering = renderEditableTabView(tab);
     t.edit(tab, '# Latest');
     t.assert(!(await rendering), 'superseded draft was committed');
+    t.assert(tab.renderedWrapEl.querySelector('h1')?.textContent === 'Original', 'last complete preview was lost');
     await exitEditMode(tab);
     t.assert(tab.previewText === '# Latest' && tab.headings[0].textContent === 'Latest', 'latest draft was lost');
   },
@@ -1092,12 +1122,11 @@ const regressionCases = {
     }
   },
   image_pixel_budget: async () => {
-    const png = new Uint8Array(24);
-    png.set([0x89, 0x50, 0x4e, 0x47], 0);
-    png.set([0x49, 0x48, 0x44, 0x52], 12);
+    const png = Uint8Array.from(atob('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+Wk3sAAAAASUVORK5CYII='), (c) => c.charCodeAt(0));
     const view = new DataView(png.buffer);
     view.setUint32(16, 10000);
     view.setUint32(20, 10000);
+    t.assert(rasterImagePixels(png, 'png') === 100000000, 'oversize fixture invalid');
     await t.ws([
       t.entry('README.md', '![large](large.png)'),
       { rawPath: 'root/large.png', loadBytes: async () => png },

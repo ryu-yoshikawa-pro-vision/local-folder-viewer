@@ -5,6 +5,7 @@ import {
   availablePreviewElements,
   reservePreviewElements,
   releasePreviewElements,
+  transferPreviewElements,
   renderPreviewBudgetFallback,
 } from './renderers.js';
 import {
@@ -1609,7 +1610,7 @@ function jumpTextareaToOffset(tab, offset) {
 
 async function buildTocAndScrollSpy(tab) {
   clearToc();
-  if (!tab || tab.previewSuppressed) return;
+  if (!tab || tab.previewSuppressed || (!tab.isEditing && tab.previewText === undefined)) return;
   const generation = tocGeneration;
   const isCurrent = () => generation === tocGeneration && !tab.disposed && tab.id === activeTabId;
 
@@ -1833,6 +1834,19 @@ async function attachMarkdownImage(tab, entry, img, src, isCurrent) {
 }
 
 async function renderMarkdownBodyInto(tab, entry, text, container, isCurrent) {
+  // Retain the previous preview while preparing its replacement, subject to the same DOM budget.
+  const reservation = { disposed: false };
+  const reserve = (count) => {
+    if (reservePreviewElements(reservation, count)) return true;
+    if (container.childNodes.length) {
+      container.replaceChildren();
+      tab.headings = [];
+      releasePreviewElements(tab);
+      return reservePreviewElements(reservation, count);
+    }
+    return false;
+  };
+  try {
   if (text.length >= 65536) {
     await new Promise((resolve) => setTimeout(resolve, 0));
     if (!isCurrent()) return;
@@ -1864,6 +1878,7 @@ async function renderMarkdownBodyInto(tab, entry, text, container, isCurrent) {
     pre.className = 'plain-fallback';
     // A plain fallback must not retain a potentially large frontmatter DOM.
     pre.textContent = text;
+    releasePreviewElements(tab);
     container.replaceChildren(note, pre);
     tab.headings = [];
     return;
@@ -1887,6 +1902,7 @@ async function renderMarkdownBodyInto(tab, entry, text, container, isCurrent) {
   if (tagCount > MAX_MARKDOWN_NODES * 2 || rawHtml.length > MAX_TEXT_BYTES) {
     const note = document.createElement('p');
     note.textContent = 'Markdownの解析結果が上限を超えたため、ソースを表示します。';
+    releasePreviewElements(tab);
     container.replaceChildren(
       note,
       buildSourceCodeBlock(text, new TextEncoder().encode(text).length, '').frag,
@@ -1963,6 +1979,7 @@ async function renderMarkdownBodyInto(tab, entry, text, container, isCurrent) {
   if (sanitizedElements.length > MAX_MARKDOWN_NODES) {
     const note = document.createElement('p');
     note.textContent = 'Markdownの要素数が上限を超えたため、ソースを表示します。';
+    releasePreviewElements(tab);
     container.replaceChildren(
       note,
       buildSourceCodeBlock(text, new TextEncoder().encode(text).length, '').frag,
@@ -1971,7 +1988,8 @@ async function renderMarkdownBodyInto(tab, entry, text, container, isCurrent) {
     return;
   }
   const sanitizedCount = sanitizedElements.length + frag.querySelectorAll('*').length;
-  if (!reservePreviewElements(tab, sanitizedCount + 1)) {
+  if (!reserve(sanitizedCount + 1)) {
+    releasePreviewElements(reservation);
     renderPreviewBudgetFallback(tab, text, computeByteLength(text, tab.eol, tab.hadBom), container);
     return;
   }
@@ -2054,11 +2072,12 @@ async function renderMarkdownBodyInto(tab, entry, text, container, isCurrent) {
   const wrapperCount = article.querySelectorAll('pre > code').length * 4 +
     article.querySelectorAll('.table-wrap').length;
   let reservedCount = sanitizedCount + 1 + wrapperCount;
-  if (!reservePreviewElements(tab, reservedCount)) {
+  if (!reserve(reservedCount)) {
+    releasePreviewElements(reservation);
     renderPreviewBudgetFallback(tab, text, computeByteLength(text, tab.eol, tab.hadBom), container);
     return;
   }
-  let remainingHighlightElements = Math.max(0, availablePreviewElements(tab) - reservedCount);
+  let remainingHighlightElements = Math.max(0, availablePreviewElements(reservation) - reservedCount);
   let remainingHighlightChars = MD_CODE_HIGHLIGHT_LIMIT;
   let codeWorkStart = performance.now();
   let codeBlockIndex = 0;
@@ -2084,7 +2103,7 @@ async function renderMarkdownBodyInto(tab, entry, text, container, isCurrent) {
           ignoreIllegals: true,
         }).value;
         const spans = (html.match(/<span\b/g) || []).length;
-        if (spans <= remainingHighlightElements && reservePreviewElements(tab, reservedCount + spans)) {
+        if (spans <= remainingHighlightElements && reserve(reservedCount + spans)) {
           remainingHighlightElements -= spans;
           reservedCount += spans;
           codeEl.innerHTML = html;
@@ -2171,12 +2190,13 @@ async function renderMarkdownBodyInto(tab, entry, text, container, isCurrent) {
     }
   }
 
-  if (!reservePreviewElements(tab, frag.querySelectorAll('*').length)) {
+  if (!reserve(frag.querySelectorAll('*').length)) {
+    releasePreviewElements(reservation);
     renderPreviewBudgetFallback(tab, text, computeByteLength(text, tab.eol, tab.hadBom), container);
     return;
   }
-  container.textContent = '';
-  container.appendChild(frag);
+  transferPreviewElements(reservation, tab);
+  container.replaceChildren(frag);
   if (tab.id !== activeTabId || tab.isEditing) setPanelKeyboardFocusEnabled(container, false);
   tab.headings = headings;
 
@@ -2203,6 +2223,8 @@ async function renderMarkdownBodyInto(tab, entry, text, container, isCurrent) {
           () =>
             !tab.disposed &&
             renderSeq === tab.renderSeq &&
+            text === tab.draftText &&
+            !tab.renderController?.signal.aborted &&
             tab.epoch === workspaceEpoch &&
             (!tab.pendingOpen || !tab.workspaceSignal?.aborted),
         ),
@@ -2210,6 +2232,9 @@ async function renderMarkdownBodyInto(tab, entry, text, container, isCurrent) {
     } else {
       await attachMarkdownImage(tab, entry, img, src, isCurrent);
     }
+  }
+  } finally {
+    releasePreviewElements(reservation);
   }
 }
 
@@ -2240,9 +2265,11 @@ async function renderEditableTabView(tab) {
         (tab.openMode !== 'single' || tab.selectionGeneration === selectionGeneration)));
   tab.previewText = undefined;
   if (tab.id === activeTabId) clearToc();
-  tab.headings = [];
-  tab.renderedWrapEl.replaceChildren();
-  releasePreviewElements(tab);
+  if (tab.kind !== 'markdown') {
+    tab.headings = [];
+    tab.renderedWrapEl.replaceChildren();
+    releasePreviewElements(tab);
+  }
   tab.previewBudgetFallback = false;
   const byteLen = updateTabByteLength(tab);
   const limit =
@@ -2251,6 +2278,7 @@ async function renderEditableTabView(tab) {
     tab.previewSuppressed = true;
     tab.tabularStats = null;
     releaseTabImages(tab);
+    releasePreviewElements(tab);
     tab.renderedWrapEl.textContent = '表示上限を超えています。編集内容は保持されています。';
     tab.headings = [];
     return true;
@@ -2277,9 +2305,8 @@ async function renderEditableTabView(tab) {
   }
   if (!isCurrent()) {
     // Do not release resources belonging to a newer rendering.
-    if (!tab.disposed && seq === tab.renderSeq) {
+    if (!tab.disposed && seq === tab.renderSeq && tab.kind !== 'markdown') {
       releasePreviewElements(tab);
-      releaseTabImages(tab);
       tab.renderedWrapEl.replaceChildren();
       tab.headings = [];
     }

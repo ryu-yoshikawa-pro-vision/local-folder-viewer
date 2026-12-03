@@ -28,6 +28,13 @@ export function releasePreviewElements(tab) {
   previewElements.delete(tab);
 }
 
+export function transferPreviewElements(from, to) {
+  const count = previewElements.get(from);
+  previewElements.delete(from);
+  previewElements.delete(to);
+  if (count !== undefined) previewElements.set(to, count);
+}
+
 export function reservePreviewElements(tab, count) {
   if (tab.disposed || count > availablePreviewElements(tab)) return false;
   previewElements.set(tab, count);

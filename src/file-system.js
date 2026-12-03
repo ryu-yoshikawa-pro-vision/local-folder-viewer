@@ -72,7 +72,7 @@ export function assertSize(size, limit, label) {
   }
 }
 
-export async function readFileBytes(file, signal) {
+export async function readFileBytes(file, signal = undefined) {
   assertSize(file.size, MAX_FILE_BYTES, 'ファイルサイズ');
   signal?.throwIfAborted();
   if (!signal || typeof FileReader === 'undefined' || !(file instanceof Blob)) {
