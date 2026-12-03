@@ -90,5 +90,6 @@
   "edit_exit_parser_failure",
   "reload_closed_tab_cancels",
   "image_waits_for_read_capacity",
-  "aggregate_preview_performance"
+  "aggregate_preview_performance",
+  "csv_cancelled_append"
 ]

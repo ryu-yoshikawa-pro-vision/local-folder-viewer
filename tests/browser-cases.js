@@ -879,6 +879,21 @@ const regressionCases = {
     await exitEditMode(tab);
     t.assert(tab.headings[0] === heading, 'unchanged Markdown was rendered again');
   },
+  csv_cancelled_append: async () => {
+    const text = Array(1000).fill(Array(100).fill('cell').join(',')).join('\n');
+    await t.ws([t.entry('a.csv', text)]);
+    const tab = getActiveTab();
+    const oldTable = tab.renderedWrapEl.querySelector('table');
+    const before = oldTable.tBodies[0].rows.length;
+    const more = tab.renderedWrapEl.querySelector('.csv-more-bar button');
+    more.click();
+    tab.csvShowingSource = true;
+    await renderEditableTabView(tab);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    t.assert(oldTable.tBodies[0].rows.length === before && !tab.renderedWrapEl.querySelector('table'), 'obsolete batch committed');
+    t.assert(tab.renderedWrapEl.querySelector('pre').textContent === text, 'source changed');
+    t.assert(availablePreviewElements(null) === MAX_PREVIEW_ELEMENTS, 'cancelled batch retained reservation');
+  },
   csv_long_header_wrap: async () => {
     const header = ['VERY_LONG_COLUMN_HEADER'.repeat(8), ...Array(11).fill('column')].join(',');
     await t.ws([t.entry('a.csv', header + '\n' + Array(12).fill('value').join(','))]);
@@ -926,6 +941,7 @@ const regressionCases = {
       { ...t.entry('b.txt', 'b', gate1.promise), size: MAX_FILE_BYTES },
       { ...t.entry('c.txt', 'c', gate2.promise), size: MAX_FILE_BYTES - 1024 },
       t.entry('d.md', '![pixel](pixel.svg)'),
+      t.entry('e.md', '![pixel](pixel.svg)'),
       {
         rawPath: 'root/pixel.svg',
         size: 2048,
@@ -941,12 +957,15 @@ const regressionCases = {
     const d = openFile('d.md');
     await t.until(() => loadCapacityWaiters.size === 1);
     t.assert(imageReads === 0 && getActiveTab().path === 'd.md', 'image did not wait after tab commitment');
+    const dTab = getActiveTab();
+    const e = openFile('e.md');
+    await t.until(() => loadCapacityWaiters.size === 2);
+    await closeTab(getActiveTab().id);
+    await e;
+    t.assert(loadCapacityWaiters.size === 1 && imageReads === 0, 'closed image wait retained capacity');
     gate1.resolve();
     await d;
-    t.assert(
-      imageReads === 1 && getActiveTab().blobUrls.has('pixel.svg'),
-      'image did not retry after capacity returned',
-    );
+    t.assert(imageReads === 1 && dTab.blobUrls.has('pixel.svg'), 'image did not retry after capacity returned');
     gate2.resolve();
     await Promise.all([b, c]);
     t.assert(pendingReadBytes === 0 && loadCapacityWaiters.size === 0, 'capacity leaked');
@@ -1367,11 +1386,15 @@ const regressionCases = {
     closeAllTabsInternal();
     syncWorkspaceChrome();
     t.assert(totalReservedImagePixels === 0, 'initial workspace image reservation was not released');
+    const detached = await createTab(workspaceFiles.get('doc-0.md'));
+    t.assert(detached.pendingImageLoads.length === 1 && detached.blobUrls.size === 0, 'image decoded before commit');
+    revokeTabResources(detached);
+    t.assert(detached.pendingImageLoads.length === 0 && totalReservedImagePixels === 0, 'uncommitted image retained');
     for (let i = 0; i < 20; i++) {
-      const tab = await createTab(workspaceFiles.get('doc-' + i + '.md'));
-      tabPanelsEl.appendChild(tab.panelEl);
+      await openFile('doc-' + i + '.md');
+      const tab = getActiveTab();
       await t.until(() => tab.blobUrls.size === 1 && tab.panelEl.querySelector('img')?.naturalWidth === 1);
-      revokeTabResources(tab);
+      await closeTab(tab.id);
       t.assert(
         totalReservedImagePixels === 0 && imagePixelReservations.size === 0,
         'image reservation leaked after close',
