@@ -891,7 +891,8 @@ function buildTreeDom(
 }
 
 async function buildTreeDomChunked(node, depth, forceExpand, activePath, openTabByPath, generation) {
-  const stack = [{ node, depth, parent: fileTreeEl }];
+  const fragment = document.createDocumentFragment();
+  const stack = [{ node, depth, parent: fragment }];
   let created = 0;
   let chunkStart = performance.now();
   while (stack.length) {
@@ -914,7 +915,7 @@ async function buildTreeDomChunked(node, depth, forceExpand, activePath, openTab
       task.parent.appendChild(group);
       if (isOpen) childTasks.push({ node: dir, depth: task.depth + 1, parent: group });
       created++;
-      if (created % 256 === 0 || performance.now() - chunkStart >= 8) {
+      if (created % 512 === 0 || performance.now() - chunkStart >= 12) {
         await new Promise((resolve) => setTimeout(resolve, 0));
         if (generation !== treeRenderGeneration) return false;
         chunkStart = performance.now();
@@ -932,7 +933,7 @@ async function buildTreeDomChunked(node, depth, forceExpand, activePath, openTab
       treeFileButtons.set(file.path, btn);
       task.parent.appendChild(btn);
       created++;
-      if (created % 256 === 0 || performance.now() - chunkStart >= 8) {
+      if (created % 512 === 0 || performance.now() - chunkStart >= 12) {
         await new Promise((resolve) => setTimeout(resolve, 0));
         if (generation !== treeRenderGeneration) return false;
         chunkStart = performance.now();
@@ -940,7 +941,9 @@ async function buildTreeDomChunked(node, depth, forceExpand, activePath, openTab
     }
     for (let i = childTasks.length - 1; i >= 0; i--) stack.push(childTasks[i]);
   }
-  return generation === treeRenderGeneration;
+  if (generation !== treeRenderGeneration) return false;
+  fileTreeEl.appendChild(fragment);
+  return true;
 }
 
 let renderedTreeWorkspace = null;
@@ -1092,34 +1095,41 @@ const FOCUSABLE_SELECTOR =
  * WITHOUT using display:none, visibility:hidden, inert, or aria-hidden="true",
  * retaining rendered text in document.body.innerText and the accessibility tree.
  */
+function setElementKeyboardFocusEnabled(el, enabled) {
+  if (!enabled) {
+    if (!el.hasAttribute('data-saved-tabindex')) {
+      const prev = el.getAttribute('tabindex');
+      el.setAttribute('data-saved-tabindex', prev === null ? '__none__' : prev);
+    }
+    el.setAttribute('tabindex', '-1');
+  } else if (el.hasAttribute('data-saved-tabindex')) {
+    const prev = el.getAttribute('data-saved-tabindex');
+    if (prev === '__none__') {
+      el.removeAttribute('tabindex');
+    } else {
+      el.setAttribute('tabindex', prev);
+    }
+    el.removeAttribute('data-saved-tabindex');
+  }
+}
+
 function setPanelKeyboardFocusEnabled(panelEl, enabled) {
   if (!panelEl) return;
-  if (!enabled) {
-    const els = panelEl.querySelectorAll(FOCUSABLE_SELECTOR);
-    for (const el of els) {
-      if (!el.hasAttribute('data-saved-tabindex')) {
-        const prev = el.getAttribute('tabindex');
-        el.setAttribute('data-saved-tabindex', prev === null ? '__none__' : prev);
-      }
-      el.setAttribute('tabindex', '-1');
-    }
-  } else {
-    const els = panelEl.querySelectorAll('[data-saved-tabindex]');
-    for (const el of els) {
-      const prev = el.getAttribute('data-saved-tabindex');
-      if (prev === '__none__') {
-        el.removeAttribute('tabindex');
-      } else {
-        el.setAttribute('tabindex', prev);
-      }
-      el.removeAttribute('data-saved-tabindex');
-    }
-  }
+  const selector = enabled ? '[data-saved-tabindex]' : FOCUSABLE_SELECTOR;
+  for (const el of panelEl.querySelectorAll(selector)) setElementKeyboardFocusEnabled(el, enabled);
 }
 
 function setTabPreviewFocus(tab, enabled) {
   if (!tab.renderedWrapEl) return;
-  setPanelKeyboardFocusEnabled(tab.renderedWrapEl, enabled);
+  if (tab.kind === 'markdown') {
+    setPanelKeyboardFocusEnabled(tab.renderedWrapEl, enabled);
+    return;
+  }
+  // CSV cells and source code spans contain text only.
+  for (const child of tab.renderedWrapEl.children) {
+    if (child.matches('.csv-table-wrap, .source-pre')) setElementKeyboardFocusEnabled(child, enabled);
+    else if (child.classList.contains('csv-more-bar')) setPanelKeyboardFocusEnabled(child, enabled);
+  }
 }
 
 function setTabPanelFocus(tab, enabled) {
@@ -2202,7 +2212,10 @@ async function renderEditableTabView(tab) {
       text,
       byteLen,
       tab.renderedWrapEl,
-      () => renderEditableTabHeader(tab),
+      () => {
+        setTabPreviewFocus(tab, tab.id === activeTabId && !tab.isEditing);
+        renderEditableTabHeader(tab);
+      },
       isCurrent,
     );
   } else {

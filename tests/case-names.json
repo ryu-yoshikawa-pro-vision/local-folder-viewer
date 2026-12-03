@@ -70,5 +70,6 @@
   "image_reload_reservation",
   "resource_lifecycle",
   "toc_large_render_completes",
-  "zip_rejected_replacement"
+  "zip_rejected_replacement",
+  "large_tree_filter_cancellation"
 ]

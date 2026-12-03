@@ -714,6 +714,28 @@ const regressionCases = {
       );
     }
   },
+  large_tree_filter_cancellation: async () => {
+    const entries = Array.from({ length: 5000 }, (_, i) =>
+      t.entry('group/file-' + String(i).padStart(5, '0') + '.txt', 'sample'),
+    );
+    await t.ws(entries);
+    filterQuery = 'file-00001.txt';
+    await renderTree();
+    t.assert(fileTreeEl.querySelectorAll('.tree-file-btn').length === 1, 'narrow filter failed');
+    filterQuery = 'file-';
+    const broad = renderTree();
+    filterQuery = 'file-00002.txt';
+    await renderTree();
+    await broad;
+    t.assert(
+      fileTreeEl.querySelectorAll('.tree-file-btn').length === 1 &&
+        treeFileButtons.has('group/file-00002.txt'),
+      'superseded filter overwrote current results',
+    );
+    filterQuery = '';
+    await renderTree();
+    t.assert(fileTreeEl.querySelectorAll('.tree-file-btn').length === 5000, 'clearing filter lost files');
+  },
   incremental_tree_and_tabs: async () => {
     const entries = Array.from({ length: 1000 }, (_, i) => t.entry(`file-${i}.txt`, 'sample'));
     await t.ws(entries);
