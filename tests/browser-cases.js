@@ -739,6 +739,16 @@ const regressionCases = {
     t.assert(!complete, 'wide table was built in one task');
     await pending;
     const table = getActiveTab().renderedWrapEl.querySelector('table');
+    const more = getActiveTab().renderedWrapEl.querySelector('.csv-more-bar button');
+    t.assert(
+      getActiveTab().renderedWrapEl.querySelectorAll('td,th').length === 5100,
+      'initial wide CSV exceeded its cell budget',
+    );
+    while (more && !more.disabled) {
+      const before = table.tBodies[0].rows.length;
+      more.click();
+      await t.until(() => table.tBodies[0].rows.length > before || more.disabled);
+    }
     t.assert(getActiveTab().renderedWrapEl.querySelectorAll('td,th').length === 100000, 'table incomplete');
     t.assert(
       table.classList.contains('csv-table-fixed') && getComputedStyle(table).tableLayout === 'fixed',
@@ -924,7 +934,15 @@ const regressionCases = {
         t.ws([t.entry('a.md', markdown), t.entry('b.csv', csv), t.entry('a.txt', 'sample')]),
       );
       const csvMs = await measure('csv-render', () => openFile('b.csv'));
-      t.assert(csvMs < 1500, 'CSV render exceeded 1500ms: ' + csvMs.toFixed(1) + 'ms');
+      t.assert(csvMs < 500, 'CSV initial render exceeded 500ms: ' + csvMs.toFixed(1) + 'ms');
+      const csvTable = getActiveTab().renderedWrapEl.querySelector('table');
+      const more = getActiveTab().renderedWrapEl.querySelector('.csv-more-bar button');
+      const rowsBefore = csvTable.tBodies[0].rows.length;
+      const csvBatchMs = await measure('csv-more-batch', async () => {
+        more.click();
+        await t.until(() => csvTable.tBodies[0].rows.length > rowsBefore);
+      });
+      t.assert(csvBatchMs < 500, 'CSV batch exceeded 500ms: ' + csvBatchMs.toFixed(1) + 'ms');
       const switchMs = await measure('multi-tab-switch', () => openFile('a.md'));
       t.assert(switchMs < 500, 'tab switch exceeded 500ms: ' + switchMs.toFixed(1) + 'ms');
       await measure('markdown-scroll', () => {

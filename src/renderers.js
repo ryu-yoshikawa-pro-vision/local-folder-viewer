@@ -3,7 +3,9 @@ import {
   LARGE_CODE_BYTES,
   LARGE_CODE_LINES,
   CSV_INITIAL_ROWS,
+  CSV_INITIAL_CELLS,
   CSV_BATCH_ROWS,
+  CSV_BATCH_CELLS,
   MAX_TABLE_CELLS,
   MAX_PREVIEW_ELEMENTS,
 } from './constants.js';
@@ -149,7 +151,12 @@ export async function renderTabularBodyInto(
   const dataRowCount = dataRows.length;
   rows = null;
   const maxRows = Math.min(dataRowCount, Math.max(0, Math.floor(MAX_TABLE_CELLS / colCount) - 1));
-  const initialRows = Math.min(CSV_INITIAL_ROWS, maxRows);
+  const initialRows = Math.min(
+    CSV_INITIAL_ROWS,
+    maxRows,
+    Math.max(1, Math.floor(CSV_INITIAL_CELLS / colCount)),
+  );
+  const batchRows = Math.max(1, Math.min(CSV_BATCH_ROWS, Math.floor(CSV_BATCH_CELLS / colCount)));
   // Reserve the table, header, body, row/cell elements and optional more bar before creating DOM.
   const elementCount = (count) => 5 + colCount + count * (colCount + 1) + (count < dataRowCount ? 3 : 0);
   if (!reservePreviewElements(tab, elementCount(initialRows))) {
@@ -238,7 +245,7 @@ export async function renderTabularBodyInto(
       if (appending || !dataRows) return;
       appending = true;
       try {
-        if (await appendBatch(CSV_BATCH_ROWS)) updateMoreUi();
+        if (await appendBatch(batchRows)) updateMoreUi();
       } finally {
         appending = false;
       }

@@ -31,7 +31,9 @@ export const ALLOWED_DOTDIRS = new Set(['.github', '.agents', '.claude']);
 export const MARKDOWN_EXTS = new Set(['md', 'markdown', 'mdx']);
 export const TABULAR_EXTS = new Set(['csv', 'tsv']);
 export const CSV_INITIAL_ROWS = 1000;
+export const CSV_INITIAL_CELLS = 5000;
 export const CSV_BATCH_ROWS = 2000;
+export const CSV_BATCH_CELLS = 10000;
 
 export const IMAGE_MIMES = {
   png: 'image/png',
