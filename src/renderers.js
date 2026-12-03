@@ -97,7 +97,13 @@ export function buildSourceCodeBlock(text, byteLength, ext, tab = null) {
 }
 
 export async function renderTabularBodyInto(
-  tab, entry, text, byteLength, container, onBudgetFallback, isCurrent = () => !tab.disposed,
+  tab,
+  entry,
+  text,
+  byteLength,
+  container,
+  onBudgetFallback,
+  isCurrent = () => !tab.disposed,
 ) {
   container.textContent = '';
   tab.headings = [];

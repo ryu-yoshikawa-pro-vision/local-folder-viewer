@@ -676,7 +676,10 @@ const regressionCases = {
       const loaded = performance.now();
       const first = fileTreeEl.querySelector('[data-file-path="file-00000.txt"]');
       t.assert(fileTreeEl.querySelectorAll('.tree-file-btn').length === count, 'tree entry count mismatch');
-      t.assert(getComputedStyle(first).contentVisibility === 'auto', 'off-screen tree row rendering is not deferred');
+      t.assert(
+        getComputedStyle(first).contentVisibility === 'auto',
+        'off-screen tree row rendering is not deferred',
+      );
       await openFile('file-00001.txt');
       const switched = performance.now();
       t.assert(fileTreeEl.querySelector('[data-file-path="file-00000.txt"]') === first, 'tree rebuilt');
@@ -737,8 +740,10 @@ const regressionCases = {
     await pending;
     const table = getActiveTab().renderedWrapEl.querySelector('table');
     t.assert(getActiveTab().renderedWrapEl.querySelectorAll('td,th').length === 100000, 'table incomplete');
-    t.assert(table.classList.contains('csv-table-fixed') && getComputedStyle(table).tableLayout === 'fixed',
-      'large CSV did not use fixed table layout');
+    t.assert(
+      table.classList.contains('csv-table-fixed') && getComputedStyle(table).tableLayout === 'fixed',
+      'large CSV did not use fixed table layout',
+    );
   },
   unchanged_preview_reused: async () => {
     await t.ws([t.entry('README.md', '# Heading\n\nBody')]);
@@ -757,7 +762,10 @@ const regressionCases = {
     t.assert(more && more.tabIndex === 0, 'active CSV control not focusable');
     await openFile('b.txt');
     t.assert(tab.panelEl.getBoundingClientRect().width === width, 'inactive table width changed');
-    t.assert(getComputedStyle(tab.panelEl).contain.includes('layout'), 'inactive panel layout containment missing');
+    t.assert(
+      getComputedStyle(tab.panelEl).contain.includes('layout'),
+      'inactive panel layout containment missing',
+    );
     t.assert(more.tabIndex === -1 && document.body.innerText.includes('a'), 'inactive CSV focus or DOM lost');
     await openFile('a.csv');
     t.assert(
@@ -846,8 +854,10 @@ const regressionCases = {
     ]);
     const tab = getActiveTab();
     await t.until(() => tab.blobUrls.size === 0 && tab.imageBytes === 0);
-    t.assert(!imagePixelReservations.has(tab) && totalReservedImagePixels === 0,
-      'failed image retained reservation');
+    t.assert(
+      !imagePixelReservations.has(tab) && totalReservedImagePixels === 0,
+      'failed image retained reservation',
+    );
   },
   image_reload_reservation: async () => {
     const pixel = Uint8Array.from(
@@ -862,8 +872,10 @@ const regressionCases = {
     await reloadTab(oldTab);
     const replacement = getActiveTab();
     await t.until(() => replacement.bodyEl.querySelector('img')?.naturalWidth === 1);
-    t.assert(totalReservedImagePixels === 1 && imagePixelReservations.size === 1,
-      'reload double-counted image pixels');
+    t.assert(
+      totalReservedImagePixels === 1 && imagePixelReservations.size === 1,
+      'reload double-counted image pixels',
+    );
   },
   resource_lifecycle: async () => {
     const pixel = Uint8Array.from(
@@ -877,8 +889,10 @@ const regressionCases = {
       const tab = await createTab(workspaceFiles.get('doc-' + i + '.md'));
       await t.until(() => tab.blobUrls.size === 1 && tab.panelEl.querySelector('img')?.naturalWidth === 1);
       revokeTabResources(tab);
-      t.assert(totalReservedImagePixels === 0 && imagePixelReservations.size === 0,
-        'image reservation leaked after close');
+      t.assert(
+        totalReservedImagePixels === 0 && imagePixelReservations.size === 0,
+        'image reservation leaked after close',
+      );
     }
   },
   performance_profile: async () => {
@@ -897,8 +911,17 @@ const regressionCases = {
       await new Promise((resolve) => setTimeout(resolve, 0));
       const elapsed = performance.now() - start;
       const tasks = longTasks.slice(taskStart);
-      console.log('LFV_PERF operation=' + name + ' elapsed=' + elapsed.toFixed(1) +
-        'ms longtasks=' + tasks.length + ' max=' + Math.max(0, ...tasks).toFixed(1) + 'ms');
+      console.log(
+        'LFV_PERF operation=' +
+          name +
+          ' elapsed=' +
+          elapsed.toFixed(1) +
+          'ms longtasks=' +
+          tasks.length +
+          ' max=' +
+          Math.max(0, ...tasks).toFixed(1) +
+          'ms',
+      );
       return elapsed;
     };
     try {

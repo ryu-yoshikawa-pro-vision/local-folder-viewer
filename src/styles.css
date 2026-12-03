@@ -1878,7 +1878,6 @@ button {
   margin-top: 4px;
 }
 
-
 /* Keep off-screen tree rows accessible while allowing the browser to skip their rendering work. */
 .tree-file-btn,
 .tree-dir-btn {

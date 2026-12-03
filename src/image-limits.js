@@ -1,7 +1,13 @@
 function pixels(width, height, multiplier = 1) {
   const value = width * height * multiplier;
-  return Number.isSafeInteger(width) && Number.isSafeInteger(height) &&
-    width > 0 && height > 0 && Number.isSafeInteger(value) && value > 0 ? value : null;
+  return Number.isSafeInteger(width) &&
+    Number.isSafeInteger(height) &&
+    width > 0 &&
+    height > 0 &&
+    Number.isSafeInteger(value) &&
+    value > 0
+    ? value
+    : null;
 }
 function skipGifSubBlocks(bytes, start) {
   let pos = start;
@@ -15,14 +21,20 @@ function skipGifSubBlocks(bytes, start) {
 }
 function gifPixels(bytes, view) {
   if (bytes.length < 13) return null;
-  const width = view.getUint16(6, true), height = view.getUint16(8, true), packed = bytes[10];
+  const width = view.getUint16(6, true),
+    height = view.getUint16(8, true),
+    packed = bytes[10];
   let pos = 13;
   if (packed & 0x80) pos += 3 * (1 << ((packed & 7) + 1));
   if (pos > bytes.length) return null;
-  let frames = 0, ended = false;
+  let frames = 0,
+    ended = false;
   while (pos < bytes.length) {
     const marker = bytes[pos++];
-    if (marker === 0x3b) { ended = true; break; }
+    if (marker === 0x3b) {
+      ended = true;
+      break;
+    }
     if (marker === 0x21) {
       if (pos >= bytes.length) return null;
       pos = skipGifSubBlocks(bytes, pos + 1);
@@ -45,20 +57,31 @@ function webpPixels(bytes, view, matches) {
   if (bytes.length < 20 || !matches(0, 'RIFF') || !matches(8, 'WEBP')) return null;
   const riffEnd = view.getUint32(4, true) + 8;
   if (riffEnd < 20 || riffEnd > bytes.length) return null;
-  let width = 0, height = 0, animated = false, frames = 0;
+  let width = 0,
+    height = 0,
+    animated = false,
+    frames = 0;
   for (let pos = 12; pos + 8 <= riffEnd;) {
     const type = String.fromCharCode(bytes[pos], bytes[pos + 1], bytes[pos + 2], bytes[pos + 3]);
-    const size = view.getUint32(pos + 4, true), data = pos + 8;
+    const size = view.getUint32(pos + 4, true),
+      data = pos + 8;
     if (data + size > riffEnd) return null;
     if (type === 'VP8X' && size >= 10) {
       animated = Boolean(bytes[data] & 2);
       const u24 = (offset) => bytes[offset] | (bytes[offset + 1] << 8) | (bytes[offset + 2] << 16);
-      width = u24(data + 4) + 1; height = u24(data + 7) + 1;
+      width = u24(data + 4) + 1;
+      height = u24(data + 7) + 1;
     } else if (type === 'VP8L' && size >= 5 && bytes[data] === 0x2f) {
       const bits = view.getUint32(data + 1, true);
-      width = (bits & 0x3fff) + 1; height = ((bits >>> 14) & 0x3fff) + 1;
-    } else if (type === 'VP8 ' && size >= 10 &&
-      bytes[data + 3] === 0x9d && bytes[data + 4] === 0x01 && bytes[data + 5] === 0x2a) {
+      width = (bits & 0x3fff) + 1;
+      height = ((bits >>> 14) & 0x3fff) + 1;
+    } else if (
+      type === 'VP8 ' &&
+      size >= 10 &&
+      bytes[data + 3] === 0x9d &&
+      bytes[data + 4] === 0x01 &&
+      bytes[data + 5] === 0x2a
+    ) {
       width = view.getUint16(data + 6, true) & 0x3fff;
       height = view.getUint16(data + 8, true) & 0x3fff;
     } else if (type === 'ANMF') frames++;
@@ -86,10 +109,12 @@ function avifPixels(bytes, view, matches) {
         if (pos + 16 > end) return null;
         const large = view.getBigUint64(pos + 8);
         if (large > BigInt(Number.MAX_SAFE_INTEGER)) return null;
-        size = Number(large); header = 16;
+        size = Number(large);
+        header = 16;
       } else if (size === 0) size = end - pos;
       if (size < header || pos + size > end) return null;
-      const boxEnd = pos + size, dataStart = pos + header;
+      const boxEnd = pos + size,
+        dataStart = pos + header;
       if (type === 'ispe') {
         if (size < header + 12) return null;
         return pixels(view.getUint32(dataStart + 4), view.getUint32(dataStart + 8));
@@ -109,17 +134,23 @@ function avifPixels(bytes, view, matches) {
 }
 function svgPixels(bytes) {
   let source;
-  try { source = new TextDecoder('utf-8', { fatal: true }).decode(bytes); } catch (_) { return null; }
+  try {
+    source = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+  } catch (_) {
+    return null;
+  }
   const root = source.match(/<svg\b([^>]*)>/i);
-  if (!root || /<!DOCTYPE|<!ENTITY|<(?:script|foreignObject|animate|animateMotion|animateTransform|set)\b/i.test(source))
+  if (
+    !root ||
+    /<!DOCTYPE|<!ENTITY|<(?:script|foreignObject|animate|animateMotion|animateTransform|set)\b/i.test(source)
+  )
     return null;
   let elements = 0;
   const tagPattern = /<([a-z][\w:-]*)\b/gi;
   while (tagPattern.exec(source)) if (++elements > 10000) return null;
-  if (/\bon[a-z]+\s*=|\b(?:href|xlink:href)\s*=\s*["'](?!#)|url\(\s*["']?(?!#)/i.test(source))
-    return null;
+  if (/\bon[a-z]+\s*=|\b(?:href|xlink:href)\s*=\s*["'](?!#)|url\(\s*["']?(?!#)/i.test(source)) return null;
   const attribute = (name) => {
-    const match = root[1].match(new RegExp("(?:^|\\s)" + name + "\\s*=\\s*['\"]([^'\"]+)['\"]", "i"));
+    const match = root[1].match(new RegExp('(?:^|\\s)' + name + '\\s*=\\s*[\'"]([^\'"]+)[\'"]', 'i'));
     return match ? match[1].trim() : null;
   };
   const length = (value) => {
@@ -129,10 +160,17 @@ function svgPixels(bytes) {
     const factors = { px: 1, pt: 96 / 72, pc: 16, in: 96, cm: 96 / 2.54, mm: 96 / 25.4, q: 96 / 101.6 };
     return Math.ceil(Number(match[1]) * (factors[(match[2] || 'px').toLowerCase()] || 1));
   };
-  const viewBox = attribute('viewBox')?.split(/[\s,]+/).map(Number);
-  const boxWidth = viewBox?.length === 4 && viewBox.every(Number.isFinite) && viewBox[2] > 0 ? Math.ceil(viewBox[2]) : null;
-  const boxHeight = viewBox?.length === 4 && viewBox.every(Number.isFinite) && viewBox[3] > 0 ? Math.ceil(viewBox[3]) : null;
-  return pixels(length(attribute('width')) || boxWidth || 300, length(attribute('height')) || boxHeight || 150);
+  const viewBox = attribute('viewBox')
+    ?.split(/[\s,]+/)
+    .map(Number);
+  const boxWidth =
+    viewBox?.length === 4 && viewBox.every(Number.isFinite) && viewBox[2] > 0 ? Math.ceil(viewBox[2]) : null;
+  const boxHeight =
+    viewBox?.length === 4 && viewBox.every(Number.isFinite) && viewBox[3] > 0 ? Math.ceil(viewBox[3]) : null;
+  return pixels(
+    length(attribute('width')) || boxWidth || 300,
+    length(attribute('height')) || boxHeight || 150,
+  );
 }
 export function rasterImagePixels(bytes, ext) {
   if (!(bytes instanceof Uint8Array) || bytes.length < 2) return null;

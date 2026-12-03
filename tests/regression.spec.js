@@ -28,11 +28,21 @@ for (const name of cases) {
       const { metrics } = await cdp.send('Performance.getMetrics');
       const values = Object.fromEntries(metrics.map(({ name, value }) => [name, value]));
       const names = [
-        'JSHeapUsedSize', 'JSHeapTotalSize', 'Nodes', 'Documents', 'Frames',
-        'LayoutCount', 'RecalcStyleCount', 'ScriptDuration', 'TaskDuration',
-        'LayoutDuration', 'RecalcStyleDuration',
+        'JSHeapUsedSize',
+        'JSHeapTotalSize',
+        'Nodes',
+        'Documents',
+        'Frames',
+        'LayoutCount',
+        'RecalcStyleCount',
+        'ScriptDuration',
+        'TaskDuration',
+        'LayoutDuration',
+        'RecalcStyleDuration',
       ];
-      const snapshot = Object.fromEntries(names.filter((name) => values[name] !== undefined).map((name) => [name, values[name]]));
+      const snapshot = Object.fromEntries(
+        names.filter((name) => values[name] !== undefined).map((name) => [name, values[name]]),
+      );
       console.log('LFV_PERF metrics=' + label + ' ' + JSON.stringify(snapshot));
     };
     if (cdp) await cdp.send('Performance.enable');

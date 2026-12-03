@@ -100,9 +100,28 @@ test('raster header dimensions are checked without decoding', () => {
   const frame = [0x2c, 0, 0, 0, 0, 10, 0, 20, 0, 0, 2, 1, 0x44, 0];
   const gif = Uint8Array.from([71, 73, 70, 56, 57, 97, 10, 0, 20, 0, 0, 0, 0, ...frame, 0x3b]);
   assert.equal(rasterImagePixels(gif, 'gif'), 200);
-  const animatedGif = Uint8Array.from([71, 73, 70, 56, 57, 97, 10, 0, 20, 0, 0, 0, 0, ...frame, ...frame, 0x3b]);
+  const animatedGif = Uint8Array.from([
+    71,
+    73,
+    70,
+    56,
+    57,
+    97,
+    10,
+    0,
+    20,
+    0,
+    0,
+    0,
+    0,
+    ...frame,
+    ...frame,
+    0x3b,
+  ]);
   assert.equal(rasterImagePixels(animatedGif, 'gif'), 400);
-  const svg = utf8('<svg xmlns="http://www.w3.org/2000/svg" width="20" height="10"><rect width="20" height="10"/></svg>');
+  const svg = utf8(
+    '<svg xmlns="http://www.w3.org/2000/svg" width="20" height="10"><rect width="20" height="10"/></svg>',
+  );
   assert.equal(rasterImagePixels(svg, 'svg'), 200);
   assert.equal(rasterImagePixels(utf8('<svg onload="alert(1)" width="20" height="10"/>'), 'svg'), null);
   const box = (type, payload) => {
@@ -120,28 +139,40 @@ test('raster header dimensions are checked without decoding', () => {
   const concat = (...items) => {
     const out = new Uint8Array(items.reduce((n, item) => n + item.length, 0));
     let offset = 0;
-    for (const item of items) { out.set(item, offset); offset += item.length; }
+    for (const item of items) {
+      out.set(item, offset);
+      offset += item.length;
+    }
     return out;
   };
   const ftyp = new Uint8Array(16);
   new DataView(ftyp.buffer).setUint32(0, 16);
   ftyp.set(utf8('ftyp'), 4);
   ftyp.set(utf8('avif'), 8);
-  const avif = concat(ftyp, box('meta', concat(new Uint8Array(4), box('iprp', box('ipco', box('ispe', ispePayload))))));
+  const avif = concat(
+    ftyp,
+    box('meta', concat(new Uint8Array(4), box('iprp', box('ipco', box('ispe', ispePayload))))),
+  );
   assert.equal(rasterImagePixels(avif, 'avif'), 76800);
   const animatedFtyp = ftyp.slice();
   animatedFtyp.set(utf8('avis'), 8);
   assert.equal(rasterImagePixels(concat(animatedFtyp, avif.slice(16)), 'avif'), null);
 });
 
-
 test('ZIP entry streams stop when the owning workspace is cancelled', async () => {
   const controller = new AbortController();
   let paused = false;
   const stream = {
-    on() { return this; },
-    pause() { paused = true; return this; },
-    resume() { return this; },
+    on() {
+      return this;
+    },
+    pause() {
+      paused = true;
+      return this;
+    },
+    resume() {
+      return this;
+    },
   };
   const pending = readZipEntry({ internalStream: () => stream }, { size: 1, crc32: 0 }, controller.signal);
   controller.abort();

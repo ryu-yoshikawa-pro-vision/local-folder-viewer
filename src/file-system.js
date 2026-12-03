@@ -123,8 +123,10 @@ export function decodeTextMetadata(bytes) {
   let hasCr = false;
   for (let i = 0; i < rawText.length; i++) {
     if (rawText[i] === '\r') {
-      if (rawText[i + 1] === '\n') { hasCrLf = true; i++; }
-      else hasCr = true;
+      if (rawText[i + 1] === '\n') {
+        hasCrLf = true;
+        i++;
+      } else hasCr = true;
     } else if (rawText[i] === '\n') hasLf = true;
   }
   const eol = hasCrLf ? '\r\n' : '\n';
@@ -287,7 +289,9 @@ export function readZipEntry(zipObj, expected, signal) {
       if (done) return;
       done = true;
       cleanup();
-      try { stream.pause(); } catch (_) {}
+      try {
+        stream.pause();
+      } catch (_) {}
       reject(err);
     };
     const abort = () => finishError(new DOMException('ZIP読み込みがキャンセルされました。', 'AbortError'));
@@ -313,7 +317,10 @@ export function readZipEntry(zipObj, expected, signal) {
       }
       const bytes = new Uint8Array(size);
       let offset = 0;
-      for (const chunk of chunks) { bytes.set(chunk, offset); offset += chunk.byteLength; }
+      for (const chunk of chunks) {
+        bytes.set(chunk, offset);
+        offset += chunk.byteLength;
+      }
       resolve(bytes);
     });
     if (signal?.aborted) abort();

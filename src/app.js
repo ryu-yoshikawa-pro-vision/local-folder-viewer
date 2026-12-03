@@ -338,8 +338,7 @@ function releaseTabImage(tab, path, url) {
 function getTabBlobUrl(tab, keyPath, bytes, mimeType, ext) {
   if (tab.blobUrls.has(keyPath)) return tab.blobUrls.get(keyPath);
   const pixels = rasterImagePixels(bytes, ext);
-  if (pixels === null)
-    throw new Error('画像の寸法を安全に確認できないため表示しません。');
+  if (pixels === null) throw new Error('画像の寸法を安全に確認できないため表示しません。');
   reserveImagePixels(tab, keyPath, pixels);
   try {
     const url = URL.createObjectURL(new Blob([bytes], { type: mimeType || 'application/octet-stream' }));
@@ -357,23 +356,29 @@ function attachTabImage(tab, img, path, url) {
     for (const candidate of tab.panelEl.querySelectorAll('img')) {
       if (candidate.getAttribute('src') !== url) continue;
       candidate.removeAttribute('src');
-      candidate.replaceWith(document.createTextNode(
-        `[画像を表示できません: ${candidate.alt || path}${err ? ` (${err.message || err.name})` : ''}]`,
-      ));
+      candidate.replaceWith(
+        document.createTextNode(
+          `[画像を表示できません: ${candidate.alt || path}${err ? ` (${err.message || err.name})` : ''}]`,
+        ),
+      );
     }
     releaseTabImage(tab, path, url);
   };
   img.addEventListener('error', () => fail(new Error('画像のデコードに失敗しました。')), { once: true });
-  img.addEventListener('load', () => {
-    if (tab.disposed || tab.blobUrls.get(path) !== url || !tab.panelEl.contains(img)) return;
-    const naturalPixels = img.naturalWidth * img.naturalHeight;
-    const headerPixels = imagePixelReservations.get(tab)?.get(path) || 0;
-    try {
-      reserveImagePixels(tab, path, Math.max(headerPixels, naturalPixels));
-    } catch (err) {
-      fail(err);
-    }
-  }, { once: true });
+  img.addEventListener(
+    'load',
+    () => {
+      if (tab.disposed || tab.blobUrls.get(path) !== url || !tab.panelEl.contains(img)) return;
+      const naturalPixels = img.naturalWidth * img.naturalHeight;
+      const headerPixels = imagePixelReservations.get(tab)?.get(path) || 0;
+      try {
+        reserveImagePixels(tab, path, Math.max(headerPixels, naturalPixels));
+      } catch (err) {
+        fail(err);
+      }
+    },
+    { once: true },
+  );
   img.decoding = 'async';
   img.src = url;
 }
@@ -1617,14 +1622,19 @@ async function attachMarkdownImage(tab, entry, img, src, isCurrent) {
     const previous = tab.imageBytes || 0;
     assertSize(previous + imgBytes.byteLength, MAX_FILE_BYTES, 'タブ内画像合計');
     const retained = openTabs.filter((t) => t !== tab).reduce((sum, t) => sum + tabRetainedBytes(t), 0);
-    assertSize(retained + updateTabByteLength(tab) + previous + imgBytes.byteLength, MAX_TAB_BYTES, 'タブ合計サイズ');
+    assertSize(
+      retained + updateTabByteLength(tab) + previous + imgBytes.byteLength,
+      MAX_TAB_BYTES,
+      'タブ合計サイズ',
+    );
     const url = getTabBlobUrl(tab, imgEntry.path, imgBytes, mime, imgEntry.ext);
     tab.imageBytes = previous + imgBytes.byteLength;
     if (!imageByteReservations.has(tab)) imageByteReservations.set(tab, new Map());
     imageByteReservations.get(tab).set(imgEntry.path, imgBytes.byteLength);
     attachTabImage(tab, img, imgEntry.path, url);
   } catch (err) {
-    if (img.parentNode) img.replaceWith(document.createTextNode(`[画像を表示できません: ${img.alt || src} (${err.message})]`));
+    if (img.parentNode)
+      img.replaceWith(document.createTextNode(`[画像を表示できません: ${img.alt || src} (${err.message})]`));
   }
 }
 
@@ -1946,10 +1956,19 @@ async function renderMarkdownBodyInto(tab, entry, text, container, isCurrent) {
     if (!isCurrent()) return;
     if (tab.deferImageLoading) {
       const renderSeq = tab.renderSeq;
-      tab.pendingImageLoads.push(() => attachMarkdownImage(tab, entry, img, src, () =>
-        !tab.disposed && renderSeq === tab.renderSeq && tab.epoch === workspaceEpoch &&
-          !tab.workspaceSignal?.aborted,
-      ));
+      tab.pendingImageLoads.push(() =>
+        attachMarkdownImage(
+          tab,
+          entry,
+          img,
+          src,
+          () =>
+            !tab.disposed &&
+            renderSeq === tab.renderSeq &&
+            tab.epoch === workspaceEpoch &&
+            !tab.workspaceSignal?.aborted,
+        ),
+      );
     } else {
       await attachMarkdownImage(tab, entry, img, src, isCurrent);
     }
@@ -1998,8 +2017,13 @@ async function renderEditableTabView(tab) {
     await renderMarkdownBodyInto(tab, entry, text, tab.renderedWrapEl, isCurrent);
   } else if (tab.kind === 'tabular') {
     await renderTabularBodyInto(
-      tab, entry, text, byteLen, tab.renderedWrapEl,
-      () => renderEditableTabHeader(tab), isCurrent,
+      tab,
+      entry,
+      text,
+      byteLen,
+      tab.renderedWrapEl,
+      () => renderEditableTabHeader(tab),
+      isCurrent,
     );
   } else {
     renderSourceBodyInto(tab, entry, text, byteLen, tab.renderedWrapEl);
@@ -2861,11 +2885,14 @@ async function loadTab(entry, options = {}) {
     }
   }
 
-  if (epochAtStart !== workspaceEpoch || tab.disposed ||
+  if (
+    epochAtStart !== workspaceEpoch ||
+    tab.disposed ||
     (tab.pendingOpen &&
       (tab.workspaceSignal?.aborted ||
         tab.openGeneration !== openGeneration ||
-        (tab.openMode === 'single' && tab.selectionGeneration !== selectionGeneration)))) {
+        (tab.openMode === 'single' && tab.selectionGeneration !== selectionGeneration)))
+  ) {
     revokeTabResources(tab);
     return null;
   }
