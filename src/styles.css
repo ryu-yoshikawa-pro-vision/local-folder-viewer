@@ -850,6 +850,7 @@ button {
  * the accessibility tree can retain rendered content; Gemini retrieval is not guaranteed.
  */
 .tab-panel.is-inactive {
+  contain: layout paint style;
   position: absolute;
   top: 0;
   right: 0;
@@ -1560,6 +1561,11 @@ button {
   color: var(--ink);
 }
 
+.csv-table.csv-table-fixed {
+  table-layout: fixed;
+  width: max(100%, var(--csv-table-min-width, 100%));
+}
+
 .csv-table thead th {
   background: var(--bg-sidebar);
   color: var(--ink);
@@ -1870,4 +1876,12 @@ button {
 }
 .developer-files-label input {
   margin-top: 4px;
+}
+
+
+/* Keep off-screen tree rows accessible while allowing the browser to skip their rendering work. */
+.tree-file-btn,
+.tree-dir-btn {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 34px;
 }
