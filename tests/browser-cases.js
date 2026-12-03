@@ -853,9 +853,12 @@ const regressionCases = {
       { rawPath: 'root/broken.png', loadBytes: async () => broken },
     ]);
     const tab = getActiveTab();
-    await t.until(() => tab.blobUrls.size === 0 && tab.imageBytes === 0);
+    await t.until(() => tab.renderedWrapEl.textContent.includes('[画像を表示できません'));
     t.assert(
-      !imagePixelReservations.has(tab) && totalReservedImagePixels === 0,
+      tab.blobUrls.size === 0 &&
+        tab.imageBytes === 0 &&
+        !imagePixelReservations.has(tab) &&
+        totalReservedImagePixels === 0,
       'failed image retained reservation',
     );
   },
@@ -882,11 +885,13 @@ const regressionCases = {
       atob('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+Wk3sAAAAASUVORK5CYII='),
       (c) => c.charCodeAt(0),
     );
-    const entries = Array.from({ length: 20 }, (_, i) => t.entry('doc-' + i + '.md', '![pixel](pixel.png)'));
+    const entries = [t.entry('index.txt', 'start')];
+    entries.push(...Array.from({ length: 20 }, (_, i) => t.entry('doc-' + i + '.md', '![pixel](pixel.png)')));
     entries.push({ rawPath: 'root/pixel.png', loadBytes: async () => pixel });
     await t.ws(entries);
     for (let i = 0; i < 20; i++) {
       const tab = await createTab(workspaceFiles.get('doc-' + i + '.md'));
+      tabPanelsEl.appendChild(tab.panelEl);
       await t.until(() => tab.blobUrls.size === 1 && tab.panelEl.querySelector('img')?.naturalWidth === 1);
       revokeTabResources(tab);
       t.assert(
