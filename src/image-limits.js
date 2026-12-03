@@ -220,23 +220,47 @@ function svgPixels(bytes) {
     return null;
   const elements = doc.getElementsByTagName('*');
   if (elements.length > 10000) return null;
+  const ids = new Map();
+  const uses = [];
+  const safeStyle = /^(fill|fill-opacity|fill-rule|stroke|stroke-width|stroke-opacity|stroke-linecap|stroke-linejoin|stroke-miterlimit|stroke-dasharray|stroke-dashoffset|opacity|color|stop-color|stop-opacity|font-family|font-size|font-weight|font-style|text-anchor|display|visibility)$/i;
   for (const el of elements) {
     if (
       el.namespaceURI !== root.namespaceURI ||
-      /^(script|foreignObject|animate|animateMotion|animateTransform|set|style|image|feImage)$/i.test(
-        el.localName,
-      )
+      /^(script|foreignObject|animate|animateMotion|animateTransform|set|style|image|filter|pattern|mask|marker)$/i.test(el.localName)
     )
       return null;
+    const id = el.getAttribute('id');
+    if (id) {
+      if (ids.has(id)) return null;
+      ids.set(id, el);
+    }
+    if (el.localName === 'use') uses.push(el);
     for (const attr of el.attributes) {
       if (
         /^on/i.test(attr.localName) ||
-        attr.localName === 'style' ||
         (attr.localName === 'href' && !attr.value.startsWith('#')) ||
         /url\(\s*["']?(?!#)/i.test(attr.value)
       )
         return null;
+      if (attr.localName === 'style') {
+        // Accept common inline presentation properties, not sizing, filters, references or CSS escapes.
+        for (const declaration of attr.value.split(';')) {
+          if (!declaration.trim()) continue;
+          const colon = declaration.indexOf(':');
+          if (colon < 1 || !safeStyle.test(declaration.slice(0, colon).trim()) ||
+              /[\\{}@]|url\s*\(|var\s*\(/i.test(declaration.slice(colon + 1))) return null;
+        }
+      }
     }
+  }
+  // Bound the expanded DOM for local, nonrecursive use references.
+  let expanded = elements.length;
+  for (const use of uses) {
+    const href = use.getAttribute('href') || use.getAttributeNS('http://www.w3.org/1999/xlink', 'href');
+    const target = href?.startsWith('#') ? ids.get(href.slice(1)) : null;
+    if (!target || target.localName === 'use' || target.querySelector('use') || target.contains(use)) return null;
+    expanded += 1 + target.getElementsByTagName('*').length;
+    if (expanded > 10000) return null;
   }
   const length = (value) => {
     if (!value) return null;
@@ -245,8 +269,25 @@ function svgPixels(bytes) {
     const factors = { px: 1, pt: 96 / 72, pc: 16, in: 96, cm: 96 / 2.54, mm: 96 / 25.4, q: 96 / 101.6 };
     return Math.ceil(Number(match[1]) * (factors[(match[2] || 'px').toLowerCase()] || 1));
   };
-  // viewBox specifies user coordinates, not intrinsic pixel dimensions.
-  return pixels(length(root.getAttribute('width')), length(root.getAttribute('height')));
+  // viewBox is a coordinate system and an intrinsic aspect ratio, not a pixel count.
+  const widthAttr = root.getAttribute('width');
+  const heightAttr = root.getAttribute('height');
+  const width = length(widthAttr);
+  const height = length(heightAttr);
+  if (width !== null && height !== null) return pixels(width, height);
+  const relative = (value) => value === null || /^\s*(?:auto|100%)\s*$/i.test(value);
+  const box = root.getAttribute('viewBox')?.trim().split(/[\s,]+/).map(Number);
+  if (!box || box.length !== 4 || !box.every(Number.isFinite) || box[2] <= 0 || box[3] <= 0)
+    return null;
+  const ratio = box[2] / box[3];
+  if (!Number.isFinite(ratio) || ratio <= 0) return null;
+  if (relative(widthAttr) && relative(heightAttr)) {
+    // CSS default object sizing: reserve the full 300x150 default rectangle.
+    return pixels(300, 150);
+  }
+  if (width !== null && relative(heightAttr)) return pixels(width, Math.ceil(width / ratio));
+  if (height !== null && relative(widthAttr)) return pixels(Math.ceil(height * ratio), height);
+  return null;
 }
 export function rasterImagePixels(bytes, ext) {
   if (!(bytes instanceof Uint8Array) || bytes.length < 2) return null;

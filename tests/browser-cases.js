@@ -786,6 +786,7 @@ const regressionCases = {
     treeRevision++;
     updateTreeDirectory(closed);
     let done = false;
+    const started = performance.now();
     const rendering = renderTree().then(() => {
       done = true;
     });
@@ -793,6 +794,13 @@ const regressionCases = {
     t.assert(!done, 'nested tree was rebuilt synchronously');
     await rendering;
     t.assert(fileTreeEl.querySelectorAll('.tree-file-btn').length === 5000, 'nested files missing');
+    const expandMs = performance.now() - started;
+    const collapseStart = performance.now();
+    treeDirButtons.get('parent').click();
+    await renderTree();
+    const collapseMs = performance.now() - collapseStart;
+    console.log('LFV_PERF nested-expand=' + expandMs.toFixed(1) + 'ms collapse=' + collapseMs.toFixed(1) + 'ms');
+    if (window.__lfvPerfStrict) t.assert(expandMs < 1200 && collapseMs < 500, 'nested tree exceeded budget');
   },
   incremental_tree_and_tabs: async () => {
     const entries = Array.from({ length: 1000 }, (_, i) => t.entry(`file-${i}.txt`, 'sample'));
@@ -1063,6 +1071,26 @@ const regressionCases = {
     await exitEditMode(tab);
     t.assert(tab.blobUrls.size === 0 && totalReservedImagePixels === 0, 'removed reference retained image');
   },
+  cancelled_mounted_image_read: async () => {
+    const started = t.gate();
+    const release = t.gate();
+    const svg = '<svg xmlns="http://www.w3.org/2000/svg" width="2" height="2"/>';
+    await t.ws([t.entry('README.md', '# Original'), {
+      rawPath: 'root/pixel.svg',
+      size: t.bytes(svg).length,
+      loadBytes: async () => { started.resolve(); await release.promise; return t.bytes(svg); },
+    }]);
+    const tab = getActiveTab();
+    t.edit(tab, '# Old\n\n![pixel](pixel.svg)');
+    const rendering = renderEditableTabView(tab);
+    await started.promise;
+    t.edit(tab, '# New');
+    release.resolve();
+    t.assert(!(await rendering), 'obsolete mounted image rendering succeeded');
+    t.assert(!tab.renderedWrapEl.querySelector('img:not([src])') && tab.blobUrls.size === 0, 'cancelled image retained incomplete DOM');
+    await exitEditMode(tab);
+    t.assert(tab.previewText === '# New' && tab.headings[0].textContent === 'New', 'latest preview missing');
+  },
   reused_image_budget_and_stale_error: async () => {
     const svg = '<svg xmlns="http://www.w3.org/2000/svg" width="2" height="2"/>';
     await t.ws([t.entry('README.md', '![pixel](pixel.svg)'), t.entry('pixel.svg', svg), t.entry('z.txt', 'z')]);
@@ -1088,8 +1116,12 @@ const regressionCases = {
       rasterImagePixels(svg('width="20" height="10" viewBox="0 0 100000 100000"'), 'svg') === 200,
       'viewBox was counted as pixels',
     );
+    t.assert(rasterImagePixels(svg('viewBox="0 0 20 10"'), 'svg') === 45000, 'viewBox-only sizing rejected');
+    t.assert(rasterImagePixels(svg('width="20" height="10"', '<path style="fill:red;stroke:blue"/>'), 'svg') === 200, 'safe inline style rejected');
+    t.assert(rasterImagePixels(svg('width="20" height="10"', '<defs><path id="p"/></defs><use href="#p"/>'), 'svg') === 200, 'simple use rejected');
     for (const input of [
-      svg('viewBox="0 0 20 10"'),
+      svg('width="20" height="10"', '<g id="p"><use href="#p"/></g>'),
+      svg('width="20" height="10"', '<filter id="f"><feGaussianBlur stdDeviation="100"/></filter>'),
       svg('width="20" height="10" style="width:100000px"'),
       svg('width="20" height="10"', '<style>svg { width: 100000px }</style>'),
       svg('width="20" height="10"', '<image href="https://example.invalid/x"/>'),
@@ -1244,8 +1276,12 @@ const regressionCases = {
       const tab = getActiveTab();
       enterEditMode(tab);
       await frames();
+      const mirrorStart = performance.now();
       await measure('edit-input', () => t.edit(tab, markdown + '\nnew'));
       await t.until(() => tab.previewText === tab.draftText);
+      const mirrorMs = performance.now() - mirrorStart;
+      console.log('LFV_PERF mirror-complete=' + mirrorMs.toFixed(1) + 'ms');
+      if (window.__lfvPerfStrict) t.assert(mirrorMs < 1500, 'mirror update exceeded budget');
       await measure('edit-exit', () => exitEditMode(tab));
       await measure('close-all', () => {
         closeAllTabsInternal();
@@ -1280,7 +1316,8 @@ const regressionCases = {
     await t.ws([t.entry('a.txt', 'other'), t.entry('b.csv', text)]);
     await openFile('b.csv');
     const tab = getActiveTab();
-    await measure('fill', () => t.fillCsv(tab));
+    const fillMs = await measure('fill', () => t.fillCsv(tab));
+    if (window.__lfvPerfStrict) t.assert(fillMs < 5000, 'full CSV fill exceeded budget');
     t.assert(
       tab.renderedWrapEl.querySelectorAll('td,th').length === MAX_TABLE_CELLS,
       'full table incomplete',
@@ -1297,10 +1334,12 @@ const regressionCases = {
     }
   },
   memory_lifecycle: async () => {
-    const content = '# Heading\n\nparagraph\n\n'.repeat(500);
+    const content = '# Heading\n\nparagraph\n\n'.repeat(500) + '![pixel](pixel.svg)';
     const file = t.file(content, { name: 'a.md' });
-    await t.ws([file.entry, t.entry('b.csv', Array(100).fill('a,b,c').join('\n'))], { writable: true });
+    const svg = '<svg xmlns="http://www.w3.org/2000/svg" width="2" height="2"/>';
+    await t.ws([file.entry, t.entry('b.csv', Array(100).fill('a,b,c').join('\n')), t.entry('pixel.svg', svg)], { writable: true });
     const a = getActiveTab();
+    t.assert(a.blobUrls.size === 1 && totalReservedImagePixels === 4, 'memory image fixture not loaded');
     await openFile('b.csv');
     await openFile('a.md');
     t.edit(a, content + '\nnew');

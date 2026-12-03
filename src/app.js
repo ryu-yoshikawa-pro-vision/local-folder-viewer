@@ -431,9 +431,20 @@ async function hydrateDeferredImages(tab) {
   const pending = tab.pendingImageLoads || [];
   tab.pendingImageLoads = [];
   tab.deferImageLoading = false;
-  for (const load of pending) {
-    if (tab.disposed || tab.epoch !== workspaceEpoch || tab.renderController?.signal.aborted) break;
-    await load();
+  const originalImages = [...tab.panelEl.querySelectorAll('img:not([src])')];
+  const signal = tab.renderController?.signal;
+  try {
+    for (const load of pending) {
+      if (tab.disposed || tab.epoch !== workspaceEpoch || signal?.aborted) break;
+      await load();
+    }
+  } finally {
+    if (signal?.aborted && !tab.disposed) {
+      for (const img of originalImages) {
+        if (tab.panelEl.contains(img) && !img.hasAttribute('src'))
+          img.replaceWith(document.createTextNode(`[画像の読み込みを中止: ${img.alt || '画像'}]`));
+      }
+    }
   }
 }
 
