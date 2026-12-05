@@ -449,8 +449,12 @@ async function hydrateDeferredImages(tab) {
   }
 }
 
+// Reserve the larger body size until a replacement write has completed or failed.
+const replacementSaveBytes = new WeakMap();
+
 function tabRetainedBytes(tab) {
-  return (tab.editable ? updateTabByteLength(tab) : tab.currentByteLength) + (tab.imageBytes || 0);
+  const body = tab.editable ? updateTabByteLength(tab) : tab.currentByteLength;
+  return Math.max(body, replacementSaveBytes.get(tab) || 0) + (tab.imageBytes || 0);
 }
 
 function retainedTabBytes() {
@@ -1909,7 +1913,7 @@ async function attachMarkdownImage(tab, entry, img, src, isCurrent) {
     assertSize(previous + imgBytes.byteLength, MAX_FILE_BYTES, 'タブ内画像合計');
     const retained = openTabs.filter((t) => t !== tab).reduce((sum, t) => sum + tabRetainedBytes(t), 0);
     assertSize(
-      retained + updateTabByteLength(tab) + previous + imgBytes.byteLength,
+      retained + tabRetainedBytes(tab) + imgBytes.byteLength,
       MAX_TAB_BYTES,
       'タブ合計サイズ',
     );
@@ -2996,6 +3000,11 @@ async function saveTabToDisk(tab, replacementText) {
   renderEditableTabHeader(tab);
   try {
     assertSize(outBytes.byteLength, textSizeLimit(tab.kind), '保存サイズ');
+    if (replacing) {
+      if (retainedTabBytes() - updateTabByteLength(tab) + outBytes.byteLength > MAX_TAB_BYTES)
+        return failure('タブ合計サイズが上限を超えるため保存できません。');
+      replacementSaveBytes.set(tab, outBytes.byteLength);
+    }
     if (typeof entry.fileHandle.queryPermission === 'function') {
       // Invoke requestPermission directly from the save gesture, before file I/O.
       const perm =
@@ -3092,6 +3101,7 @@ async function saveTabToDisk(tab, replacementText) {
     if (!tab.disposed && epoch === workspaceEpoch) showNotice(message);
     return { ok: false, conflict: false, message };
   } finally {
+    replacementSaveBytes.delete(tab);
     tab.isSaving = false;
     syncWorkspaceRefreshButton();
     if (!tab.disposed && epoch === workspaceEpoch) renderEditableTabHeader(tab);

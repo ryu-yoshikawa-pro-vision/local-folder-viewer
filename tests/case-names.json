@@ -5,6 +5,8 @@
   "replacement_review_copy_download",
   "replacement_review_failed_recompare",
   "replacement_review_navigation_and_budget",
+  "replacement_review_pending_capacity",
+  "replacement_review_unchanged_backup",
   "replacement_performance",
   "replacement_near_tab_budget",
   "startup_csp",

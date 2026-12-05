@@ -93,7 +93,8 @@ export function showReplacementReview(target, actions) {
     element.addEventListener(type, listener, { signal: listeners.signal });
   const pageCount = () => pages.length;
   function sync() {
-    const ready = Boolean(candidate?.diff.pages.length && !busy && !loading);
+    const available = Boolean(candidate && !busy && !loading);
+    const ready = available && Boolean(candidate.diff.pages.length);
     const valid = actions.valid();
     save.disabled = !ready || !valid || stale || !approved.checked || !actions.writable();
     recompare.disabled = !candidate || busy || loading || !valid || !stale;
@@ -101,8 +102,8 @@ export function showReplacementReview(target, actions) {
     const warning = get('stale');
     warning.toggleAttribute('hidden', !candidate || (!stale && valid));
     warning.textContent = checkError || '元ファイルが変更されたため、現在の差分では保存できません。';
-    download.disabled = !ready || !approved.checked;
-    approved.disabled = !ready;
+    download.disabled = !available || !approved.checked;
+    approved.disabled = !available;
     previous.disabled = !ready || page === 0;
     next.disabled = !ready || page >= pageCount() - 1;
     first.disabled = previous.disabled;

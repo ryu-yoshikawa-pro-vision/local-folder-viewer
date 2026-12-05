@@ -443,6 +443,73 @@ const regressionCases = {
     await t.until(() => !dialog.open && !document.getElementById('replacement-target').textContent);
     t.assert(t.text(file.state.bytes) === candidate, 'navigation or whitespace changed bytes');
   },
+  replacement_review_pending_capacity: async () => {
+    const file = t.file('a\n');
+    const late = t.gate();
+    await t.ws([file.entry, t.entry('other.txt', 'other'), t.entry('late.txt', 'x'.repeat(100), late.promise)], {
+      writable: true,
+    });
+    await openFile('other.txt');
+    const other = getActiveTab();
+    await openFile('a.txt');
+    const tab = getActiveTab();
+    other.currentByteLength = MAX_TAB_BYTES - 150;
+    other.byteLengthText = other.draftText;
+    const pending = openFile('late.txt');
+    await t.until(() => activeLoads > 0);
+    file.options.onWrite = async () => {
+      late.resolve();
+      await pending;
+      t.assert(!findTabByPath('late.txt'), 'pending load bypassed replacement reservation');
+    };
+    openReplacementReview(tab);
+    const dialog = document.getElementById('replacement-dialog');
+    const input = document.getElementById('replacement-input');
+    const approve = document.getElementById('replacement-approved');
+    const data = new DataTransfer();
+    data.items.add(new File(['b'.repeat(128)], 'a.txt'));
+    input.files = data.files;
+    input.dispatchEvent(new Event('change'));
+    await t.until(() => !approve.disabled);
+    approve.click();
+    document.getElementById('replacement-save').click();
+    await t.until(() => !dialog.open && !document.getElementById('replacement-target').textContent);
+    t.assert(file.state.closes === 1 && retainedTabBytes() <= MAX_TAB_BYTES, 'save exceeded retained budget');
+    t.assert(!replacementSaveBytes.has(tab), 'save reservation retained');
+  },
+  replacement_review_unchanged_backup: async () => {
+    const file = t.file('same\n');
+    await t.ws([file.entry], { writable: true });
+    const tab = getActiveTab();
+    file.h.getFile = async () => { throw Error('read denied'); };
+    openReplacementReview(tab);
+    const dialog = document.getElementById('replacement-dialog');
+    const input = document.getElementById('replacement-input');
+    const approve = document.getElementById('replacement-approved');
+    const download = document.getElementById('replacement-download');
+    const data = new DataTransfer();
+    data.items.add(new File(['same\n'], 'a.txt'));
+    input.files = data.files;
+    input.dispatchEvent(new Event('change'));
+    await t.until(() => !approve.disabled);
+    approve.click();
+    t.assert(document.getElementById('replacement-save').disabled && !download.disabled, 'unchanged backup blocked');
+    let blob;
+    const originalUrl = URL.createObjectURL;
+    const originalClick = HTMLAnchorElement.prototype.click;
+    try {
+      URL.createObjectURL = (value) => { blob = value; return 'blob:diagnostic'; };
+      HTMLAnchorElement.prototype.click = function () {};
+      download.click();
+      t.assert((await blob.text()) === 'same\n', 'unchanged backup differs');
+    } finally {
+      URL.createObjectURL = originalUrl;
+      HTMLAnchorElement.prototype.click = originalClick;
+    }
+    t.assert(file.state.writes === 0, 'unchanged backup wrote to disk');
+    document.getElementById('replacement-cancel').click();
+    await t.until(() => !dialog.open && !document.getElementById('replacement-target').textContent);
+  },
   replacement_performance: async () => {
     const dialog = document.getElementById('replacement-dialog');
     const input = document.getElementById('replacement-input');
@@ -572,19 +639,21 @@ const regressionCases = {
         await t.until(() => !dialog.open && !document.getElementById('replacement-target').textContent);
         t.assert(document.querySelectorAll('*').length <= baseline + 5, 'replacement DOM retained');
       }
-      await openFile('large.txt');
+      await measure('repeat:switch', () => openFile('large.txt'));
       for (let i = 0; i < 20; i++) {
-        openReplacementReview(tab);
-        const data = new DataTransfer();
-        data.items.add(new File([changed], 'large.txt'));
-        input.files = data.files;
-        input.dispatchEvent(new Event('change'));
-        await t.until(() => !approve.disabled);
-        document.getElementById('replacement-cancel').click();
-        await t.until(() => !dialog.open && !document.getElementById('replacement-target').textContent);
+        await measure('repeat-' + i + ':import-close', async () => {
+          openReplacementReview(tab);
+          const data = new DataTransfer();
+          data.items.add(new File([changed], 'large.txt'));
+          input.files = data.files;
+          input.dispatchEvent(new Event('change'));
+          await t.until(() => !approve.disabled);
+          document.getElementById('replacement-cancel').click();
+          await t.until(() => !dialog.open && !document.getElementById('replacement-target').textContent);
+        });
       }
       t.assert(!output.childNodes.length, 'replacement output retained');
-      await openFile('save.txt');
+      await measure('large:save-target-switch', () => openFile('save.txt'));
       openReplacementReview(getActiveTab());
       const saveData = new DataTransfer();
       saveData.items.add(new File([changed], 'save.txt'));
