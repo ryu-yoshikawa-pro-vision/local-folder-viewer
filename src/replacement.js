@@ -7,7 +7,13 @@ function visibleText(value, whitespace) {
     /[\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]/g,
     (char) => '⟦U+' + char.charCodeAt(0).toString(16).toUpperCase().padStart(4, '0') + '⟧',
   );
-  return whitespace ? visible.replace(/ /g, '·').replace(/\t/g, '→\t').replace(/\n/g, '↵') : visible;
+  return whitespace
+    ? visible
+        .replace(/[·→↵]/g, (char) => '⟦U+' + char.charCodeAt(0).toString(16).toUpperCase().padStart(4, '0') + '⟧')
+        .replace(/ /g, '·')
+        .replace(/\t/g, '→\t')
+        .replace(/\n/g, '↵')
+    : visible;
 }
 
 /** @param {HTMLElement} cell */
@@ -314,7 +320,7 @@ export function showReplacementReview(target, actions) {
       actions.displayPath +
       '\n警告: ' +
       (current.warnings.join(' / ') || 'なし') +
-      (stale || !actions.valid() ? ' / 対象変更あり（古い差分）' : '') +
+      (checkError ? ' / ' + checkError : stale || !actions.valid() ? ' / 対象変更あり（古い差分）' : '') +
       '\n\n';
     const result = await actions.copy(includePrompt ? prompt + patch : patch);
     if (dialog.open && !reading.signal.aborted && candidate === current)
