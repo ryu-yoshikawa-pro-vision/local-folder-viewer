@@ -189,6 +189,40 @@
       </div>
     </div>
 
+    <dialog id="replacement-dialog" aria-labelledby="replacement-title">
+      <h2 id="replacement-title">変更内容の確認</h2>
+      <p>上書き対象：<strong id="replacement-target"></strong></p>
+      <p id="replacement-access"></p>
+      <label class="replacement-picker">
+        修正後のファイルを選択、またはここへドロップ
+        <input id="replacement-input" type="file" />
+      </label>
+      <p>取り込み元：<span id="replacement-source"></span></p>
+      <p id="replacement-status" role="status"></p>
+      <ul id="replacement-warnings"></ul>
+      <p>この検証は内容の正しさを保証しません。必要に応じてGeminiなどで差分をレビューしてください。</p>
+      <div class="replacement-controls">
+        <label><input type="checkbox" id="replacement-unified" /> 統合表示</label>
+        <label><input type="checkbox" id="replacement-context" /> 前後3行を表示</label>
+        <button type="button" id="replacement-previous" class="btn-open-folder">前へ</button>
+        <span id="replacement-position" aria-live="polite"></span>
+        <button type="button" id="replacement-next" class="btn-open-folder">次へ</button>
+        <button type="button" id="replacement-copy" class="btn-open-folder">差分をコピー</button>
+        <button type="button" id="replacement-review" class="btn-open-folder">レビュー依頼をコピー</button>
+      </div>
+      <p>左：変更前 / 右：変更後（統合表示では − が削除、+ が追加）</p>
+      <div id="replacement-output" tabindex="0" aria-label="変更前後の差分"></div>
+      <label
+        ><input type="checkbox" id="replacement-approved" /> 保存先・すべての変更箇所・警告を確認しました。</label
+      >
+      <p id="replacement-feedback" role="status"></p>
+      <div class="replacement-controls">
+        <button type="button" id="replacement-cancel" class="btn-open-folder">キャンセル</button>
+        <button type="button" id="replacement-download" class="btn-open-folder">別名でダウンロード</button>
+        <button type="button" id="replacement-save" class="btn-save">上書き保存する</button>
+      </div>
+    </dialog>
+
     <!-- BUILD_APP -->
   </body>
 </html>

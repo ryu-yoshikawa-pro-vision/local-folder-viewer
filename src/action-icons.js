@@ -3,6 +3,7 @@ const actionIconPaths = {
   reload: 'M20 8a8 8 0 0 0-14-2L3 9 M3 3v6h6 M4 16a8 8 0 0 0 14 2l3-3 M21 21v-6h-6',
   zip: 'M5 3h10l4 4v14H5z M15 3v5h4 M10 4v2m2 0v2m-2 0v2m2 0v2m-2 0v2m0 1h3v3h-3z',
   download: 'M12 3v12m-5-5 5 5 5-5 M4 16v5h16v-5',
+  upload: 'M12 16V3m-5 5 5-5 5 5 M4 16v5h16v-5',
   edit: 'M4 20l4-1 12-12-3-3L5 16z M14 7l3 3',
   copy: 'M8 8h12v12H8z M4 16V4h12',
   copied: 'm4 12 5 5L20 6',

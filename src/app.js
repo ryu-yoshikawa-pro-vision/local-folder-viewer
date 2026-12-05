@@ -63,6 +63,7 @@ import {
   computeByteLength,
 } from './utils.js';
 import { parseFrontmatter } from './parsers.js';
+import { showReplacementReview } from './replacement.js';
 import { rasterImagePixels } from './image-limits.js';
 import { iconSvg, setActionIcon, setIconTooltip, initActionTooltips } from './action-icons.js';
 
@@ -552,7 +553,7 @@ async function copyText(text, btnEl) {
       /* fallback */
     }
   }
-  if (!copied && request !== latestCopyRequest) return;
+  if (!copied && request !== latestCopyRequest) return false;
   if (!copied) {
     const previousFocus = document.activeElement;
     const ta = document.createElement('textarea');
@@ -561,7 +562,7 @@ async function copyText(text, btnEl) {
       ta.readOnly = true;
       ta.style.position = 'fixed';
       ta.style.left = '-9999px';
-      document.body.appendChild(ta);
+      (document.querySelector('#replacement-dialog[open]') || document.body).appendChild(ta);
       ta.select();
       copied = document.execCommand('copy');
     } catch (_) {
@@ -572,10 +573,10 @@ async function copyText(text, btnEl) {
         previousFocus.focus({ preventScroll: true });
     }
   }
-  if (request !== latestCopyRequest) return;
+  if (request !== latestCopyRequest) return false;
   if (!copied) {
     showNotice('クリップボードへのコピーを実行できませんでした。');
-    return;
+    return false;
   }
   if (noticeTextEl.textContent === 'クリップボードへのコピーを実行できませんでした。') hideNotice();
   copyStatusEl.textContent = 'コピー済み';
@@ -587,6 +588,7 @@ async function copyText(text, btnEl) {
   copyFeedbackTimer = window.setTimeout(() => {
     if (request === latestCopyRequest) resetCopyFeedback();
   }, 1600);
+  return true;
 }
 
 function createFrontmatterElement(fields, baseFilePath) {
@@ -2531,6 +2533,13 @@ function renderEditableTabHeader(tab) {
   encodingToken.textContent = `${tab.encoding || 'UTF-8'}${tab.mixedEol ? ' / 混在改行' : ''}${tab.canSave === false ? ' / 上書き不可' : ''}`;
   metaEl.appendChild(encodingToken);
   appendReloadButton(metaEl, tab, entry);
+  const importBtn = document.createElement('button');
+  importBtn.type = 'button';
+  importBtn.className = 'btn-action';
+  setActionIcon(importBtn, 'upload', 'ファイルを取り込む', '修正後のファイルを差分確認して取り込む');
+  importBtn.disabled = Boolean(tab.isDirty || tab.isSaving || tab.isReloading);
+  importBtn.addEventListener('click', () => openReplacementReview(tab));
+  metaEl.appendChild(importBtn);
   if (!hasHandle || tab.isDirty) {
     const downloadBtn = document.createElement('button');
     downloadBtn.type = 'button';
@@ -2918,8 +2927,49 @@ async function revertTabDraft(tab) {
   }
 }
 
-async function saveTabToDisk(tab) {
-  if (!tab || tab.disposed || !tab.editable || tab.isSaving || !tab.isDirty) return;
+/** @param {TabRecord} tab */
+function openReplacementReview(tab) {
+  if (!tab?.editable || tab.disposed || tab.isDirty || tab.isSaving || tab.isReloading) return;
+  const entry = workspaceFiles.get(tab.path);
+  const epoch = workspaceEpoch;
+  const savedBytes = tab.savedBytes;
+  const savedText = tab.savedText;
+  const valid = () =>
+    !tab.disposed &&
+    !tab.isDirty &&
+    !tab.isSaving &&
+    !tab.isReloading &&
+    epoch === workspaceEpoch &&
+    openTabs.includes(tab) &&
+    workspaceFiles.get(tab.path) === entry &&
+    tab.savedBytes === savedBytes &&
+    tab.savedText === savedText;
+  showReplacementReview(tab, {
+    valid,
+    writable: Boolean(entry?.fileHandle && tab.canSave),
+    check: async () =>
+      !entry?.fileHandle || bytesEqual(await readFileBytes(await entry.fileHandle.getFile()), savedBytes),
+    save: async (text) => {
+      if (!valid()) return false;
+      if (
+        retainedTabBytes() - updateTabByteLength(tab) + computeByteLength(text, tab.eol, tab.hadBom) >
+        MAX_TAB_BYTES
+      ) {
+        showNotice('タブ合計サイズが上限を超えるため保存できません。');
+        return false;
+      }
+      return (await saveTabToDisk(tab, text)) === true;
+    },
+    copy: (text) => copyText(text, null),
+  });
+}
+
+/** @param {TabRecord} tab @param {string} [replacementText] */
+async function saveTabToDisk(tab, replacementText) {
+  const replacing = replacementText !== undefined;
+  if (!tab || tab.disposed || !tab.editable || tab.isSaving || (replacing ? tab.isDirty : !tab.isDirty))
+    return false;
+  if (!replacing && document.querySelector('#replacement-dialog[open]')) return false;
   if (tab.isReloading) {
     showNotice('再読み込みが完了してから保存してください。');
     return;
@@ -2931,7 +2981,8 @@ async function saveTabToDisk(tab) {
     );
     return;
   }
-  const textToSave = tab.draftText;
+  const textToSave = replacing ? replacementText : tab.draftText;
+  if (textToSave === tab.savedText) return false;
   const outBytes = encodeTextForDisk(textToSave, tab.eol, tab.hadBom);
   const epoch = workspaceEpoch;
   if (decodeTextMetadata(outBytes).text !== textToSave) {
@@ -2979,6 +3030,12 @@ async function saveTabToDisk(tab) {
     writable = null;
     tab.savedBytes = outBytes;
     tab.savedText = textToSave;
+    if (replacing) {
+      tab.draftText = textToSave;
+      tab.editableHeadingCache = null;
+      tab.renderController?.abort();
+      if (tab.textareaEl) tab.textareaEl.value = textToSave;
+    }
     tab.isDirty = tab.draftText !== textToSave;
     tab.justSaved = !tab.isDirty;
     if (tab.disposed || epoch !== workspaceEpoch) return;
@@ -2994,6 +3051,18 @@ async function saveTabToDisk(tab) {
         renderEditableTabHeader(tab);
       }
     }, 2000);
+    if (replacing) {
+      try {
+        const rendered = await renderEditableTabView(tab);
+        if (rendered && !tab.disposed) {
+          setTabPanelFocus(tab, tab.id === activeTabId);
+          if (tab.id === activeTabId) buildTocAndScrollSpy(tab);
+        }
+      } catch (err) {
+        showNotice('保存しましたが、プレビュー更新に失敗しました: ' + err.message);
+      }
+    }
+    return true;
   } catch (err) {
     if (writable) {
       try {
@@ -3854,6 +3923,10 @@ backdropEl.addEventListener('click', closeDrawer);
 window.addEventListener('keydown', (e) => {
   if (e.isComposing) return;
   const mod = e.ctrlKey || e.metaKey;
+  if (document.querySelector('#replacement-dialog[open]')) {
+    if (mod && ['s', 'e'].includes(e.key.toLowerCase())) e.preventDefault();
+    return;
+  }
   if (mod && !e.altKey && !e.shiftKey) {
     const key = e.key.toLowerCase();
     if (key === 's') {
@@ -3887,7 +3960,7 @@ window.addEventListener('keydown', (e) => {
 });
 
 window.addEventListener('beforeunload', (e) => {
-  if (hasAnyDirtyTabs() || hasSavingTabs()) {
+  if (hasAnyDirtyTabs() || hasSavingTabs() || document.querySelector('#replacement-dialog[open]')) {
     e.preventDefault();
     e.returnValue = '';
   }
@@ -3904,6 +3977,7 @@ function isFileDrag(e) {
 window.addEventListener('dragenter', (e) => {
   if (!isFileDrag(e)) return;
   e.preventDefault();
+  if (document.querySelector('#replacement-dialog[open]')) return;
   dragCounter++;
   dropOverlayEl.classList.remove('hidden');
 });
@@ -3925,6 +3999,7 @@ window.addEventListener('drop', (e) => {
   e.preventDefault();
   dragCounter = 0;
   dropOverlayEl.classList.add('hidden');
+  if (document.querySelector('#replacement-dialog[open]')) return;
   if (e.dataTransfer) handleDroppedData(e.dataTransfer);
 });
 
