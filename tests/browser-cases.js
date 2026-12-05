@@ -355,7 +355,9 @@ const regressionCases = {
     input.dispatchEvent(new Event('change'));
     await t.until(() => !approve.disabled);
     t.assert(
-      stale.textContent.includes('read denied') && !stale.hidden && warnings.textContent.includes('空ファイル'),
+      stale.textContent.includes('read denied') &&
+        !stale.hidden &&
+        warnings.textContent.includes('空ファイル'),
       'candidate or read reason lost',
     );
     approve.click();
@@ -370,14 +372,18 @@ const regressionCases = {
     file.state.bytes = t.bytes('x\n'.repeat(100001));
     recompare.click();
     await t.until(
-      () => !recompare.disabled && document.getElementById('replacement-status').textContent.includes('再比較失敗'),
+      () =>
+        !recompare.disabled &&
+        document.getElementById('replacement-status').textContent.includes('再比較失敗'),
     );
     t.assert(warnings.textContent.includes('空ファイル') && save.disabled, 'failed diff lost warning');
     file.state.bytes = t.bytes('latest\n');
     recompare.click();
     await t.until(() => !approve.disabled && recompare.hidden);
     t.assert(
-      !approve.checked && save.disabled && document.getElementById('replacement-output').textContent.includes('latest'),
+      !approve.checked &&
+        save.disabled &&
+        document.getElementById('replacement-output').textContent.includes('latest'),
       'retry did not compare current file',
     );
     approve.click();
@@ -407,7 +413,9 @@ const regressionCases = {
     input.dispatchEvent(new Event('change'));
     await t.until(() => !approve.disabled);
     t.assert(
-      output.textContent.includes('·') && output.textContent.includes('→') && output.textContent.includes('↵'),
+      output.textContent.includes('·') &&
+        output.textContent.includes('→') &&
+        output.textContent.includes('↵'),
       'whitespace markers missing',
     );
     whitespace.click();
@@ -449,15 +457,18 @@ const regressionCases = {
     const json = '{"value":"' + 'x'.repeat(3900000) + '"}';
     const yaml = 'value: "' + 'x'.repeat(3900000) + '"\n';
     const writable = t.file(old, { name: 'save.txt' });
-    await t.ws([
-      t.entry('large.txt', old),
-      t.entry('rows.txt', nearLimit),
-      t.entry('large.md', markdown),
-      t.entry('large.csv', csv),
-      t.entry('large.json', json),
-      t.entry('large.yaml', yaml),
-      writable.entry,
-    ], { writable: true });
+    await t.ws(
+      [
+        t.entry('large.txt', old),
+        t.entry('rows.txt', nearLimit),
+        t.entry('large.md', markdown),
+        t.entry('large.csv', csv),
+        t.entry('large.json', json),
+        t.entry('large.yaml', yaml),
+        writable.entry,
+      ],
+      { writable: true },
+    );
     await openFile('rows.txt');
     await openFile('large.md');
     await openFile('large.csv');
@@ -467,11 +478,13 @@ const regressionCases = {
     const tab = getActiveTab();
     const tasks = [];
     const observer = new PerformanceObserver((list) => {
-      for (const entry of list.getEntries()) tasks.push({ startTime: entry.startTime, duration: entry.duration });
+      for (const entry of list.getEntries())
+        tasks.push({ startTime: entry.startTime, duration: entry.duration });
     });
     observer.observe({ type: 'longtask', buffered: false });
     try {
-      const frames = () => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+      const frames = () =>
+        new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
       const measure = async (label, fn) => {
         await frames();
         const begin = performance.now();
@@ -479,7 +492,17 @@ const regressionCases = {
         await frames();
         const end = performance.now();
         const relevant = tasks.filter((task) => task.startTime >= begin && task.startTime < end);
-        console.log('LFV_PERF replacement-phase=' + label + ' elapsed=' + (end - begin).toFixed(1) + 'ms longtasks=' + relevant.length + ' max=' + Math.max(0, ...relevant.map((task) => task.duration)).toFixed(1) + 'ms');
+        console.log(
+          'LFV_PERF replacement-phase=' +
+            label +
+            ' elapsed=' +
+            (end - begin).toFixed(1) +
+            'ms longtasks=' +
+            relevant.length +
+            ' max=' +
+            Math.max(0, ...relevant.map((task) => task.duration)).toFixed(1) +
+            'ms',
+        );
         await window.__lfvReviewMetrics?.(label);
         return value;
       };
@@ -496,10 +519,24 @@ const regressionCases = {
         await measure(name + ':switch', () => openFile(path));
         const baseline = document.querySelectorAll('*').length;
         const target = getActiveTab();
-        const prepared = await measure(name + ':prepare', () => prepareReplacement(new File([candidate], path), target));
+        const prepared = await measure(name + ':prepare', () =>
+          prepareReplacement(new File([candidate], path), target),
+        );
         const d = prepared.diff;
-        console.log('LFV_PERF replacement-quality=' + name + ' coarse=' + d.coarse + ' added=' + d.added + ' removed=' + d.removed + ' groups=' + d.changes);
-        if (name === 'dispersed' && !d.coarse) t.assert(d.added === 199 && d.removed === 199, 'dispersed diff quality');
+        console.log(
+          'LFV_PERF replacement-quality=' +
+            name +
+            ' coarse=' +
+            d.coarse +
+            ' added=' +
+            d.added +
+            ' removed=' +
+            d.removed +
+            ' groups=' +
+            d.changes,
+        );
+        if (name === 'dispersed' && !d.coarse)
+          t.assert(d.added === 199 && d.removed === 199, 'dispersed diff quality');
         const patch = await measure(name + ':patch', () => replacementPatch(d, target.path));
         t.assert(patch.length > 0, 'empty performance patch');
         openReplacementReview(getActiveTab());
@@ -570,7 +607,11 @@ const regressionCases = {
       });
       t.assert(t.text(writable.state.bytes) === changed && writable.state.closes === 1, 'large save failed');
       console.log(
-        'LFV_PERF replacement longtasks=' + tasks.length + ' max=' + Math.max(0, ...tasks.map((task) => task.duration)).toFixed(1) + 'ms',
+        'LFV_PERF replacement longtasks=' +
+          tasks.length +
+          ' max=' +
+          Math.max(0, ...tasks.map((task) => task.duration)).toFixed(1) +
+          'ms',
       );
     } finally {
       observer.disconnect();
@@ -581,13 +622,20 @@ const regressionCases = {
     const file = t.file('a\n');
     const large = 'x'.repeat(4 * 1024 * 1024);
     await t.ws(
-      [file.entry, ...Array.from({ length: 7 }, (_, i) => t.entry('large-' + i + '.txt', large)), t.entry('tail.txt', large.slice(0, -64))],
+      [
+        file.entry,
+        ...Array.from({ length: 7 }, (_, i) => t.entry('large-' + i + '.txt', large)),
+        t.entry('tail.txt', large.slice(0, -64)),
+      ],
       { writable: true },
     );
     for (let i = 0; i < 7; i++) await openFile('large-' + i + '.txt');
     await openFile('tail.txt');
     await openFile('a.txt');
-    t.assert(openTabs.length === 9 && retainedTabBytes() > MAX_TAB_BYTES - 128, 'near-budget fixture not loaded');
+    t.assert(
+      openTabs.length === 9 && retainedTabBytes() > MAX_TAB_BYTES - 128,
+      'near-budget fixture not loaded',
+    );
     openReplacementReview(getActiveTab());
     const dialog = document.getElementById('replacement-dialog');
     const input = document.getElementById('replacement-input');
@@ -600,7 +648,11 @@ const regressionCases = {
     approve.click();
     document.getElementById('replacement-save').click();
     await t.until(() => !approve.checked && !approve.disabled);
-    t.assert(file.state.writes === 0 && document.getElementById('replacement-feedback').textContent.includes('タブ合計サイズ'), 'near-budget save guard');
+    t.assert(
+      file.state.writes === 0 &&
+        document.getElementById('replacement-feedback').textContent.includes('タブ合計サイズ'),
+      'near-budget save guard',
+    );
     document.getElementById('replacement-cancel').click();
     await t.until(() => !dialog.open && !document.getElementById('replacement-target').textContent);
     closeAllTabsInternal();

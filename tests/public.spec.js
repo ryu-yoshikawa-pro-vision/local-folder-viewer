@@ -116,7 +116,9 @@ test('published bundle and ZIP editing @public', async ({ page }, testInfo) => {
   expect(readFileSync(await replacementFile.path(), 'utf8')).toBe('h\nreplacement\n');
   await page.locator('#replacement-cancel').click();
   await expect(page.locator('#replacement-dialog')).toBeHidden();
-  await expect(page.locator('.tab-panel:not(.is-inactive) .csv-table tbody tr')).not.toContainText('replacement');
+  await expect(page.locator('.tab-panel:not(.is-inactive) .csv-table tbody tr')).not.toContainText(
+    'replacement',
+  );
   await edit.focus();
   await expect(edit).toBeFocused();
   await expect(tooltip).toHaveText('編集モードに切り替え (Ctrl+E)');
@@ -168,7 +170,10 @@ test('published bundle and ZIP editing @public', async ({ page }, testInfo) => {
     buffer: await zip.generateAsync({ type: 'nodebuffer' }),
   });
   await expect(local.locator('.md-body h1')).toHaveText('Sample');
-  await local.locator('.tab-panel:not(.is-inactive)').getByRole('button', { name: 'ファイルを取り込む', exact: true }).click();
+  await local
+    .locator('.tab-panel:not(.is-inactive)')
+    .getByRole('button', { name: 'ファイルを取り込む', exact: true })
+    .click();
   await local.locator('#replacement-input').setInputFiles({
     name: 'README.md',
     mimeType: 'text/markdown',

@@ -72,7 +72,9 @@ for (const name of cases) {
       await page.exposeFunction('__lfvReviewMetrics', async (label) => {
         const { metrics } = await cdp.send('Performance.getMetrics');
         const values = Object.fromEntries(metrics.map(({ name, value }) => [name, value]));
-        console.log('LFV_PERF replacement-heap=' + label + ' bytes=' + values.JSHeapUsedSize + ' nodes=' + values.Nodes);
+        console.log(
+          'LFV_PERF replacement-heap=' + label + ' bytes=' + values.JSHeapUsedSize + ' nodes=' + values.Nodes,
+        );
       });
     }
     const csvCdp = name === 'full_csv_performance' ? await page.context().newCDPSession(page) : null;

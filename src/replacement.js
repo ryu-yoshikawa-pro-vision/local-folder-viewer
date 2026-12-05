@@ -9,7 +9,10 @@ function visibleText(value, whitespace) {
   );
   return whitespace
     ? visible
-        .replace(/[·→↵]/g, (char) => '⟦U+' + char.charCodeAt(0).toString(16).toUpperCase().padStart(4, '0') + '⟧')
+        .replace(
+          /[·→↵]/g,
+          (char) => '⟦U+' + char.charCodeAt(0).toString(16).toUpperCase().padStart(4, '0') + '⟧',
+        )
         .replace(/ /g, '·')
         .replace(/\t/g, '→\t')
         .replace(/\n/g, '↵')
