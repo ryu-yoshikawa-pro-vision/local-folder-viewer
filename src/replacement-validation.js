@@ -4,18 +4,12 @@ import { assertSize, decodeTextMetadata, encodeTextForDisk, getExt, readFileByte
 import {
   BINARY_EXTS,
   IMAGE_MIMES,
-  MAX_MARKDOWN_BYTES,
-  MAX_TABLE_BYTES,
-  MAX_TEXT_BYTES,
+  textSizeLimit,
 } from './constants.js';
 import { buildReplacementDiff } from './diff.js';
 
-export function replacementLimit(kind) {
-  return kind === 'markdown' ? MAX_MARKDOWN_BYTES : kind === 'tabular' ? MAX_TABLE_BYTES : MAX_TEXT_BYTES;
-}
-
-export async function prepareReplacement(file, target, signal = undefined) {
-  const limit = replacementLimit(target.kind);
+ export async function prepareReplacement(file, target, signal = undefined) {
+  const limit = textSizeLimit(target.kind);
   assertSize(file.size, limit, '取り込みサイズ');
   const ext = getExt(file.name);
   if (BINARY_EXTS.has(ext) || Object.hasOwn(IMAGE_MIMES, ext))
@@ -23,7 +17,12 @@ export async function prepareReplacement(file, target, signal = undefined) {
   const metadata = decodeTextMetadata(await readFileBytes(file, signal));
   if (!metadata.canSave || metadata.encoding !== 'UTF-8')
     throw new Error('UTF-8の統一改行テキストのみ取り込めます。');
-  const text = metadata.text;
+  return prepareReplacementText(metadata.text, file.name, target, signal);
+}
+
+export async function prepareReplacementText(text, name, target, signal = undefined) {
+  const limit = textSizeLimit(target.kind);
+  const ext = getExt(name);
   const bytes = encodeTextForDisk(
     text,
     target.canSave ? target.eol : '\n',
@@ -34,12 +33,13 @@ export async function prepareReplacement(file, target, signal = undefined) {
   if (!outputMetadata.canSave || outputMetadata.text !== text)
     throw new Error('元の形式に正確に変換できません。');
   const warnings = [];
-  if (file.name !== target.name) warnings.push('取り込みファイル名が保存先と異なります。');
+  if (name !== target.name) warnings.push('取り込みファイル名が保存先と異なります。');
   if (ext !== target.ext) warnings.push('拡張子が保存先と異なります。');
   if (!text && target.savedText) warnings.push('空ファイルになります。すべての内容が削除されます。');
   if (target.savedText.length && text.length < target.savedText.length * 0.7)
     warnings.push('本文が30%以上短くなっています。省略がないか確認してください。');
-  if (/^\s*(?:\x60{3}|~{3})[^\n]*\n[\s\S]*(?:\x60{3}|~{3})\s*$/.test(text))
+  const trimmed = text.trim();
+  if (/^(?:\x60{3}|~{3})[^\n]*\n/.test(trimmed) && /(?:\x60{3}|~{3})$/.test(trimmed))
     warnings.push('本文全体がコードフェンスで囲まれている可能性があります。');
   if (/[\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]/.test(text))
     warnings.push('不可視文字や方向制御文字を含みます。');
@@ -64,10 +64,10 @@ export async function prepareReplacement(file, target, signal = undefined) {
   if (target.kind === 'tabular') {
     try {
       const delimiter = target.ext === 'tsv' ? '\t' : ',';
-      const old = parseDelimitedTable(target.savedText, delimiter);
+      const oldHeader = JSON.stringify(parseDelimitedTable(target.savedText, delimiter)[0]);
       const next = parseDelimitedTable(text, delimiter);
       if (
-        JSON.stringify(old[0]) !== JSON.stringify(next[0]) ||
+        oldHeader !== JSON.stringify(next[0]) ||
         next.some((row) => row.length !== next[0]?.length)
       )
         warnings.push('表のヘッダーまたは列構成が変わっています。');
@@ -76,9 +76,10 @@ export async function prepareReplacement(file, target, signal = undefined) {
     }
   }
   signal?.throwIfAborted();
-  const diff = await buildReplacementDiff(target.savedText, text);
+  const diff = await buildReplacementDiff(target.savedText, text, signal);
   signal?.throwIfAborted();
   if (diff.oldCount && diff.removed >= Math.max(10, diff.oldCount * 0.3))
     warnings.push('変更前の行の30%以上が削除または置換されています。');
-  return { text, bytes, diff, warnings, name: file.name };
+  if (diff.coarse) warnings.push('詳細差分の計算上限に達したため、変更範囲をまとめて削除・追加として表示します。');
+  return { text, byteLength: bytes.byteLength, diff, warnings, name };
 }

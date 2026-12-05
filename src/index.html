@@ -204,7 +204,7 @@
       <div class="replacement-controls">
         <label><input type="checkbox" id="replacement-unified" /> 統合表示</label>
         <label><input type="checkbox" id="replacement-context" /> 前後3行を表示</label>
-        <label><input type="checkbox" id="replacement-all" /> 未変更箇所も表示</label>
+        <label><input type="checkbox" id="replacement-all" /> 未変更箇所も表示（コピーも全文）</label>
         <button type="button" id="replacement-previous" class="btn-open-folder">前へ</button>
         <span id="replacement-position" aria-live="polite"></span>
         <button type="button" id="replacement-next" class="btn-open-folder">次へ</button>
@@ -219,6 +219,7 @@
       >
       <p id="replacement-feedback" role="status"></p>
       <div class="replacement-controls">
+        <button type="button" id="replacement-recompare" class="btn-open-folder" hidden>再読み込みして再比較</button>
         <button type="button" id="replacement-cancel" class="btn-open-folder">キャンセル</button>
         <button type="button" id="replacement-download" class="btn-open-folder">別名でダウンロード</button>
         <button type="button" id="replacement-save" class="btn-save">上書き保存する</button>

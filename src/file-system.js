@@ -355,3 +355,18 @@ export function readZipEntry(zipObj, expected, signal) {
 export function decodeTextBytes(bytes) {
   return decodeTextMetadata(bytes).text;
 }
+
+/** Download a validated byte sequence without changing the workspace. */
+export function downloadBytes(bytes, name) {
+  const url = URL.createObjectURL(new Blob([bytes], { type: 'application/octet-stream' }));
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = name;
+  (document.querySelector('dialog[open]') || document.body).appendChild(a);
+  try {
+    a.click();
+  } finally {
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 30000);
+  }
+}

@@ -31,8 +31,7 @@ import {
   MAX_PENDING_LOADS,
   MAX_TABS,
   MAX_ZIP_BYTES,
-  MAX_TABLE_BYTES,
-  MAX_MARKDOWN_BYTES,
+  textSizeLimit,
   MAX_TEXT_BYTES,
   MAX_FILE_BYTES,
   MAX_FILES,
@@ -51,6 +50,7 @@ import {
   decodeTextMetadata,
   decodeTextBytes,
   encodeTextForDisk,
+  downloadBytes,
   inspectZip,
   readZipEntry,
 } from './file-system.js';
@@ -2415,8 +2415,7 @@ async function renderEditableTabView(tab) {
   }
   tab.previewBudgetFallback = false;
   const byteLen = updateTabByteLength(tab);
-  const limit =
-    tab.kind === 'markdown' ? MAX_MARKDOWN_BYTES : tab.kind === 'tabular' ? MAX_TABLE_BYTES : MAX_TEXT_BYTES;
+  const limit = textSizeLimit(tab.kind);
   const retainedWithoutOwnImages = openTabs.includes(tab) ? retainedTabBytes() - (tab.imageBytes || 0) : 0;
   if (byteLen > limit || retainedWithoutOwnImages > MAX_TAB_BYTES) {
     tab.previewSuppressed = true;
@@ -2494,14 +2493,7 @@ function downloadDraft(tab) {
     showNotice('UTF-8に正確に変換できない文字があるためダウンロードを中止しました。');
     return;
   }
-  const url = URL.createObjectURL(new Blob([bytes], { type: 'application/octet-stream' }));
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = tab.canSave ? tab.name : `${tab.name}.utf8.txt`;
-  document.body.appendChild(a);
-  a.click();
-  a.remove();
-  setTimeout(() => URL.revokeObjectURL(url), 30000);
+  downloadBytes(bytes, tab.canSave ? tab.name : `${tab.name}.utf8.txt`);
 }
 
 function renderEditableTabHeader(tab) {
@@ -2932,8 +2924,8 @@ function openReplacementReview(tab) {
   if (!tab?.editable || tab.disposed || tab.isDirty || tab.isSaving || tab.isReloading) return;
   const entry = workspaceFiles.get(tab.path);
   const epoch = workspaceEpoch;
-  const savedBytes = tab.savedBytes;
-  const savedText = tab.savedText;
+  let savedBytes = tab.savedBytes;
+  let savedText = tab.savedText;
   const valid = () =>
     !tab.disposed &&
     !tab.isDirty &&
@@ -2946,9 +2938,22 @@ function openReplacementReview(tab) {
     tab.savedText === savedText;
   showReplacementReview(tab, {
     valid,
-    writable: Boolean(entry?.fileHandle && tab.canSave),
-    check: async () =>
-      !entry?.fileHandle || bytesEqual(await readFileBytes(await entry.fileHandle.getFile()), savedBytes),
+    displayPath: getFullDisplayPath(tab.path),
+    writable: () => Boolean(entry?.fileHandle && tab.canSave),
+    check: async (signal) => {
+      if (!entry?.fileHandle) return true;
+      const file = await entry.fileHandle.getFile();
+      return file.size === savedBytes.length && bytesEqual(await readFileBytes(file, signal), savedBytes);
+    },
+    reload: async () => {
+      if (!valid() || !entry?.fileHandle) return null;
+      const refreshed = await reloadTab(tab);
+      if (!refreshed?.editable || refreshed.disposed || epoch !== workspaceEpoch) return null;
+      tab = refreshed;
+      savedBytes = tab.savedBytes;
+      savedText = tab.savedText;
+      return tab;
+    },
     save: async (text) => {
       if (!valid()) return false;
       if (
@@ -2958,7 +2963,7 @@ function openReplacementReview(tab) {
         showNotice('タブ合計サイズが上限を超えるため保存できません。');
         return false;
       }
-      return (await saveTabToDisk(tab, text)) === true;
+      return await saveTabToDisk(tab, text);
     },
     copy: (text) => copyText(text, null),
   });
@@ -2996,11 +3001,7 @@ async function saveTabToDisk(tab, replacementText) {
   try {
     assertSize(
       outBytes.byteLength,
-      tab.kind === 'markdown'
-        ? MAX_MARKDOWN_BYTES
-        : tab.kind === 'tabular'
-          ? MAX_TABLE_BYTES
-          : MAX_TEXT_BYTES,
+      textSizeLimit(tab.kind),
       '保存サイズ',
     );
     if (typeof entry.fileHandle.queryPermission === 'function') {
@@ -3011,26 +3012,42 @@ async function saveTabToDisk(tab, replacementText) {
           : await entry.fileHandle.queryPermission({ mode: 'readwrite' });
       if (perm !== 'granted') throw new Error('書き込み権限が許可されませんでした。');
     }
-    const current = await readFileBytes(await entry.fileHandle.getFile());
-    if (!bytesEqual(current, tab.savedBytes)) {
+    const currentFile = await entry.fileHandle.getFile();
+    const current =
+      currentFile.size === tab.savedBytes.length ? await readFileBytes(currentFile) : null;
+    if (!current || !bytesEqual(current, tab.savedBytes)) {
       showNotice(
         '外部でファイルが変更されています。上書きせずに中止しました。別アプリで変更を確認し、必要に応じて編集内容をコピーしてから再読み込みしてください。',
       );
-      return;
+      return 'conflict';
     }
     if (tab.disposed || epoch !== workspaceEpoch) return;
     writable = await entry.fileHandle.createWritable({ mode: 'exclusive' });
     // Recheck after opening the temporary write stream. External OS changes are not atomically lockable.
-    const latest = await readFileBytes(await entry.fileHandle.getFile());
-    if (!bytesEqual(latest, current)) throw new Error('保存開始中に外部変更を検出しました。');
+    const unchanged = async () => {
+      const file = await entry.fileHandle.getFile();
+      return file.size === current.length && bytesEqual(await readFileBytes(file), current);
+    };
+    if (!(await unchanged())) {
+      showNotice('保存開始中に外部変更を検出しました。');
+      await writable.abort();
+      writable = null;
+      return 'conflict';
+    }
     await writable.write(outBytes);
-    const beforeCommit = await readFileBytes(await entry.fileHandle.getFile());
-    if (!bytesEqual(beforeCommit, current)) throw new Error('書き込み中に外部変更を検出しました。');
+    if (!(await unchanged())) {
+      showNotice('書き込み中に外部変更を検出しました。');
+      await writable.abort();
+      writable = null;
+      return 'conflict';
+    }
     await writable.close();
     writable = null;
     tab.savedBytes = outBytes;
     tab.savedText = textToSave;
     if (replacing) {
+      clearTimeout(tab.mirrorTimer);
+      tab.mirrorTimer = null;
       tab.draftText = textToSave;
       tab.editableHeadingCache = null;
       tab.renderController?.abort();
@@ -3142,6 +3159,7 @@ async function reloadTab(tab) {
     } else {
       await hydrateDeferredImages(replacement);
     }
+    return replacement;
   } catch (err) {
     if (
       err.name !== 'AbortError' &&
@@ -3440,11 +3458,9 @@ async function loadTab(entry, options, workspaceSignalAtStart) {
     ) {
       populateBinaryPanel(tab, entry, byteLength);
     } else {
-      const limit = MARKDOWN_EXTS.has(entry.ext)
-        ? MAX_MARKDOWN_BYTES
-        : TABULAR_EXTS.has(entry.ext)
-          ? MAX_TABLE_BYTES
-          : MAX_TEXT_BYTES;
+      const limit = textSizeLimit(
+        MARKDOWN_EXTS.has(entry.ext) ? 'markdown' : TABULAR_EXTS.has(entry.ext) ? 'tabular' : 'source',
+      );
       assertSize(byteLength, limit, 'テキストプレビューサイズ');
       try {
         const ready = await setupEditableTextPanel(tab, entry, bytes);
