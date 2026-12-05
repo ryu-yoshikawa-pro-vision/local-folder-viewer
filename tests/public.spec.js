@@ -99,6 +99,24 @@ test('published bundle and ZIP editing @public', async ({ page }, testInfo) => {
   await expect(copy.locator('svg')).toHaveCount(1);
   await expect(edit.locator('.action-label')).toBeHidden();
   await expect(copy.locator('.action-label')).toBeHidden();
+  await header.getByRole('button', { name: 'ファイルを取り込む', exact: true }).click();
+  await page.locator('#replacement-input').setInputFiles({
+    name: 'data.csv',
+    mimeType: 'text/csv',
+    buffer: Buffer.from('h\nreplacement\n'),
+  });
+  await expect(page.locator('#replacement-output')).toContainText('replacement');
+  await expect(page.locator('#replacement-save')).toBeDisabled();
+  await page.locator('#replacement-approved').check();
+  await expect(page.locator('#replacement-save')).toBeDisabled();
+  const replacementDownload = page.waitForEvent('download');
+  await page.locator('#replacement-download').click();
+  const replacementFile = await replacementDownload;
+  expect(replacementFile.suggestedFilename()).toBe('data.replacement.csv');
+  expect(readFileSync(await replacementFile.path(), 'utf8')).toBe('h\nreplacement\n');
+  await page.locator('#replacement-cancel').click();
+  await expect(page.locator('#replacement-dialog')).toBeHidden();
+  await expect(page.locator('.tab-panel:not(.is-inactive) .csv-table tbody tr')).not.toContainText('replacement');
   await edit.focus();
   await expect(edit).toBeFocused();
   await expect(tooltip).toHaveText('編集モードに切り替え (Ctrl+E)');
@@ -144,6 +162,23 @@ test('published bundle and ZIP editing @public', async ({ page }, testInfo) => {
   await expect(local.locator('#btn-sidebar-open').locator('svg')).toHaveCount(1);
   await expect(local.locator('#btn-download-app')).toBeHidden();
   expect(await local.evaluate(() => typeof window.JSZip)).toBe('function');
+  await local.locator('#zip-input').setInputFiles({
+    name: 'demo.zip',
+    mimeType: 'application/zip',
+    buffer: await zip.generateAsync({ type: 'nodebuffer' }),
+  });
+  await expect(local.locator('.md-body h1')).toHaveText('Sample');
+  await local.locator('.tab-panel:not(.is-inactive)').getByRole('button', { name: 'ファイルを取り込む', exact: true }).click();
+  await local.locator('#replacement-input').setInputFiles({
+    name: 'README.md',
+    mimeType: 'text/markdown',
+    buffer: Buffer.from('# Offline changed\n'),
+  });
+  await expect(local.locator('#replacement-output')).toContainText('Offline·changed');
+  await local.locator('#replacement-approved').check();
+  const localDownload = local.waitForEvent('download');
+  await local.locator('#replacement-download').click();
+  expect(readFileSync(await (await localDownload).path(), 'utf8')).toBe('# Offline changed\n');
   await local.close();
   expect(errors).toEqual([]);
   expect(external).toEqual([]);

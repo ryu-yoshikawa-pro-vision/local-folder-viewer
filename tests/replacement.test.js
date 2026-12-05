@@ -153,3 +153,11 @@ test('CSV candidate validation does not depend on parsing the original', async (
   const invalid = await prepareReplacement(new File(['"invalid'], 'a.csv'), csv);
   assert.ok(invalid.warnings.some((warning) => warning.includes('候補のCSV/TSV')));
 });
+
+test('dispersed edits preserve exactness even when the detail budget is exhausted', async () => {
+  const old = Array.from({ length: 20000 }, (_, i) => 'row ' + i + '\n').join('');
+  const next = old.replace(/^row (?:[1-9]\d*00)$/gm, (line) => line + ' edited');
+  const diff = await buildReplacementDiff(old, next);
+  if (!diff.coarse) assert.equal(diff.added, 199);
+  assert.equal(applyPatch(old, replacementPatch(diff, 'x.txt')), next);
+});
