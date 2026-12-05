@@ -161,7 +161,6 @@ export async function buildReplacementDiff(before, after, signal = undefined) {
     removed,
     changes: groups.filter((group) => !group.equal).length,
     oldCount: old.length,
-    newCount: next.length,
   };
 }
 
@@ -234,8 +233,7 @@ export function replacementPatch(diff, path, full = false) {
   return lines.join('');
 }
 
-export function replacementPage(diff, index, context, includeUnchanged = false, pages = undefined) {
-  const page = (pages || replacementPages(diff, context, includeUnchanged))[index];
+export function replacementPage(diff, page) {
   const rows = [];
   for (const range of page || []) {
     const group = diff.groups[range.index];

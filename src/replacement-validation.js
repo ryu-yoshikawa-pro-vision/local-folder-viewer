@@ -60,16 +60,21 @@ export async function prepareReplacementText(text, name, target, signal = undefi
     }
   }
   if (target.kind === 'tabular') {
+    const delimiter = target.ext === 'tsv' ? '\t' : ',';
+    let old;
     try {
-      const delimiter = target.ext === 'tsv' ? '\t' : ',';
-      const old = inspectDelimitedTable(target.savedText, delimiter);
-      await new Promise((resolve) => setTimeout(resolve, 0));
-      signal?.throwIfAborted();
+      old = inspectDelimitedTable(target.savedText, delimiter);
+    } catch (_) {
+      warnings.push('元のCSV/TSVを解析できないため、列構成の比較は未実施です。');
+    }
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    signal?.throwIfAborted();
+    try {
       const next = inspectDelimitedTable(text, delimiter);
-      if (JSON.stringify(old.header) !== JSON.stringify(next.header) || next.ragged)
+      if (next.ragged || (old && JSON.stringify(old.header) !== JSON.stringify(next.header)))
         warnings.push('表のヘッダーまたは列構成が変わっています。');
     } catch (_) {
-      warnings.push('CSV/TSVを解析できません。構文または解析上限を確認してください。');
+      warnings.push('候補のCSV/TSVを解析できません。構文または解析上限を確認してください。');
     }
   }
   signal?.throwIfAborted();

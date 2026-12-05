@@ -2947,23 +2947,18 @@ function openReplacementReview(tab) {
     },
     reload: async () => {
       if (!valid() || !entry?.fileHandle) return null;
-      const refreshed = await reloadTab(tab);
+      const refreshed = await reloadTab(tab, true);
       if (!refreshed?.editable || refreshed.disposed || epoch !== workspaceEpoch) return null;
       tab = refreshed;
       savedBytes = tab.savedBytes;
       savedText = tab.savedText;
       return tab;
     },
-    save: async (text) => {
-      if (!valid()) return false;
-      if (
-        retainedTabBytes() - updateTabByteLength(tab) + computeByteLength(text, tab.eol, tab.hadBom) >
-        MAX_TAB_BYTES
-      ) {
-        showNotice('タブ合計サイズが上限を超えるため保存できません。');
-        return false;
-      }
-      return await saveTabToDisk(tab, text);
+    save: async (candidate) => {
+      if (!valid()) return { ok: false, conflict: true, message: '保存対象が変更されました。' };
+      if (retainedTabBytes() - updateTabByteLength(tab) + candidate.byteLength > MAX_TAB_BYTES)
+        return { ok: false, conflict: false, message: 'タブ合計サイズが上限を超えるため保存できません。' };
+      return await saveTabToDisk(tab, candidate.text);
     },
     copy: (text) => copyText(text, null),
   });
@@ -2971,28 +2966,28 @@ function openReplacementReview(tab) {
 
 /** @param {TabRecord} tab @param {string} [replacementText] */
 async function saveTabToDisk(tab, replacementText) {
+  const failure = (message, conflict = false) => {
+    showNotice(message);
+    return { ok: false, conflict, message };
+  };
   const replacing = replacementText !== undefined;
   if (!tab || tab.disposed || !tab.editable || tab.isSaving || (replacing ? tab.isDirty : !tab.isDirty))
-    return false;
-  if (!replacing && document.querySelector('#replacement-dialog[open]')) return false;
-  if (tab.isReloading) {
-    showNotice('再読み込みが完了してから保存してください。');
-    return;
-  }
+    return { ok: false, conflict: false, message: '保存できる状態ではありません。' };
+  if (!replacing && document.querySelector('#replacement-dialog[open]'))
+    return { ok: false, conflict: false, message: '差分確認中です。' };
+  if (tab.isReloading) return failure('再読み込みが完了してから保存してください。');
   const entry = workspaceFiles.get(tab.path);
   if (!entry?.fileHandle || !tab.canSave) {
-    showNotice(
+    return failure(
       '元の文字コード・改行を安全に維持できないか、書き込み権限のないファイルです。上書きできません。',
     );
-    return;
   }
   const textToSave = replacing ? replacementText : tab.draftText;
-  if (textToSave === tab.savedText) return false;
+  if (textToSave === tab.savedText) return { ok: true, conflict: false, message: '' };
   const outBytes = encodeTextForDisk(textToSave, tab.eol, tab.hadBom);
   const epoch = workspaceEpoch;
   if (decodeTextMetadata(outBytes).text !== textToSave) {
-    showNotice('UTF-8に正確に変換できない文字があるため保存を中止しました。');
-    return;
+    return failure('UTF-8に正確に変換できない文字があるため保存を中止しました。');
   }
   let writable = null;
   let committed = false;
@@ -3012,12 +3007,12 @@ async function saveTabToDisk(tab, replacementText) {
     const currentFile = await entry.fileHandle.getFile();
     const current = currentFile.size === tab.savedBytes.length ? await readFileBytes(currentFile) : null;
     if (!current || !bytesEqual(current, tab.savedBytes)) {
-      showNotice(
+      return failure(
         '外部でファイルが変更されています。上書きせずに中止しました。別アプリで変更を確認し、必要に応じて編集内容をコピーしてから再読み込みしてください。',
+        true,
       );
-      return 'conflict';
     }
-    if (tab.disposed || epoch !== workspaceEpoch) return;
+    if (tab.disposed || epoch !== workspaceEpoch) return failure('保存対象が変更されました。', true);
     writable = await entry.fileHandle.createWritable({ mode: 'exclusive' });
     // Recheck after opening the temporary write stream. External OS changes are not atomically lockable.
     const unchanged = async () => {
@@ -3025,17 +3020,21 @@ async function saveTabToDisk(tab, replacementText) {
       return file.size === current.length && bytesEqual(await readFileBytes(file), current);
     };
     if (!(await unchanged())) {
-      showNotice('保存開始中に外部変更を検出しました。');
-      await writable.abort();
-      writable = null;
-      return 'conflict';
+      try {
+        await writable.abort();
+      } finally {
+        writable = null;
+      }
+      return failure('保存開始中に外部変更を検出しました。', true);
     }
     await writable.write(outBytes);
     if (!(await unchanged())) {
-      showNotice('書き込み中に外部変更を検出しました。');
-      await writable.abort();
-      writable = null;
-      return 'conflict';
+      try {
+        await writable.abort();
+      } finally {
+        writable = null;
+      }
+      return failure('書き込み中に外部変更を検出しました。', true);
     }
     await writable.close();
     committed = true;
@@ -3052,7 +3051,7 @@ async function saveTabToDisk(tab, replacementText) {
     }
     tab.isDirty = tab.draftText !== textToSave;
     tab.justSaved = !tab.isDirty;
-    if (tab.disposed || epoch !== workspaceEpoch) return;
+    if (tab.disposed || epoch !== workspaceEpoch) return { ok: true, conflict: false, message: '' };
     hideNotice();
     updateTabSemanticBanner(tab, tab.id === activeTabId);
     renderTabBar();
@@ -3076,11 +3075,11 @@ async function saveTabToDisk(tab, replacementText) {
         showNotice('保存しましたが、プレビュー更新に失敗しました: ' + err.message);
       }
     }
-    return true;
+    return { ok: true, conflict: false, message: '' };
   } catch (err) {
     if (committed) {
       showNotice('ファイルは保存されましたが、画面の更新に失敗しました。再読み込みしてください。');
-      return true;
+      return { ok: true, conflict: false, message: '' };
     }
     if (writable) {
       try {
@@ -3089,8 +3088,9 @@ async function saveTabToDisk(tab, replacementText) {
         /* already closed or aborted */
       }
     }
-    if (!tab.disposed && epoch === workspaceEpoch)
-      showNotice(`「${tab.name}」の保存を完了できませんでした: ${err.message || err.name}`);
+    const message = `「${tab.name}」の保存を完了できませんでした: ${err.message || err.name}`;
+    if (!tab.disposed && epoch === workspaceEpoch) showNotice(message);
+    return { ok: false, conflict: false, message };
   } finally {
     tab.isSaving = false;
     syncWorkspaceRefreshButton();
@@ -3098,7 +3098,7 @@ async function saveTabToDisk(tab, replacementText) {
   }
 }
 
-async function reloadTab(tab) {
+async function reloadTab(tab, requireEditable = false) {
   const epoch = workspaceEpoch;
   const entry = workspaceFiles.get(tab.path);
   if (!entry?.fileHandle || tab.disposed || tab.isSaving || tab.isReloading) return;
@@ -3111,6 +3111,10 @@ async function reloadTab(tab) {
   try {
     const replacement = await createTab(entry, { deferImageLoading: true, signal: controller.signal });
     if (!replacement) return;
+    if (requireEditable && !replacement.editable) {
+      revokeTabResources(replacement);
+      throw new Error('元ファイルはテキストとして再読み込みできません。');
+    }
     const valid = () =>
       epoch === workspaceEpoch &&
       generation === openGeneration &&
@@ -3170,6 +3174,7 @@ async function reloadTab(tab) {
       selection === selectionGeneration
     )
       showNotice(`再読み込みに失敗しました: ${err.message}`);
+    if (requireEditable) throw err;
   } finally {
     tab.isReloading = false;
     tab.reloadController = undefined;

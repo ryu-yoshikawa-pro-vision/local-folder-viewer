@@ -1966,6 +1966,12 @@ button {
   min-width: 0;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
+  unicode-bidi: isolate;
+}
+
+#replacement-page {
+  width: 7ch;
+  max-width: 100%;
 }
 
 .replacement-number {
@@ -1989,6 +1995,3 @@ button {
   text-decoration: underline;
 }
 
-.replacement-cell code {
-  unicode-bidi: isolate;
-}

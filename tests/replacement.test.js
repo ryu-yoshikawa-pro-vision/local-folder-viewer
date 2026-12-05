@@ -14,7 +14,7 @@ test('complete diff preserves whitespace and final newline', async () => {
   assert.ok(patch.includes('- two\n'));
   assert.ok(patch.includes('+  two\n'));
   assert.ok(patch.includes('\\ No newline at end of file'));
-  assert.ok(replacementPage(diff, 0, true).some((row) => row.old === 'one\n'));
+  assert.ok(replacementPage(diff, replacementPages(diff, true)[0]).some((row) => row.old === 'one\n'));
 });
 
 test('unchanged file has no changes', async () => {
@@ -26,7 +26,7 @@ test('complete deletion and large changes are paged', async () => {
   const diff = await buildReplacementDiff(before, '');
   assert.equal(diff.removed, 250);
   assert.equal(diff.pages.length, 3);
-  assert.equal(replacementPage(diff, 2, false).length, 50);
+  assert.equal(replacementPage(diff, diff.pages[2]).length, 50);
 });
 
 const target = {
@@ -57,8 +57,8 @@ test('unchanged context can be expanded across pages', async () => {
   const diff = await buildReplacementDiff(prefix + 'old\n', prefix + 'new\n');
   assert.equal(diff.pages.length, 1);
   assert.equal(replacementPages(diff, true, true).length, 3);
-  assert.equal(replacementPage(diff, 0, true, true).length, 100);
-  assert.ok(replacementPage(diff, 0, true, true).every((row) => row.equal));
+  assert.equal(replacementPage(diff, replacementPages(diff, true, true)[0]).length, 100);
+  assert.ok(replacementPage(diff, replacementPages(diff, true, true)[0]).every((row) => row.equal));
 });
 
 test('large rewrite has complete fallback and an applicable patch', async () => {
@@ -106,7 +106,7 @@ test('long line fragments reconstruct both originals without splitting surrogate
   let a = '';
   let b = '';
   for (let i = 0; i < diff.pages.length; i++) {
-    const rows = replacementPage(diff, i, false);
+    const rows = replacementPage(diff, diff.pages[i]);
     assert.ok(rows.reduce((n, row) => n + (row.old?.length || 0) + (row.next?.length || 0), 0) <= 16000);
     for (const row of rows) {
       assert.ok(!/[\ud800-\udbff]$/.test(row.old || ''));
@@ -141,6 +141,15 @@ test('replacement output format is lossless for literal BOM and checks expanded 
     Array.from(encodeTextForDisk(result.text, result.eol, result.hadBom)),
     [239, 187, 191, 239, 187, 191, 65],
   );
-  const large = new File(['x\n'.repeat(400000)], 'a.md');
-  await assert.rejects(prepareReplacement(large, { ...target, kind: 'markdown' }));
+  const large = new File([('x'.repeat(10) + '\n').repeat(90000)], 'a.md');
+  await assert.rejects(prepareReplacement(large, { ...target, kind: 'markdown' }), /保存サイズ/);
+});
+
+test('CSV candidate validation does not depend on parsing the original', async () => {
+  const csv = { ...target, kind: 'tabular', name: 'a.csv', ext: 'csv', savedText: '"unclosed' };
+  const valid = await prepareReplacement(new File(['a,b\n1,2\n'], 'a.csv'), csv);
+  assert.ok(valid.warnings.some((warning) => warning.includes('元のCSV/TSV')));
+  assert.ok(!valid.warnings.some((warning) => warning.includes('候補のCSV/TSV')));
+  const invalid = await prepareReplacement(new File(['"invalid'], 'a.csv'), csv);
+  assert.ok(invalid.warnings.some((warning) => warning.includes('候補のCSV/TSV')));
 });

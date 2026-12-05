@@ -2,15 +2,16 @@ import { prepareReplacement, prepareReplacementText } from './replacement-valida
 import { replacementCharacters, replacementPage, replacementPages, replacementPatch } from './diff.js';
 import { downloadBytes, encodeTextForDisk } from './file-system.js';
 
-function visibleText(value) {
-  return value.replace(
+function visibleText(value, whitespace) {
+  const visible = value.replace(
     /[\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]/g,
     (char) => '⟦U+' + char.charCodeAt(0).toString(16).toUpperCase().padStart(4, '0') + '⟧',
   );
+  return whitespace ? visible.replace(/ /g, '·').replace(/\t/g, '→\t').replace(/\n/g, '↵') : visible;
 }
 
 /** @param {HTMLElement} cell */
-function renderLine(cell, value, line, equal, side, characters, continues) {
+function renderLine(cell, value, line, equal, side, characters, continues, whitespace) {
   if (value === undefined) return;
   const number = document.createElement('span');
   number.className = 'replacement-number';
@@ -26,10 +27,10 @@ function renderLine(cell, value, line, equal, side, characters, continues) {
       if ((side === 'old' && part.added) || (side === 'next' && part.removed)) continue;
       const span = document.createElement('span');
       if (part.added || part.removed) span.className = 'replacement-character';
-      span.textContent = visibleText(part.value.replace(/\n$/, ''));
+      span.textContent = visibleText(whitespace ? part.value : part.value.replace(/\n$/, ''), whitespace);
       code.append(span);
     }
-  } else code.append(visibleText(value.replace(/\n$/, '')));
+  } else code.append(visibleText(whitespace ? value : value.replace(/\n$/, ''), whitespace));
   if (continues) code.append(' ⟨次の断片へ⟩');
   else if (!value.endsWith('\n')) code.append(' ⟨末尾改行なし⟩');
 }
@@ -40,7 +41,7 @@ let pendingPreparation = false;
 /**
  * One modal session owns the candidate. The caller owns the target and saving.
  * @param {TabRecord} target
- * @param {{valid: () => boolean, displayPath: string, writable: () => boolean, check: (signal: AbortSignal) => Promise<boolean>, reload: () => Promise<TabRecord | null | undefined>, save: (text: string) => Promise<boolean | string | undefined>, copy: (text: string) => Promise<boolean>}} actions
+ * @param {{valid: () => boolean, displayPath: string, writable: () => boolean, check: (signal: AbortSignal) => Promise<boolean>, reload: () => Promise<TabRecord | null | undefined>, save: (candidate: Awaited<ReturnType<typeof prepareReplacement>>) => Promise<{ok: boolean, conflict: boolean, message: string}>, copy: (text: string) => Promise<boolean>}} actions
  */
 export function showReplacementReview(target, actions) {
   const dialog = /** @type {HTMLDialogElement} */ (document.getElementById('replacement-dialog'));
@@ -53,6 +54,10 @@ export function showReplacementReview(target, actions) {
   const download = /** @type {HTMLButtonElement} */ (get('download'));
   const previous = /** @type {HTMLButtonElement} */ (get('previous'));
   const next = /** @type {HTMLButtonElement} */ (get('next'));
+  const first = /** @type {HTMLButtonElement} */ (get('first'));
+  const last = /** @type {HTMLButtonElement} */ (get('last'));
+  const pageInput = /** @type {HTMLInputElement} */ (get('page'));
+  const whitespace = /** @type {HTMLInputElement} */ (get('whitespace'));
   const unified = /** @type {HTMLInputElement} */ (get('unified'));
   const context = /** @type {HTMLInputElement} */ (get('context'));
   const all = /** @type {HTMLInputElement} */ (get('all'));
@@ -71,6 +76,7 @@ export function showReplacementReview(target, actions) {
   let busy = false;
   let loading = false;
   let stale = false;
+  let checkError = '';
   let pages = [];
   const trigger = /** @type {HTMLElement | null} */ (document.activeElement);
 
@@ -83,11 +89,18 @@ export function showReplacementReview(target, actions) {
     save.disabled = !ready || !valid || stale || !approved.checked || !actions.writable();
     recompare.disabled = !candidate || busy || loading || !valid || !stale;
     recompare.hidden = !stale;
-    get('stale').toggleAttribute('hidden', !candidate || (!stale && valid));
+    const warning = get('stale');
+    warning.toggleAttribute('hidden', !candidate || (!stale && valid));
+    warning.textContent = checkError || '元ファイルが変更されたため、現在の差分では保存できません。';
     download.disabled = !ready || !approved.checked;
     approved.disabled = !ready;
     previous.disabled = !ready || page === 0;
     next.disabled = !ready || page >= pageCount() - 1;
+    first.disabled = previous.disabled;
+    last.disabled = next.disabled;
+    pageInput.disabled = whitespace.disabled = !ready;
+    pageInput.max = String(Math.max(1, pageCount()));
+    pageInput.value = ready ? String(page + 1) : '';
     copy.disabled = review.disabled = !ready;
     unified.disabled = all.disabled = !ready;
     context.disabled = !ready || all.checked;
@@ -102,7 +115,7 @@ export function showReplacementReview(target, actions) {
     output.classList.toggle('replacement-unified', unified.checked);
     const fragment = document.createDocumentFragment();
     const highlightUntil = performance.now() + 8;
-    for (const row of replacementPage(d, page, context.checked, all.checked, pages)) {
+    for (const row of replacementPage(d, pages[page])) {
       const group = document.createElement('div');
       group.className = 'replacement-row';
       const chars =
@@ -122,6 +135,7 @@ export function showReplacementReview(target, actions) {
           side,
           chars,
           side === 'old' ? row.oldContinues : row.newContinues,
+          whitespace.checked,
         );
         group.append(cell);
       }
@@ -136,6 +150,31 @@ export function showReplacementReview(target, actions) {
     page = 0;
     render();
   }
+  function showCandidate() {
+    warningList.replaceChildren();
+    if (!candidate) return;
+    const d = candidate.diff;
+    const format = 'UTF-8' + (candidate.hadBom ? ' BOM / ' : ' / ') + (candidate.eol === '\r\n' ? 'CRLF' : 'LF');
+    status.textContent = d.pages.length
+      ? '追加 ' + d.added + ' 行 / 削除 ' + d.removed + ' 行 / 変更箇所 ' + d.changes + '。出力形式：' + format
+      : '変更はありません。';
+    for (const warning of candidate.warnings) {
+      const li = document.createElement('li');
+      li.textContent = warning;
+      warningList.append(li);
+    }
+    setView();
+  }
+  async function checkBaseline() {
+    checkError = '';
+    try {
+      stale = !(await actions.check(reading.signal));
+    } catch (error) {
+      if (reading.signal.aborted) throw error;
+      stale = true;
+      checkError = '元ファイルを確認できません: ' + error.message;
+    }
+  }
   async function load(file, retained = null) {
     if (busy || loading || (!file && !retained)) return;
     if (pendingPreparation) {
@@ -146,6 +185,7 @@ export function showReplacementReview(target, actions) {
     loading = true;
     candidate = null;
     stale = false;
+    checkError = '';
     pages = [];
     page = 0;
     approved.checked = false;
@@ -161,39 +201,23 @@ export function showReplacementReview(target, actions) {
         ? await prepareReplacementText(retained.text, retained.name, target, reading.signal)
         : await prepareReplacement(file, target, reading.signal);
       if (reading.signal.aborted) return;
-      if (!actions.valid()) throw new Error('対象の状態が変更されました。');
-      const disk = await actions.check(reading.signal);
-      if (reading.signal.aborted || !dialog.open) return;
-      if (!actions.valid()) throw new Error('対象の状態が変更されました。');
       candidate = prepared;
-      stale = !disk;
-      if (stale) feedback.textContent = '外部変更を検出しました。再読み込みして再比較してください。';
-      const d = candidate.diff;
-      const format = target.canSave
-        ? target.encoding + (target.hadBom ? ' BOM / ' : ' / ') + (target.eol === '\r\n' ? 'CRLF' : 'LF')
-        : 'UTF-8 / LF（別名）';
-      status.textContent = d.pages.length
-        ? '追加 ' +
-          d.added +
-          ' 行 / 削除 ' +
-          d.removed +
-          ' 行 / 変更箇所 ' +
-          d.changes +
-          '。出力形式：' +
-          format
-        : '変更はありません。';
-      for (const warning of candidate.warnings) {
-        const li = document.createElement('li');
-        li.textContent = warning;
-        warningList.append(li);
+      await checkBaseline();
+      if (reading.signal.aborted || !dialog.open) return;
+      if (!actions.valid()) {
+        stale = true;
+        checkError = '対象の状態が変更されました。';
       }
-      setView();
+      if (stale) feedback.textContent = checkError || '外部変更を検出しました。再読み込みして再比較してください。';
+      showCandidate();
     } catch (error) {
       if (reading.signal.aborted || !dialog.open) return;
       candidate = retained;
       stale = Boolean(retained);
-      if (retained) setView();
-      status.textContent = retained ? '再比較できませんでした。古い差分を表示しています。' : error.message;
+      if (retained) {
+        showCandidate();
+        status.textContent += '（再比較失敗：古い差分）';
+      } else status.textContent = error.message;
       if (retained) feedback.textContent = error.message;
     } finally {
       pendingPreparation = false;
@@ -228,6 +252,7 @@ export function showReplacementReview(target, actions) {
   unified.checked = matchMedia('(max-width: 819px)').matches;
   context.checked = true;
   all.checked = false;
+  whitespace.checked = true;
   sync();
   on(input, 'change', () => {
     const file = input.files?.[0];
@@ -247,6 +272,19 @@ export function showReplacementReview(target, actions) {
   }
   on(approved, 'change', sync);
   on(unified, 'change', render);
+  on(whitespace, 'change', render);
+  const goToPage = (index) => {
+    if (!candidate || !pageCount()) return;
+    page = Math.max(0, Math.min(pageCount() - 1, index));
+    render();
+  };
+  on(first, 'click', () => goToPage(0));
+  on(last, 'click', () => goToPage(pageCount() - 1));
+  on(pageInput, 'change', () => {
+    const value = pageInput.valueAsNumber;
+    if (Number.isFinite(value)) goToPage(Math.trunc(value) - 1);
+    else pageInput.value = String(page + 1);
+  });
   on(context, 'change', setView);
   on(all, 'change', setView);
   on(previous, 'click', () => {
@@ -291,17 +329,18 @@ export function showReplacementReview(target, actions) {
     sync();
     feedback.textContent = '保存中…';
     try {
-      const result = await actions.save(candidate.text);
-      if (result === true) dialog.close();
-      else if (result === 'conflict' || !(await actions.check(reading.signal).catch(() => false))) {
-        stale = true;
+      const result = await actions.save(candidate);
+      if (result.ok) dialog.close();
+      else {
         approved.checked = false;
-        feedback.textContent =
-          '外部変更を検出しました。候補は保持しています。再読み込みして再比較してください。';
-      } else {
-        feedback.textContent =
-          '保存できませんでした。元ファイルの状態・権限を確認してください。候補は保持しています。';
-        approved.checked = false;
+        if (result.conflict) {
+          stale = true;
+          checkError = '';
+          feedback.textContent = result.message + ' 候補は保持しています。再読み込みして再比較してください。';
+        } else {
+          await checkBaseline();
+          feedback.textContent = result.message + ' 候補は保持しています。';
+        }
       }
     } catch (error) {
       feedback.textContent = '保存に失敗しました: ' + error.message;

@@ -206,11 +206,15 @@
       <p>この検証は内容の正しさを保証しません。必要に応じてGeminiなどで差分をレビューしてください。</p>
       <div class="replacement-controls">
         <label><input type="checkbox" id="replacement-unified" /> 統合表示</label>
+        <label><input type="checkbox" id="replacement-whitespace" /> 空白・タブ・改行を表示</label>
         <label><input type="checkbox" id="replacement-context" /> 前後3行を表示</label>
         <label><input type="checkbox" id="replacement-all" /> 未変更箇所も表示（コピーも全文）</label>
+        <button type="button" id="replacement-first" class="btn-open-folder">先頭</button>
         <button type="button" id="replacement-previous" class="btn-open-folder">前へ</button>
+        <input id="replacement-page" type="number" min="1" step="1" aria-label="差分ページ番号" />
         <span id="replacement-position" aria-live="polite"></span>
         <button type="button" id="replacement-next" class="btn-open-folder">次へ</button>
+        <button type="button" id="replacement-last" class="btn-open-folder">末尾</button>
         <button type="button" id="replacement-copy" class="btn-open-folder">差分をコピー</button>
         <button type="button" id="replacement-review" class="btn-open-folder">レビュー依頼をコピー</button>
       </div>
