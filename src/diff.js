@@ -7,8 +7,15 @@ const LINE_CHARS = 4000;
 const CONTEXT = 3;
 
 function splitLines(text) {
-  const lines = text.match(/[^\n]*\n|[^\n]+$/g) || [];
-  if (lines.length > MAX_DIFF_LINES) throw new Error('差分の行数が上限を超えています。');
+  const lines = [];
+  let start = 0;
+  while (start < text.length) {
+    if (lines.length === MAX_DIFF_LINES) throw new Error('差分の行数が上限を超えています。');
+    const newline = text.indexOf('\n', start);
+    const end = newline < 0 ? text.length : newline + 1;
+    lines.push(text.slice(start, end));
+    start = end;
+  }
   return lines;
 }
 
@@ -33,8 +40,8 @@ function makePages(groups, mode) {
     }
     const last = page.at(-1);
     // Ordinary consecutive rows use one range rather than one object per line.
-    if (oldStart === 0 && newStart === 0 && oldEnd === groups[index].old[row]?.length &&
-        newEnd === groups[index].next[row]?.length && last?.index === index &&
+    if (oldStart === 0 && newStart === 0 && oldEnd === (groups[index].old[row]?.length || 0) &&
+        newEnd === (groups[index].next[row]?.length || 0) && last?.index === index &&
         last.end === row && last.oldStart === undefined) {
       last.end++;
     } else if (oldStart === 0 && newStart === 0 &&

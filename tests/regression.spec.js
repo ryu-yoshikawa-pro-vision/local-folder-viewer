@@ -5,7 +5,7 @@ const cases = JSON.parse(readFileSync(new URL('./case-names.json', import.meta.u
 for (const name of cases) {
   test(name, async ({ page }, testInfo) => {
     const strict = testInfo.config.workers === 1;
-    if (name === 'memory_lifecycle') test.setTimeout(90000);
+    if (name === 'memory_lifecycle' || name === 'replacement_performance') test.setTimeout(90000);
     const errors = [],
       outgoing = [];
     if (name === 'mobile_drawer_focus') await page.setViewportSize({ width: 600, height: 800 });
@@ -26,7 +26,7 @@ for (const name of cases) {
     await page.evaluate((enabled) => {
       window.__lfvPerfStrict = enabled;
     }, strict);
-    const cdp = ['performance_profile', 'memory_lifecycle'].includes(name)
+    const cdp = ['performance_profile', 'memory_lifecycle', 'replacement_performance'].includes(name)
       ? await page.context().newCDPSession(page)
       : null;
     let initialNodes;
@@ -53,7 +53,7 @@ for (const name of cases) {
       );
       const connectedElements = await page.evaluate(() => document.querySelectorAll('*').length);
       if (label === 'before') initialNodes = values.Nodes;
-      else if (name === 'memory_lifecycle' && strict) {
+      else if (['memory_lifecycle', 'replacement_performance'].includes(name) && strict) {
         // GC'd native node count may vary slightly with Chromium internals; catch substantial retained previews.
         expect(values.Nodes - initialNodes).toBeLessThan(500);
       }

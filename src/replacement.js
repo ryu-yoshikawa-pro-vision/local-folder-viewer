@@ -77,9 +77,10 @@ export function showReplacementReview(target, actions) {
     element.addEventListener(type, listener, { signal: listeners.signal });
   const pageCount = () => pages.length;
   function sync() {
-    const ready = Boolean(candidate?.diff.pages.length && !busy && !loading && actions.valid());
-    save.disabled = !ready || stale || !approved.checked || !actions.writable();
-    recompare.disabled = !ready || !stale;
+    const ready = Boolean(candidate?.diff.pages.length && !busy && !loading);
+    const valid = actions.valid();
+    save.disabled = !ready || !valid || stale || !approved.checked || !actions.writable();
+    recompare.disabled = !ready || !valid || !stale;
     recompare.hidden = !stale;
     download.disabled = !ready || !approved.checked;
     approved.disabled = !ready;
@@ -144,7 +145,7 @@ export function showReplacementReview(target, actions) {
     warningList.replaceChildren();
     feedback.textContent = '';
     get('position').textContent = '';
-    get('source').textContent = retained?.name || file.name;
+    get('source').textContent = retained ? retained.name : file.name;
     status.textContent = '読み込み・差分計算中…';
     sync();
     try {
@@ -173,10 +174,12 @@ export function showReplacementReview(target, actions) {
       }
       setView();
     } catch (error) {
+      if (reading.signal.aborted || !dialog.open) return;
       candidate = retained;
       stale = Boolean(retained);
       if (retained) setView();
-      if (!reading.signal.aborted && dialog.open) status.textContent = error.message;
+      status.textContent = retained ? '再比較できませんでした。古い差分を表示しています。' : error.message;
+      if (retained) feedback.textContent = error.message;
     } finally {
       pendingPreparation = false;
       loading = false;
@@ -240,7 +243,7 @@ export function showReplacementReview(target, actions) {
     render();
   });
   const copyReview = async (includePrompt) => {
-    if (!candidate || !actions.valid()) return;
+    if (!candidate) return;
     const current = candidate;
     const patch = replacementPatch(current.diff, actions.displayPath, all.checked);
     const prompt =
@@ -248,7 +251,7 @@ export function showReplacementReview(target, actions) {
       '未確認事項は明記し、保存可能・修正必要・判断不能のいずれかを示してください。\n対象: ' +
       actions.displayPath +
       '\n警告: ' +
-      (current.warnings.join(' / ') || 'なし') + (stale ? ' / 外部変更あり（古い差分）' : '') +
+      (current.warnings.join(' / ') || 'なし') + (stale || !actions.valid() ? ' / 対象変更あり（古い差分）' : '') +
       '\n\n';
     const result = await actions.copy(includePrompt ? prompt + patch : patch);
     if (dialog.open && !reading.signal.aborted && candidate === current)
@@ -257,7 +260,7 @@ export function showReplacementReview(target, actions) {
   on(copy, 'click', () => copyReview(false));
   on(review, 'click', () => copyReview(true));
   on(download, 'click', () => {
-    if (download.disabled || !candidate || !actions.valid()) return;
+    if (download.disabled || !candidate) return;
     const dot = target.name.lastIndexOf('.');
     const name = !target.canSave
       ? target.name + '.replacement.utf8.txt'
@@ -265,7 +268,7 @@ export function showReplacementReview(target, actions) {
         ? target.name.slice(0, dot) + '.replacement' + target.name.slice(dot)
         : target.name + '.replacement';
     downloadBytes(
-      encodeTextForDisk(candidate.text, target.canSave ? target.eol : '\n', Boolean(target.canSave && target.hadBom)),
+      encodeTextForDisk(candidate.text, candidate.eol, candidate.hadBom),
       name,
     );
   });
@@ -277,7 +280,7 @@ export function showReplacementReview(target, actions) {
     try {
       const result = await actions.save(candidate.text);
       if (result === true) dialog.close();
-      else if (result === 'conflict') {
+      else if (result === 'conflict' || !(await actions.check(reading.signal).catch(() => false))) {
         stale = true;
         approved.checked = false;
         feedback.textContent = '外部変更を検出しました。候補は保持しています。再読み込みして再比較してください。';

@@ -1,6 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { buildReplacementDiff, replacementPatch, replacementPage } from '../src/diff.js';
+import { buildReplacementDiff, replacementPatch, replacementPage, replacementPages } from '../src/diff.js';
+import { encodeTextForDisk } from '../src/file-system.js';
+import { applyPatch } from 'diff';
 import { prepareReplacement } from '../src/replacement-validation.js';
 
 test('complete diff preserves whitespace and final newline', async () => {
@@ -37,7 +39,7 @@ const target = {
 };
 test('candidate maintains original format and warns on filename and malformed JSON', async () => {
   const result = await prepareReplacement(new File(['{\n'], 'other.txt'), target);
-  assert.deepEqual(Array.from(result.bytes), [239, 187, 191, 123, 13, 10]);
+  assert.deepEqual(Array.from(encodeTextForDisk(result.text, result.eol, result.hadBom)), [239, 187, 191, 123, 13, 10]);
   assert.ok(result.warnings.some((warning) => warning.includes('ファイル名')));
   assert.ok(result.warnings.some((warning) => warning.includes('JSON')));
 });
@@ -50,7 +52,68 @@ test('unchanged context can be expanded across pages', async () => {
   const prefix = 'same\n'.repeat(250);
   const diff = await buildReplacementDiff(prefix + 'old\n', prefix + 'new\n');
   assert.equal(diff.pages.length, 1);
-  assert.equal(diff.allPages.length, 4);
+  assert.equal(replacementPages(diff, true, true).length, 3);
   assert.equal(replacementPage(diff, 0, true, true).length, 100);
   assert.ok(replacementPage(diff, 0, true, true).every((row) => row.equal));
+});
+
+test('large rewrite has complete fallback and an applicable patch', async () => {
+  const old = 'head\n' + Array.from({ length: 5000 }, (_, i) => 'old ' + i + '\n').join('') + 'tail\n';
+  const next = 'head\n' + Array.from({ length: 5000 }, (_, i) => 'new ' + i + '\n').join('') + 'tail\n';
+  const diff = await buildReplacementDiff(old, next);
+  assert.equal(diff.coarse, true);
+  assert.equal(diff.removed, 5000);
+  assert.equal(diff.added, 5000);
+  assert.equal(applyPatch(old, replacementPatch(diff, 'test.txt')), next);
+  assert.equal(applyPatch(old, replacementPatch(diff, 'test.txt', true)), next);
+});
+
+test('dispersed changes share pages and contextual patch omits unrelated data', async () => {
+  const old = Array.from({ length: 1000 }, (_, i) => 'line ' + i + '\n').join('');
+  const next = old.replace(/^line (?:[1-9]0)$/gm, (line) => line + ' edited');
+  const diff = await buildReplacementDiff(old, next);
+  assert.equal(diff.changes, 9);
+  assert.equal(diff.pages.length, 1);
+  assert.equal(replacementPages(diff, true).length, 1);
+  const patch = replacementPatch(diff, 'test.txt');
+  assert.ok(!patch.includes('line 900\n'));
+  assert.equal(applyPatch(old, patch), next);
+  assert.equal(applyPatch(old, replacementPatch(diff, 'test.txt', true)), next);
+});
+
+test('patch preserves empty input, trailing newline and insertion offsets', async () => {
+  for (const [old, next] of [
+    ['', 'x'], ['x', ''], ['a\n', 'a'], ['a', 'a\n'],
+    ['a\nb\nc\nd\ne\nf\ng\nh\n', 'x\na\nb\nc\nd\ne\nf\ng\nh\ny'],
+    ['a\nb\nc\nd\ne\nf\ng\nh\n', 'b\nc\nd\ne\nf\ng\n'],
+  ]) {
+    const diff = await buildReplacementDiff(old, next);
+    assert.equal(applyPatch(old, replacementPatch(diff, 'x.txt')), next);
+  }
+});
+
+test('long line fragments reconstruct both originals without splitting surrogate pairs', async () => {
+  const old = 'a'.repeat(3999) + '😀'.repeat(20000) + '\n';
+  const next = 'b'.repeat(15000) + '😃'.repeat(10000);
+  const diff = await buildReplacementDiff(old, next);
+  let a = '';
+  let b = '';
+  for (let i = 0; i < diff.pages.length; i++) {
+    const rows = replacementPage(diff, i, false);
+    assert.ok(rows.reduce((n, row) => n + (row.old?.length || 0) + (row.next?.length || 0), 0) <= 16000);
+    for (const row of rows) {
+      assert.ok(!/[\ud800-\udbff]$/.test(row.old || ''));
+      assert.ok(!/[\ud800-\udbff]$/.test(row.next || ''));
+      a += row.old || '';
+      b += row.next || '';
+    }
+  }
+  assert.equal(a, old);
+  assert.equal(b, next);
+});
+
+test('line limit and cancellation are enforced', async () => {
+  await assert.rejects(buildReplacementDiff('x\n'.repeat(100001), 'x'));
+  const signal = AbortSignal.abort();
+  await assert.rejects(buildReplacementDiff('a\n', 'b\n', signal));
 });

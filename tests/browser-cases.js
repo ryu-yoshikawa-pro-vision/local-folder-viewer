@@ -178,7 +178,7 @@ const regressionCases = {
     approve.click();
     file.state.bytes = t.bytes('external\n');
     save.click();
-    await t.until(() => feedback.textContent.includes('保存できませんでした'));
+    await t.until(() => feedback.textContent.includes('外部変更を検出しました'));
     t.assert(dialog.open && !approve.checked && save.disabled, 'conflict must require new approval');
     t.assert(file.state.writes === 0 && t.text(file.state.bytes) === 'external\n', 'conflict overwrote disk');
     t.assert(tab.draftText === 'original\n', 'conflict changed draft');
@@ -186,8 +186,16 @@ const regressionCases = {
       document.getElementById('replacement-output').textContent.includes('candidate'),
       'lost candidate',
     );
-    document.getElementById('replacement-cancel').click();
+    approve.click();
+    t.assert(save.disabled, 'stale approval enabled save');
+    document.getElementById('replacement-recompare').click();
+    await t.until(() => !approve.disabled && document.getElementById('replacement-recompare').hidden);
+    t.assert(!approve.checked && save.disabled, 'recompare retained old approval');
+    t.assert(document.getElementById('replacement-output').textContent.includes('external'), 'stale baseline');
+    approve.click();
+    save.click();
     await t.until(() => !dialog.open && !document.getElementById('replacement-target').textContent);
+    t.assert(t.text(file.state.bytes) === 'candidate\n', 'recompared candidate not saved');
     await openFile('readonly.txt');
     const readonly = getActiveTab();
     await load(readonly, 'updated\n');
@@ -198,6 +206,100 @@ const regressionCases = {
     t.edit(readonly, 'draft\n');
     openReplacementReview(readonly);
     t.assert(!dialog.open && readonly.draftText === 'draft\n', 'dirty draft not protected');
+  },
+  replacement_review_retry_and_security: async () => {
+    const file = t.file('old\n', { permission: 'denied' });
+    await t.ws([file.entry], { writable: true });
+    const tab = getActiveTab();
+    const dialog = document.getElementById('replacement-dialog');
+    const input = document.getElementById('replacement-input');
+    const approve = document.getElementById('replacement-approved');
+    const save = document.getElementById('replacement-save');
+    const output = document.getElementById('replacement-output');
+    const candidate = '<img src="https://example.invalid/x" onerror="window.bad=1">\u202e\n';
+    openReplacementReview(tab);
+    const data = new DataTransfer();
+    data.items.add(new File([candidate], 'a.txt'));
+    dialog.dispatchEvent(new DragEvent('drop', { dataTransfer: data, bubbles: true, cancelable: true }));
+    await t.until(() => !approve.disabled);
+    t.assert(output.textContent.includes('U+202E') && !output.querySelector('img'), 'unsafe diff rendering');
+    t.assert(document.getElementById('replacement-target').textContent === 'root/a.txt', 'root missing');
+    approve.click();
+    save.click();
+    await t.until(() => !approve.checked && !approve.disabled);
+    t.assert(file.state.writes === 0 && dialog.open, 'denied permission wrote');
+    file.options.permission = 'granted';
+    file.options.writeError = true;
+    approve.click();
+    save.click();
+    await t.until(() => !approve.checked && !approve.disabled);
+    t.assert(file.state.closes === 0 && file.state.aborts === 1 && dialog.open, 'write failure lost state');
+    file.options.writeError = false;
+    approve.click();
+    save.click();
+    await t.until(() => !dialog.open && !document.getElementById('replacement-target').textContent);
+    t.assert(t.text(file.state.bytes) === candidate && !window.bad, 'retry changed source');
+    openReplacementReview(getActiveTab());
+    input.files = data.files;
+    input.dispatchEvent(new Event('change'));
+    document.getElementById('replacement-cancel').click();
+    await t.until(() => !dialog.open && !document.getElementById('replacement-target').textContent);
+    t.assert(file.state.closes === 1, 'cancelled preparation saved');
+  },
+  replacement_performance: async () => {
+    const dialog = document.getElementById('replacement-dialog');
+    const input = document.getElementById('replacement-input');
+    const approve = document.getElementById('replacement-approved');
+    const output = document.getElementById('replacement-output');
+    const nextButton = document.getElementById('replacement-next');
+    const old = Array.from({ length: 20000 }, (_, i) => 'old line ' + i + '\n').join('');
+    const changed = Array.from({ length: 20000 }, (_, i) => 'new line ' + i + '\n').join('');
+    await t.ws([t.entry('large.txt', old)]);
+    const tab = getActiveTab();
+    const baseline = document.querySelectorAll('*').length;
+    const tasks = [];
+    const observer = new PerformanceObserver((list) => {
+      for (const entry of list.getEntries()) tasks.push(entry.duration);
+    });
+    observer.observe({ type: 'longtask', buffered: false });
+    try {
+      for (const [name, candidate] of [
+        ['rewrite', changed],
+        ['long-line', '😀'.repeat(1000000)],
+        ['dispersed', old.replace(/^old line (?:[1-9]\d*00)$/gm, (line) => line + ' updated')],
+      ]) {
+        openReplacementReview(tab);
+        const data = new DataTransfer();
+        data.items.add(new File([candidate], 'large.txt'));
+        const start = performance.now();
+        input.files = data.files;
+        input.dispatchEvent(new Event('change'));
+        await t.until(() => !approve.disabled);
+        await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+        const elapsed = performance.now() - start;
+        t.assert(elapsed < 2500, 'replacement initial display exceeded 2500ms: ' + name);
+        t.assert(output.querySelectorAll('*').length < 12000, 'replacement DOM budget');
+        const pageStart = performance.now();
+        if (!nextButton.disabled) nextButton.click();
+        await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+        const pageElapsed = performance.now() - pageStart;
+        t.assert(pageElapsed < 250, 'replacement paging exceeded 250ms');
+        console.log('LFV_PERF replacement=' + name + ' elapsed=' + elapsed.toFixed(1) + 'ms page=' + pageElapsed.toFixed(1) + 'ms');
+        document.getElementById('replacement-cancel').click();
+        await t.until(() => !dialog.open && !document.getElementById('replacement-target').textContent);
+        t.assert(document.querySelectorAll('*').length <= baseline + 5, 'replacement DOM retained');
+      }
+      for (let i = 0; i < 20; i++) {
+        openReplacementReview(tab);
+        document.getElementById('replacement-cancel').click();
+        await t.until(() => !dialog.open && !document.getElementById('replacement-target').textContent);
+      }
+      t.assert(!output.childNodes.length, 'replacement output retained');
+      console.log('LFV_PERF replacement longtasks=' + tasks.length + ' max=' + Math.max(0, ...tasks).toFixed(1) + 'ms');
+    } finally {
+      observer.disconnect();
+    }
+    await closeAllTabs();
   },
   startup_csp: async () => {
     t.assert(typeof openFile === 'function' && typeof window.JSZip === 'function', 'scripts missing');

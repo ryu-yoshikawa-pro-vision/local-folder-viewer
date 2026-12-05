@@ -1,6 +1,8 @@
 [
   "replacement_review_save",
   "replacement_review_conflict_and_readonly",
+  "replacement_review_retry_and_security",
+  "replacement_performance",
   "startup_csp",
   "encoding_roundtrip",
   "unchanged_save",
