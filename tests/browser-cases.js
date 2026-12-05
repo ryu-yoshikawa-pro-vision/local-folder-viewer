@@ -274,7 +274,11 @@ const regressionCases = {
     try {
       Object.defineProperty(navigator, 'clipboard', {
         configurable: true,
-        value: { writeText: async (value) => { copied = value; } },
+        value: {
+          writeText: async (value) => {
+            copied = value;
+          },
+        },
       });
       document.getElementById('replacement-copy').click();
       await t.until(() => copied.includes('+after'));
@@ -285,7 +289,11 @@ const regressionCases = {
       t.assert(copied.includes('保存可能・修正必要・判断不能'), 'review prompt missing');
       Object.defineProperty(navigator, 'clipboard', {
         configurable: true,
-        value: { writeText: async () => { throw Error('denied'); } },
+        value: {
+          writeText: async () => {
+            throw Error('denied');
+          },
+        },
       });
       const execCommand = document.execCommand;
       try {
@@ -337,7 +345,6 @@ const regressionCases = {
     await openFile('large.csv');
     await openFile('large.txt');
     const tab = getActiveTab();
-    const baseline = document.querySelectorAll('*').length;
     const tasks = [];
     const observer = new PerformanceObserver((list) => {
       for (const entry of list.getEntries()) tasks.push(entry.duration);
@@ -353,6 +360,7 @@ const regressionCases = {
         ['csv', 'large.csv', csv.replace('header,value', 'header,newvalue')],
       ]) {
         await openFile(path);
+        const baseline = document.querySelectorAll('*').length;
         openReplacementReview(getActiveTab());
         const data = new DataTransfer();
         data.items.add(new File([candidate], path));
@@ -385,6 +393,11 @@ const regressionCases = {
       await openFile('large.txt');
       for (let i = 0; i < 20; i++) {
         openReplacementReview(tab);
+        const data = new DataTransfer();
+        data.items.add(new File([changed], 'large.txt'));
+        input.files = data.files;
+        input.dispatchEvent(new Event('change'));
+        await t.until(() => !approve.disabled);
         document.getElementById('replacement-cancel').click();
         await t.until(() => !dialog.open && !document.getElementById('replacement-target').textContent);
       }

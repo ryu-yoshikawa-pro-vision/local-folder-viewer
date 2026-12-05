@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { buildReplacementDiff, replacementPatch, replacementPage, replacementPages } from '../src/diff.js';
 import { encodeTextForDisk } from '../src/file-system.js';
 import { applyPatch } from 'diff';
+import { inspectDelimitedTable, parseDelimitedTable } from '../src/delimited.js';
 import { prepareReplacement } from '../src/replacement-validation.js';
 
 test('complete diff preserves whitespace and final newline', async () => {
@@ -122,4 +123,23 @@ test('line limit and cancellation are enforced', async () => {
   await assert.rejects(buildReplacementDiff('x\n'.repeat(100001), 'x'));
   const signal = AbortSignal.abort();
   await assert.rejects(buildReplacementDiff('a\n', 'b\n', signal));
+});
+
+test('streamed CSV inspection shares parser rules and does not retain rows', () => {
+  const text = '"a,b",c\n1,"two\nlines"\n3\n';
+  const rows = parseDelimitedTable(text, ',');
+  assert.deepEqual(inspectDelimitedTable(text, ','), { header: rows[0], ragged: true });
+  assert.throws(() => inspectDelimitedTable('"unclosed', ','));
+  assert.throws(() => inspectDelimitedTable('a\n'.repeat(100001), ','));
+});
+
+test('replacement output format is lossless for literal BOM and checks expanded size', async () => {
+  const input = new File([new Uint8Array([239, 187, 191, 239, 187, 191, 65])], 'a.json');
+  await assert.rejects(prepareReplacement(input, { ...target, hadBom: false }));
+  const result = await prepareReplacement(input, target);
+  assert.deepEqual(Array.from(encodeTextForDisk(result.text, result.eol, result.hadBom)), [
+    239, 187, 191, 239, 187, 191, 65,
+  ]);
+  const large = new File(['x\n'.repeat(400000)], 'a.md');
+  await assert.rejects(prepareReplacement(large, { ...target, kind: 'markdown' }));
 });

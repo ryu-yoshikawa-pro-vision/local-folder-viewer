@@ -1,6 +1,7 @@
 import { parseDocument } from 'yaml';
-import { parseDelimitedTable } from './delimited.js';
-import { assertSize, decodeTextMetadata, encodeTextForDisk, getExt, readFileBytes } from './file-system.js';
+import { inspectDelimitedTable } from './delimited.js';
+import { assertSize, decodeTextMetadata, getExt, readFileBytes } from './file-system.js';
+import { computeByteLength } from './utils.js';
 import { BINARY_EXTS, IMAGE_MIMES, textSizeLimit } from './constants.js';
 import { buildReplacementDiff } from './diff.js';
 
@@ -13,21 +14,22 @@ export async function prepareReplacement(file, target, signal = undefined) {
   const metadata = decodeTextMetadata(await readFileBytes(file, signal));
   if (!metadata.canSave || metadata.encoding !== 'UTF-8')
     throw new Error('UTF-8の統一改行テキストのみ取り込めます。');
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  signal?.throwIfAborted();
   return prepareReplacementText(metadata.text, file.name, target, signal);
 }
 
+/** The caller supplies the previously round-trip validated, LF-normalized UTF-8 text. */
 export async function prepareReplacementText(text, name, target, signal = undefined) {
+  signal?.throwIfAborted();
   const limit = textSizeLimit(target.kind);
   const ext = getExt(name);
-  const bytes = encodeTextForDisk(
-    text,
-    target.canSave ? target.eol : '\n',
-    Boolean(target.canSave && target.hadBom),
-  );
-  assertSize(bytes.byteLength, limit, '保存サイズ');
-  const outputMetadata = decodeTextMetadata(bytes);
-  if (!outputMetadata.canSave || outputMetadata.text !== text)
-    throw new Error('元の形式に正確に変換できません。');
+  const eol = target.canSave ? target.eol : '\n';
+  const hadBom = Boolean(target.canSave && target.hadBom);
+  // Without an output BOM, a literal leading U+FEFF would be read back as a BOM.
+  if (!hadBom && text.startsWith('\ufeff')) throw new Error('元の形式に正確に変換できません。');
+  const byteLength = computeByteLength(text, eol, hadBom);
+  assertSize(byteLength, limit, '保存サイズ');
   const warnings = [];
   if (name !== target.name) warnings.push('取り込みファイル名が保存先と異なります。');
   if (ext !== target.ext) warnings.push('拡張子が保存先と異なります。');
@@ -60,9 +62,11 @@ export async function prepareReplacementText(text, name, target, signal = undefi
   if (target.kind === 'tabular') {
     try {
       const delimiter = target.ext === 'tsv' ? '\t' : ',';
-      const oldHeader = JSON.stringify(parseDelimitedTable(target.savedText, delimiter)[0]);
-      const next = parseDelimitedTable(text, delimiter);
-      if (oldHeader !== JSON.stringify(next[0]) || next.some((row) => row.length !== next[0]?.length))
+      const old = inspectDelimitedTable(target.savedText, delimiter);
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      signal?.throwIfAborted();
+      const next = inspectDelimitedTable(text, delimiter);
+      if (JSON.stringify(old.header) !== JSON.stringify(next.header) || next.ragged)
         warnings.push('表のヘッダーまたは列構成が変わっています。');
     } catch (_) {
       warnings.push('CSV/TSVを解析できません。構文または解析上限を確認してください。');
@@ -77,9 +81,9 @@ export async function prepareReplacementText(text, name, target, signal = undefi
     warnings.push('詳細差分の計算上限に達したため、変更範囲をまとめて削除・追加として表示します。');
   return {
     text,
-    byteLength: bytes.byteLength,
-    eol: outputMetadata.eol,
-    hadBom: outputMetadata.hadBom,
+    byteLength,
+    eol,
+    hadBom,
     diff,
     warnings,
     name,
