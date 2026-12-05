@@ -45,3 +45,12 @@ test('reject binary and mixed newline input', async () => {
   await assert.rejects(prepareReplacement(new File([new Uint8Array([0, 1])], 'a.txt'), target));
   await assert.rejects(prepareReplacement(new File(['a\nb\r\n'], 'a.txt'), target));
 });
+
+test('unchanged context can be expanded across pages', async () => {
+  const prefix = 'same\n'.repeat(250);
+  const diff = await buildReplacementDiff(prefix + 'old\n', prefix + 'new\n');
+  assert.equal(diff.pages.length, 1);
+  assert.equal(diff.allPages.length, 4);
+  assert.equal(replacementPage(diff, 0, true, true).length, 100);
+  assert.ok(replacementPage(diff, 0, true, true).every((row) => row.equal));
+});

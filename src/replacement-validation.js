@@ -20,7 +20,8 @@ export async function prepareReplacement(file, target, signal = undefined) {
   const text = metadata.text;
   const bytes = encodeTextForDisk(text, target.canSave ? target.eol : '\n', Boolean(target.canSave && target.hadBom));
   assertSize(bytes.byteLength, limit, '保存サイズ');
-  if (!decodeTextMetadata(bytes).canSave || decodeTextMetadata(bytes).text !== text)
+  const outputMetadata = decodeTextMetadata(bytes);
+  if (!outputMetadata.canSave || outputMetadata.text !== text)
     throw new Error('元の形式に正確に変換できません。');
   const warnings = [];
   if (file.name !== target.name) warnings.push('取り込みファイル名が保存先と異なります。');

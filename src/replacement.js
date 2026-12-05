@@ -24,6 +24,7 @@ function renderLine(cell, value, line, equal, side, characters) {
 }
 
 let activeSession = false;
+let pendingPreparation = false;
 
 /**
  * One modal session owns the candidate. The caller owns the target and saving.
@@ -43,6 +44,7 @@ export function showReplacementReview(target, actions) {
   const next = /** @type {HTMLButtonElement} */ (get('next'));
   const unified = /** @type {HTMLInputElement} */ (get('unified'));
   const context = /** @type {HTMLInputElement} */ (get('context'));
+  const all = /** @type {HTMLInputElement} */ (get('all'));
   const copy = /** @type {HTMLButtonElement} */ (get('copy'));
   const review = /** @type {HTMLButtonElement} */ (get('review'));
   const cancel = /** @type {HTMLButtonElement} */ (get('cancel'));
@@ -61,15 +63,17 @@ export function showReplacementReview(target, actions) {
 
   const on = (element, type, listener) =>
     element.addEventListener(type, listener, { signal: listeners.signal });
+  const pageCount = () => (all.checked ? candidate?.diff.allPages.length : candidate?.diff.pages.length) || 0;
   function sync() {
     const ready = Boolean(candidate?.diff.pages.length && !busy && !loading && validDisk && actions.valid());
     save.disabled = !ready || !approved.checked || !actions.writable;
     download.disabled = !ready || !approved.checked;
     approved.disabled = !ready;
     previous.disabled = !ready || page === 0;
-    next.disabled = !ready || page >= (candidate?.diff.pages.length || 0) - 1;
+    next.disabled = !ready || page >= pageCount() - 1;
     copy.disabled = review.disabled = !ready;
-    unified.disabled = context.disabled = !ready;
+    unified.disabled = all.disabled = !ready;
+    context.disabled = !ready || all.checked;
     input.disabled = busy || loading;
     cancel.disabled = busy;
   }
@@ -77,9 +81,9 @@ export function showReplacementReview(target, actions) {
     output.replaceChildren();
     if (!candidate?.diff.pages.length) return;
     const d = candidate.diff;
-    get('position').textContent = (page + 1) + ' / ' + d.pages.length;
+    get('position').textContent = (page + 1) + ' / ' + pageCount();
     output.classList.toggle('replacement-unified', unified.checked);
-    for (const row of replacementPage(d, page, context.checked)) {
+    for (const row of replacementPage(d, page, context.checked, all.checked)) {
       const group = document.createElement('div');
       group.className = 'replacement-row';
       const chars = row.equal ? null : replacementCharacters(row.old, row.next);
@@ -98,6 +102,11 @@ export function showReplacementReview(target, actions) {
   }
   async function load(file) {
     if (busy || loading || !file) return;
+    if (pendingPreparation) {
+      feedback.textContent = '直前の差分計算が終了してから再度選択してください。';
+      return;
+    }
+    pendingPreparation = true;
     loading = true;
     candidate = null;
     validDisk = false;
@@ -138,6 +147,7 @@ export function showReplacementReview(target, actions) {
       validDisk = false;
       if (!reading.signal.aborted && dialog.open) status.textContent = error.message;
     } finally {
+      pendingPreparation = false;
       loading = false;
       if (!reading.signal.aborted && dialog.open) sync();
     }
@@ -165,6 +175,7 @@ export function showReplacementReview(target, actions) {
   approved.checked = false;
   unified.checked = matchMedia('(max-width: 819px)').matches;
   context.checked = true;
+  all.checked = false;
   sync();
   on(input, 'change', () => {
     const file = input.files?.[0];
@@ -185,12 +196,16 @@ export function showReplacementReview(target, actions) {
   on(approved, 'change', sync);
   on(unified, 'change', render);
   on(context, 'change', render);
+  on(all, 'change', () => {
+    page = 0;
+    render();
+  });
   on(previous, 'click', () => {
     if (page > 0) page--;
     render();
   });
   on(next, 'click', () => {
-    if (candidate && page + 1 < candidate.diff.pages.length) page++;
+    if (candidate && page + 1 < pageCount()) page++;
     render();
   });
   const copyReview = async (includePrompt) => {
@@ -215,7 +230,12 @@ export function showReplacementReview(target, actions) {
     const url = URL.createObjectURL(new Blob([candidate.bytes], { type: 'application/octet-stream' }));
     const link = document.createElement('a');
     link.href = url;
-    link.download = target.name + '.replacement' + (target.canSave ? '' : '.utf8.txt');
+    const dot = target.name.lastIndexOf('.');
+    link.download = !target.canSave
+      ? target.name + '.replacement.utf8.txt'
+      : dot > 0
+        ? target.name.slice(0, dot) + '.replacement' + target.name.slice(dot)
+        : target.name + '.replacement';
     dialog.append(link);
     link.click();
     link.remove();
