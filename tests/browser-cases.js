@@ -191,7 +191,10 @@ const regressionCases = {
     document.getElementById('replacement-recompare').click();
     await t.until(() => !approve.disabled && document.getElementById('replacement-recompare').hidden);
     t.assert(!approve.checked && save.disabled, 'recompare retained old approval');
-    t.assert(document.getElementById('replacement-output').textContent.includes('external'), 'stale baseline');
+    t.assert(
+      document.getElementById('replacement-output').textContent.includes('external'),
+      'stale baseline',
+    );
     approve.click();
     save.click();
     await t.until(() => !dialog.open && !document.getElementById('replacement-target').textContent);
@@ -284,7 +287,15 @@ const regressionCases = {
         await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
         const pageElapsed = performance.now() - pageStart;
         t.assert(pageElapsed < 250, 'replacement paging exceeded 250ms');
-        console.log('LFV_PERF replacement=' + name + ' elapsed=' + elapsed.toFixed(1) + 'ms page=' + pageElapsed.toFixed(1) + 'ms');
+        console.log(
+          'LFV_PERF replacement=' +
+            name +
+            ' elapsed=' +
+            elapsed.toFixed(1) +
+            'ms page=' +
+            pageElapsed.toFixed(1) +
+            'ms',
+        );
         document.getElementById('replacement-cancel').click();
         await t.until(() => !dialog.open && !document.getElementById('replacement-target').textContent);
         t.assert(document.querySelectorAll('*').length <= baseline + 5, 'replacement DOM retained');
@@ -295,7 +306,9 @@ const regressionCases = {
         await t.until(() => !dialog.open && !document.getElementById('replacement-target').textContent);
       }
       t.assert(!output.childNodes.length, 'replacement output retained');
-      console.log('LFV_PERF replacement longtasks=' + tasks.length + ' max=' + Math.max(0, ...tasks).toFixed(1) + 'ms');
+      console.log(
+        'LFV_PERF replacement longtasks=' + tasks.length + ' max=' + Math.max(0, ...tasks).toFixed(1) + 'ms',
+      );
     } finally {
       observer.disconnect();
     }

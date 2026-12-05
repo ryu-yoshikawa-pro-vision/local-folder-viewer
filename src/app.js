@@ -2999,11 +2999,7 @@ async function saveTabToDisk(tab, replacementText) {
   syncWorkspaceRefreshButton();
   renderEditableTabHeader(tab);
   try {
-    assertSize(
-      outBytes.byteLength,
-      textSizeLimit(tab.kind),
-      '保存サイズ',
-    );
+    assertSize(outBytes.byteLength, textSizeLimit(tab.kind), '保存サイズ');
     if (typeof entry.fileHandle.queryPermission === 'function') {
       // Invoke requestPermission directly from the save gesture, before file I/O.
       const perm =
@@ -3013,8 +3009,7 @@ async function saveTabToDisk(tab, replacementText) {
       if (perm !== 'granted') throw new Error('書き込み権限が許可されませんでした。');
     }
     const currentFile = await entry.fileHandle.getFile();
-    const current =
-      currentFile.size === tab.savedBytes.length ? await readFileBytes(currentFile) : null;
+    const current = currentFile.size === tab.savedBytes.length ? await readFileBytes(currentFile) : null;
     if (!current || !bytesEqual(current, tab.savedBytes)) {
       showNotice(
         '外部でファイルが変更されています。上書きせずに中止しました。別アプリで変更を確認し、必要に応じて編集内容をコピーしてから再読み込みしてください。',

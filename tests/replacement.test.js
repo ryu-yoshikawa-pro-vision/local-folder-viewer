@@ -39,7 +39,10 @@ const target = {
 };
 test('candidate maintains original format and warns on filename and malformed JSON', async () => {
   const result = await prepareReplacement(new File(['{\n'], 'other.txt'), target);
-  assert.deepEqual(Array.from(encodeTextForDisk(result.text, result.eol, result.hadBom)), [239, 187, 191, 123, 13, 10]);
+  assert.deepEqual(
+    Array.from(encodeTextForDisk(result.text, result.eol, result.hadBom)),
+    [239, 187, 191, 123, 13, 10],
+  );
   assert.ok(result.warnings.some((warning) => warning.includes('ファイル名')));
   assert.ok(result.warnings.some((warning) => warning.includes('JSON')));
 });
@@ -83,7 +86,10 @@ test('dispersed changes share pages and contextual patch omits unrelated data', 
 
 test('patch preserves empty input, trailing newline and insertion offsets', async () => {
   for (const [old, next] of [
-    ['', 'x'], ['x', ''], ['a\n', 'a'], ['a', 'a\n'],
+    ['', 'x'],
+    ['x', ''],
+    ['a\n', 'a'],
+    ['a', 'a\n'],
     ['a\nb\nc\nd\ne\nf\ng\nh\n', 'x\na\nb\nc\nd\ne\nf\ng\nh\ny'],
     ['a\nb\nc\nd\ne\nf\ng\nh\n', 'b\nc\nd\ne\nf\ng\n'],
   ]) {

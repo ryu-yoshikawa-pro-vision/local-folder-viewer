@@ -40,13 +40,22 @@ function makePages(groups, mode) {
     }
     const last = page.at(-1);
     // Ordinary consecutive rows use one range rather than one object per line.
-    if (oldStart === 0 && newStart === 0 && oldEnd === (groups[index].old[row]?.length || 0) &&
-        newEnd === (groups[index].next[row]?.length || 0) && last?.index === index &&
-        last.end === row && last.oldStart === undefined) {
+    if (
+      oldStart === 0 &&
+      newStart === 0 &&
+      oldEnd === (groups[index].old[row]?.length || 0) &&
+      newEnd === (groups[index].next[row]?.length || 0) &&
+      last?.index === index &&
+      last.end === row &&
+      last.oldStart === undefined
+    ) {
       last.end++;
-    } else if (oldStart === 0 && newStart === 0 &&
-        oldEnd === (groups[index].old[row]?.length || 0) &&
-        newEnd === (groups[index].next[row]?.length || 0)) {
+    } else if (
+      oldStart === 0 &&
+      newStart === 0 &&
+      oldEnd === (groups[index].old[row]?.length || 0) &&
+      newEnd === (groups[index].next[row]?.length || 0)
+    ) {
       page.push({ index, start: row, end: row + 1 });
     } else {
       page.push({ index, start: row, end: row + 1, oldStart, oldEnd, newStart, newEnd });
@@ -59,8 +68,13 @@ function makePages(groups, mode) {
     const length = Math.max(group.old.length, group.next.length);
     if (group.equal && mode === 'changes') continue;
     for (let row = 0; row < length; row++) {
-      if (group.equal && mode === 'context' &&
-          !(index > 0 && row < CONTEXT) && !(index + 1 < groups.length && row >= length - CONTEXT)) continue;
+      if (
+        group.equal &&
+        mode === 'context' &&
+        !(index > 0 && row < CONTEXT) &&
+        !(index + 1 < groups.length && row >= length - CONTEXT)
+      )
+        continue;
       const old = group.old[row] || '';
       const next = group.next[row] || '';
       let a = 0;
@@ -85,8 +99,12 @@ export async function buildReplacementDiff(before, after, signal = undefined) {
   let prefix = 0;
   while (prefix < old.length && prefix < next.length && old[prefix] === next[prefix]) prefix++;
   let suffix = 0;
-  while (suffix < old.length - prefix && suffix < next.length - prefix &&
-      old[old.length - 1 - suffix] === next[next.length - 1 - suffix]) suffix++;
+  while (
+    suffix < old.length - prefix &&
+    suffix < next.length - prefix &&
+    old[old.length - 1 - suffix] === next[next.length - 1 - suffix]
+  )
+    suffix++;
   const groups = [];
   let oldLine = 1;
   let newLine = 1;
@@ -136,15 +154,24 @@ export async function buildReplacementDiff(before, after, signal = undefined) {
   signal?.throwIfAborted();
   const pages = makePages(groups, 'changes');
   return {
-    groups, pages, coarse, added, removed,
+    groups,
+    pages,
+    coarse,
+    added,
+    removed,
     changes: groups.filter((group) => !group.equal).length,
-    oldCount: old.length, newCount: next.length,
+    oldCount: old.length,
+    newCount: next.length,
   };
 }
 
 // Build alternate views only when requested; all data comes from the same comparison.
 export function replacementPages(diff, context, includeUnchanged = false) {
-  return includeUnchanged ? makePages(diff.groups, 'all') : context ? makePages(diff.groups, 'context') : diff.pages;
+  return includeUnchanged
+    ? makePages(diff.groups, 'all')
+    : context
+      ? makePages(diff.groups, 'context')
+      : diff.pages;
 }
 
 /** Contextual unified diff from the already computed comparison. No second diff search. */
@@ -173,8 +200,15 @@ export function replacementPatch(diff, path, full = false) {
   function flush() {
     if (!hunk.length) return;
     lines.push(
-      '@@ -' + (oldCount ? oldStart : oldStart - 1) + ',' + oldCount +
-      ' +' + (newCount ? newStart : newStart - 1) + ',' + newCount + ' @@\n',
+      '@@ -' +
+        (oldCount ? oldStart : oldStart - 1) +
+        ',' +
+        oldCount +
+        ' +' +
+        (newCount ? newStart : newStart - 1) +
+        ',' +
+        newCount +
+        ' @@\n',
       hunk.join(''),
     );
     hunk = [];
@@ -212,7 +246,9 @@ export function replacementPage(diff, index, context, includeUnchanged = false, 
       const piece = (value, start, end) =>
         value === undefined || (partial && start === value.length && start > 0)
           ? undefined
-          : partial ? value.slice(start, end) : value;
+          : partial
+            ? value.slice(start, end)
+            : value;
       rows.push({
         old: piece(old, range.oldStart, range.oldEnd),
         next: piece(next, range.newStart, range.newEnd),

@@ -3,8 +3,9 @@ import { replacementCharacters, replacementPage, replacementPages, replacementPa
 import { downloadBytes, encodeTextForDisk } from './file-system.js';
 
 function visibleText(value) {
-  return value.replace(/[\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]/g, (char) =>
-    '⟦U+' + char.charCodeAt(0).toString(16).toUpperCase().padStart(4, '0') + '⟧',
+  return value.replace(
+    /[\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]/g,
+    (char) => '⟦U+' + char.charCodeAt(0).toString(16).toUpperCase().padStart(4, '0') + '⟧',
   );
 }
 
@@ -103,17 +104,23 @@ export function showReplacementReview(target, actions) {
     for (const row of replacementPage(d, page, context.checked, all.checked, pages)) {
       const group = document.createElement('div');
       group.className = 'replacement-row';
-      const chars = row.equal || row.partial || performance.now() >= highlightUntil
-        ? null
-        : replacementCharacters(row.old, row.next);
+      const chars =
+        row.equal || row.partial || performance.now() >= highlightUntil
+          ? null
+          : replacementCharacters(row.old, row.next);
       for (const side of ['old', 'next']) {
         if (unified.checked && side === 'next' && row.equal) continue;
         if (unified.checked && row[side] === undefined) continue;
         const cell = document.createElement('div');
         cell.className = 'replacement-cell';
         renderLine(
-          cell, row[side], side === 'old' ? row.oldLine : row.newLine,
-          row.equal, side, chars, side === 'old' ? row.oldContinues : row.newContinues,
+          cell,
+          row[side],
+          side === 'old' ? row.oldLine : row.newLine,
+          row.equal,
+          side,
+          chars,
+          side === 'old' ? row.oldContinues : row.newContinues,
         );
         group.append(cell);
       }
@@ -165,7 +172,14 @@ export function showReplacementReview(target, actions) {
         ? target.encoding + (target.hadBom ? ' BOM / ' : ' / ') + (target.eol === '\r\n' ? 'CRLF' : 'LF')
         : 'UTF-8 / LF（別名）';
       status.textContent = d.pages.length
-        ? '追加 ' + d.added + ' 行 / 削除 ' + d.removed + ' 行 / 変更箇所 ' + d.changes + '。出力形式：' + format
+        ? '追加 ' +
+          d.added +
+          ' 行 / 削除 ' +
+          d.removed +
+          ' 行 / 変更箇所 ' +
+          d.changes +
+          '。出力形式：' +
+          format
         : '変更はありません。';
       for (const warning of candidate.warnings) {
         const li = document.createElement('li');
@@ -251,7 +265,8 @@ export function showReplacementReview(target, actions) {
       '未確認事項は明記し、保存可能・修正必要・判断不能のいずれかを示してください。\n対象: ' +
       actions.displayPath +
       '\n警告: ' +
-      (current.warnings.join(' / ') || 'なし') + (stale || !actions.valid() ? ' / 対象変更あり（古い差分）' : '') +
+      (current.warnings.join(' / ') || 'なし') +
+      (stale || !actions.valid() ? ' / 対象変更あり（古い差分）' : '') +
       '\n\n';
     const result = await actions.copy(includePrompt ? prompt + patch : patch);
     if (dialog.open && !reading.signal.aborted && candidate === current)
@@ -267,10 +282,7 @@ export function showReplacementReview(target, actions) {
       : dot > 0
         ? target.name.slice(0, dot) + '.replacement' + target.name.slice(dot)
         : target.name + '.replacement';
-    downloadBytes(
-      encodeTextForDisk(candidate.text, candidate.eol, candidate.hadBom),
-      name,
-    );
+    downloadBytes(encodeTextForDisk(candidate.text, candidate.eol, candidate.hadBom), name);
   });
   on(save, 'click', async () => {
     if (save.disabled || !candidate || !actions.valid()) return;
@@ -283,7 +295,8 @@ export function showReplacementReview(target, actions) {
       else if (result === 'conflict' || !(await actions.check(reading.signal).catch(() => false))) {
         stale = true;
         approved.checked = false;
-        feedback.textContent = '外部変更を検出しました。候補は保持しています。再読み込みして再比較してください。';
+        feedback.textContent =
+          '外部変更を検出しました。候補は保持しています。再読み込みして再比較してください。';
       } else {
         feedback.textContent =
           '保存できませんでした。元ファイルの状態・権限を確認してください。候補は保持しています。';

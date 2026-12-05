@@ -1,11 +1,7 @@
 import { parseDocument } from 'yaml';
 import { parseDelimitedTable } from './delimited.js';
 import { assertSize, decodeTextMetadata, encodeTextForDisk, getExt, readFileBytes } from './file-system.js';
-import {
-  BINARY_EXTS,
-  IMAGE_MIMES,
-  textSizeLimit,
-} from './constants.js';
+import { BINARY_EXTS, IMAGE_MIMES, textSizeLimit } from './constants.js';
 import { buildReplacementDiff } from './diff.js';
 
 export async function prepareReplacement(file, target, signal = undefined) {
@@ -66,10 +62,7 @@ export async function prepareReplacementText(text, name, target, signal = undefi
       const delimiter = target.ext === 'tsv' ? '\t' : ',';
       const oldHeader = JSON.stringify(parseDelimitedTable(target.savedText, delimiter)[0]);
       const next = parseDelimitedTable(text, delimiter);
-      if (
-        oldHeader !== JSON.stringify(next[0]) ||
-        next.some((row) => row.length !== next[0]?.length)
-      )
+      if (oldHeader !== JSON.stringify(next[0]) || next.some((row) => row.length !== next[0]?.length))
         warnings.push('表のヘッダーまたは列構成が変わっています。');
     } catch (_) {
       warnings.push('CSV/TSVを解析できません。構文または解析上限を確認してください。');
@@ -80,6 +73,15 @@ export async function prepareReplacementText(text, name, target, signal = undefi
   signal?.throwIfAborted();
   if (diff.oldCount && diff.removed >= Math.max(10, diff.oldCount * 0.3))
     warnings.push('変更前の行の30%以上が削除または置換されています。');
-  if (diff.coarse) warnings.push('詳細差分の計算上限に達したため、変更範囲をまとめて削除・追加として表示します。');
-  return { text, byteLength: bytes.byteLength, eol: outputMetadata.eol, hadBom: outputMetadata.hadBom, diff, warnings, name };
+  if (diff.coarse)
+    warnings.push('詳細差分の計算上限に達したため、変更範囲をまとめて削除・追加として表示します。');
+  return {
+    text,
+    byteLength: bytes.byteLength,
+    eol: outputMetadata.eol,
+    hadBom: outputMetadata.hadBom,
+    diff,
+    warnings,
+    name,
+  };
 }
