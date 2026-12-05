@@ -137,9 +137,10 @@ test('replacement output format is lossless for literal BOM and checks expanded 
   const input = new File([new Uint8Array([239, 187, 191, 239, 187, 191, 65])], 'a.json');
   await assert.rejects(prepareReplacement(input, { ...target, hadBom: false }));
   const result = await prepareReplacement(input, target);
-  assert.deepEqual(Array.from(encodeTextForDisk(result.text, result.eol, result.hadBom)), [
-    239, 187, 191, 239, 187, 191, 65,
-  ]);
+  assert.deepEqual(
+    Array.from(encodeTextForDisk(result.text, result.eol, result.hadBom)),
+    [239, 187, 191, 239, 187, 191, 65],
+  );
   const large = new File(['x\n'.repeat(400000)], 'a.md');
   await assert.rejects(prepareReplacement(large, { ...target, kind: 'markdown' }));
 });
