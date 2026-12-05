@@ -446,9 +446,12 @@ const regressionCases = {
   replacement_review_pending_capacity: async () => {
     const file = t.file('a\n');
     const late = t.gate();
-    await t.ws([file.entry, t.entry('other.txt', 'other'), t.entry('late.txt', 'x'.repeat(100), late.promise)], {
-      writable: true,
-    });
+    await t.ws(
+      [file.entry, t.entry('other.txt', 'other'), t.entry('late.txt', 'x'.repeat(100), late.promise)],
+      {
+        writable: true,
+      },
+    );
     await openFile('other.txt');
     const other = getActiveTab();
     await openFile('a.txt');
@@ -481,7 +484,9 @@ const regressionCases = {
     const file = t.file('same\n');
     await t.ws([file.entry], { writable: true });
     const tab = getActiveTab();
-    file.h.getFile = async () => { throw Error('read denied'); };
+    file.h.getFile = async () => {
+      throw Error('read denied');
+    };
     openReplacementReview(tab);
     const dialog = document.getElementById('replacement-dialog');
     const input = document.getElementById('replacement-input');
@@ -493,12 +498,18 @@ const regressionCases = {
     input.dispatchEvent(new Event('change'));
     await t.until(() => !approve.disabled);
     approve.click();
-    t.assert(document.getElementById('replacement-save').disabled && !download.disabled, 'unchanged backup blocked');
+    t.assert(
+      document.getElementById('replacement-save').disabled && !download.disabled,
+      'unchanged backup blocked',
+    );
     let blob;
     const originalUrl = URL.createObjectURL;
     const originalClick = HTMLAnchorElement.prototype.click;
     try {
-      URL.createObjectURL = (value) => { blob = value; return 'blob:diagnostic'; };
+      URL.createObjectURL = (value) => {
+        blob = value;
+        return 'blob:diagnostic';
+      };
       HTMLAnchorElement.prototype.click = function () {};
       download.click();
       t.assert((await blob.text()) === 'same\n', 'unchanged backup differs');

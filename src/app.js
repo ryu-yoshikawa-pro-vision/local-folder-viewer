@@ -1912,11 +1912,7 @@ async function attachMarkdownImage(tab, entry, img, src, isCurrent) {
     const previous = tab.imageBytes || 0;
     assertSize(previous + imgBytes.byteLength, MAX_FILE_BYTES, 'タブ内画像合計');
     const retained = openTabs.filter((t) => t !== tab).reduce((sum, t) => sum + tabRetainedBytes(t), 0);
-    assertSize(
-      retained + tabRetainedBytes(tab) + imgBytes.byteLength,
-      MAX_TAB_BYTES,
-      'タブ合計サイズ',
-    );
+    assertSize(retained + tabRetainedBytes(tab) + imgBytes.byteLength, MAX_TAB_BYTES, 'タブ合計サイズ');
     const url = getTabBlobUrl(tab, imgEntry.path, imgBytes, mime, imgEntry.ext);
     tab.imageBytes = previous + imgBytes.byteLength;
     if (!imageByteReservations.has(tab)) imageByteReservations.set(tab, new Map());
