@@ -1975,7 +1975,7 @@ const regressionCases = {
   },
   markdown_sanitization_and_local_image: async () => {
     const md =
-      '# Heading\n\n**bold**\n\n[local](a.txt)\n\n![remote](https://example.invalid/img.png)\n\n![local](pixel.png)\n\n<div class="hidden" style="position:fixed;inset:0" id="app" data-file-path="a.txt">untrusted UI</div>\n\n<img src="x" onerror="window.bad=1" srcset="https://example.invalid/a.png">\n\n<script>window.bad=1</script>\n\n<a href="javascript:window.bad=1">bad</a>\n\n```js\nconst value = 1;\n```';
+      '# Heading\n\n**bold**\n\n[local](a.txt)\n\n![remote](https://example.invalid/img.png)\n\n![local](pixel.png)\n\n<div class="hidden" style="position:fixed;inset:0" id="app" data-file-path="a.txt">untrusted UI</div>\n\n<img src="x" onerror="window.bad=1" srcset="https://example.invalid/a.png">\n\n<script>window.bad=1</script>\n\n<a href="javascript:window.bad=1">bad</a>\n\n<a href=" JavaScript:window.bad=1 ">bad mixed case</a>\n\n<a href="data:text/plain,blocked">bad data</a>\n\n<a href="vbscript:blocked">bad vbscript</a>\n\n```js\nconst value = 1;\n```';
     const b = Uint8Array.from(
       atob('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+Wk3sAAAAASUVORK5CYII='),
       (c) => c.charCodeAt(0),
@@ -2003,8 +2003,11 @@ const regressionCases = {
       'local image broken',
     );
     t.assert(
-      ![...body.querySelectorAll('a')].some((a) => a.getAttribute('href')?.startsWith('javascript:')),
-      'javascript URL',
+      ![...body.querySelectorAll('a')].some((a) => {
+        const href = a.getAttribute('href')?.trim().toLowerCase();
+        return href?.startsWith('javascript:') || href?.startsWith('data:') || href?.startsWith('vbscript:');
+      }),
+      'unsafe URL scheme',
     );
     t.assert(body.querySelector('.md-pre-copy'), 'code copy missing');
     body.querySelector('a').click();
