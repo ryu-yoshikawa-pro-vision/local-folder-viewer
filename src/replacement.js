@@ -154,9 +154,17 @@ export function showReplacementReview(target, actions) {
     warningList.replaceChildren();
     if (!candidate) return;
     const d = candidate.diff;
-    const format = 'UTF-8' + (candidate.hadBom ? ' BOM / ' : ' / ') + (candidate.eol === '\r\n' ? 'CRLF' : 'LF');
+    const format =
+      'UTF-8' + (candidate.hadBom ? ' BOM / ' : ' / ') + (candidate.eol === '\r\n' ? 'CRLF' : 'LF');
     status.textContent = d.pages.length
-      ? '追加 ' + d.added + ' 行 / 削除 ' + d.removed + ' 行 / 変更箇所 ' + d.changes + '。出力形式：' + format
+      ? '追加 ' +
+        d.added +
+        ' 行 / 削除 ' +
+        d.removed +
+        ' 行 / 変更箇所 ' +
+        d.changes +
+        '。出力形式：' +
+        format
       : '変更はありません。';
     for (const warning of candidate.warnings) {
       const li = document.createElement('li');
@@ -208,7 +216,8 @@ export function showReplacementReview(target, actions) {
         stale = true;
         checkError = '対象の状態が変更されました。';
       }
-      if (stale) feedback.textContent = checkError || '外部変更を検出しました。再読み込みして再比較してください。';
+      if (stale)
+        feedback.textContent = checkError || '外部変更を検出しました。再読み込みして再比較してください。';
       showCandidate();
     } catch (error) {
       if (reading.signal.aborted || !dialog.open) return;
