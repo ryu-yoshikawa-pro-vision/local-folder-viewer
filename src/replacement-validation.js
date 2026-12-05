@@ -1,7 +1,13 @@
 import { parseDocument } from 'yaml';
 import { parseDelimitedTable } from './delimited.js';
 import { assertSize, decodeTextMetadata, encodeTextForDisk, getExt, readFileBytes } from './file-system.js';
-import { BINARY_EXTS, IMAGE_MIMES, MAX_MARKDOWN_BYTES, MAX_TABLE_BYTES, MAX_TEXT_BYTES } from './constants.js';
+import {
+  BINARY_EXTS,
+  IMAGE_MIMES,
+  MAX_MARKDOWN_BYTES,
+  MAX_TABLE_BYTES,
+  MAX_TEXT_BYTES,
+} from './constants.js';
 import { buildReplacementDiff } from './diff.js';
 
 export function replacementLimit(kind) {
@@ -18,7 +24,11 @@ export async function prepareReplacement(file, target, signal = undefined) {
   if (!metadata.canSave || metadata.encoding !== 'UTF-8')
     throw new Error('UTF-8の統一改行テキストのみ取り込めます。');
   const text = metadata.text;
-  const bytes = encodeTextForDisk(text, target.canSave ? target.eol : '\n', Boolean(target.canSave && target.hadBom));
+  const bytes = encodeTextForDisk(
+    text,
+    target.canSave ? target.eol : '\n',
+    Boolean(target.canSave && target.hadBom),
+  );
   assertSize(bytes.byteLength, limit, '保存サイズ');
   const outputMetadata = decodeTextMetadata(bytes);
   if (!outputMetadata.canSave || outputMetadata.text !== text)

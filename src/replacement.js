@@ -9,7 +9,9 @@ function renderLine(cell, value, line, equal, side, characters) {
   number.textContent = String(line);
   const code = document.createElement('code');
   cell.append(number, code);
-  cell.classList.add(equal ? 'replacement-same' : side === 'old' ? 'replacement-removed' : 'replacement-added');
+  cell.classList.add(
+    equal ? 'replacement-same' : side === 'old' ? 'replacement-removed' : 'replacement-added',
+  );
   if (!equal) code.append(side === 'old' ? '− ' : '+ ');
   if (characters) {
     for (const part of characters) {
@@ -81,7 +83,7 @@ export function showReplacementReview(target, actions) {
     output.replaceChildren();
     if (!candidate?.diff.pages.length) return;
     const d = candidate.diff;
-    get('position').textContent = (page + 1) + ' / ' + pageCount();
+    get('position').textContent = page + 1 + ' / ' + pageCount();
     output.classList.toggle('replacement-unified', unified.checked);
     for (const row of replacementPage(d, page, context.checked, all.checked)) {
       const group = document.createElement('div');
@@ -170,7 +172,9 @@ export function showReplacementReview(target, actions) {
   }
   get('target').textContent = target.path;
   get('source').textContent = '未選択';
-  get('access').textContent = actions.writable ? '上書き保存可能（保存時に権限を確認）' : '読み取り専用：別名でダウンロードできます。';
+  get('access').textContent = actions.writable
+    ? '上書き保存可能（保存時に権限を確認）'
+    : '読み取り専用：別名でダウンロードできます。';
   status.textContent = '修正後のファイル全文を選択してください。';
   approved.checked = false;
   unified.checked = matchMedia('(max-width: 819px)').matches;
@@ -249,7 +253,8 @@ export function showReplacementReview(target, actions) {
     try {
       if (await actions.save(candidate.text)) dialog.close();
       else {
-        feedback.textContent = '保存できませんでした。元ファイルの状態・権限を確認してください。候補は保持しています。';
+        feedback.textContent =
+          '保存できませんでした。元ファイルの状態・権限を確認してください。候補は保持しています。';
         approved.checked = false;
       }
     } catch (error) {

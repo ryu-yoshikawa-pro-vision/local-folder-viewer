@@ -68,8 +68,15 @@ export function replacementPatch(diff, path) {
   const lines = [
     '--- a/' + name + '\n',
     '+++ b/' + name + '\n',
-    '@@ -' + (diff.oldCount ? 1 : 0) + ',' + diff.oldCount + ' +' +
-      (diff.newCount ? 1 : 0) + ',' + diff.newCount + ' @@\n',
+    '@@ -' +
+      (diff.oldCount ? 1 : 0) +
+      ',' +
+      diff.oldCount +
+      ' +' +
+      (diff.newCount ? 1 : 0) +
+      ',' +
+      diff.newCount +
+      ' @@\n',
   ];
   const append = (prefix, values) => {
     for (const value of values) {
@@ -102,7 +109,12 @@ export function replacementPage(diff, index, context, includeUnchanged = false) 
   for (let i = page.offset; i < end; i++)
     push(group.old[i], group.next[i], group.oldLine + i, group.newLine + i, group.equal);
   const following = diff.groups[page.index + 1];
-  if (context && !includeUnchanged && end === Math.max(group.old.length, group.next.length) && following?.equal) {
+  if (
+    context &&
+    !includeUnchanged &&
+    end === Math.max(group.old.length, group.next.length) &&
+    following?.equal
+  ) {
     for (let i = 0; i < Math.min(3, following.old.length); i++)
       push(following.old[i], following.next[i], following.oldLine + i, following.newLine + i, true);
   }

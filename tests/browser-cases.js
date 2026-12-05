@@ -182,7 +182,10 @@ const regressionCases = {
     t.assert(dialog.open && !approve.checked && save.disabled, 'conflict must require new approval');
     t.assert(file.state.writes === 0 && t.text(file.state.bytes) === 'external\n', 'conflict overwrote disk');
     t.assert(tab.draftText === 'original\n', 'conflict changed draft');
-    t.assert(document.getElementById('replacement-output').textContent.includes('candidate'), 'lost candidate');
+    t.assert(
+      document.getElementById('replacement-output').textContent.includes('candidate'),
+      'lost candidate',
+    );
     document.getElementById('replacement-cancel').click();
     await t.until(() => !dialog.open && !document.getElementById('replacement-target').textContent);
     await openFile('readonly.txt');
