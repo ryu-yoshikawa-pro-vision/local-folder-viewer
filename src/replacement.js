@@ -83,7 +83,7 @@ export function showReplacementReview(target, actions) {
     save.disabled = !ready || !valid || stale || !approved.checked || !actions.writable();
     recompare.disabled = !candidate || busy || loading || !valid || !stale;
     recompare.hidden = !stale;
-    get('stale').hidden = !candidate || (!stale && valid);
+    get('stale').toggleAttribute('hidden', !candidate || (!stale && valid));
     download.disabled = !ready || !approved.checked;
     approved.disabled = !ready;
     previous.disabled = !ready || page === 0;
