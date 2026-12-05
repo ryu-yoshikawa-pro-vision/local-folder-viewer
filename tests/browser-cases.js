@@ -624,7 +624,8 @@ const regressionCases = {
     );
     await t.fillCsv(a);
     t.assert(a.renderedWrapEl.querySelector('.csv-more-bar button').disabled, 'cap not communicated');
-    a.headerEl.querySelector('.btn-action').click();
+    a.headerEl.querySelector('button[aria-label="ソース表示"]').click();
+    await t.until(() => Boolean(a.renderedWrapEl.querySelector('pre')));
     t.assert(a.renderedWrapEl.querySelector('pre').textContent === text, 'full source unavailable');
   },
   zip_valid_archive: async () => {
