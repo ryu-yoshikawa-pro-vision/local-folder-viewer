@@ -1,9 +1,9 @@
 import { MAX_CSV_PARSED_CELLS, MAX_CSV_ROWS, MAX_CSV_COLUMNS } from './constants.js';
 
 /** CSV/TSV: preserve empty records and reject malformed quoted fields. */
-export function parseDelimitedTable(text, delimiter) {
-  const rows = [];
-  if (!text) return rows;
+function scanDelimitedTable(text, delimiter, onRow) {
+  if (!text) return;
+  let rowCount = 0;
   let row = [],
     field = '',
     quoted = false,
@@ -20,8 +20,9 @@ export function parseDelimitedTable(text, delimiter) {
   };
   const pushRow = () => {
     pushField();
-    if (rows.length >= MAX_CSV_ROWS) throw new Error('解析行数が上限を超えています。');
-    rows.push(row);
+    if (rowCount >= MAX_CSV_ROWS) throw new Error('解析行数が上限を超えています。');
+    rowCount++;
+    onRow(row);
     row = [];
   };
   for (let i = 0; i < text.length; i++) {
@@ -52,5 +53,21 @@ export function parseDelimitedTable(text, delimiter) {
   }
   if (quoted) throw new Error('引用符が閉じられていません');
   if (started || closedQuote || row.length) pushRow();
+}
+
+export function parseDelimitedTable(text, delimiter) {
+  const rows = [];
+  scanDelimitedTable(text, delimiter, (row) => rows.push(row));
   return rows;
+}
+
+/** Validate the same CSV/TSV grammar and limits without retaining every cell. */
+export function inspectDelimitedTable(text, delimiter) {
+  let header;
+  let ragged = false;
+  scanDelimitedTable(text, delimiter, (row) => {
+    if (!header) header = row;
+    else if (row.length !== header.length) ragged = true;
+  });
+  return { header, ragged };
 }

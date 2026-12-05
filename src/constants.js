@@ -152,3 +152,7 @@ export const MAX_MARKDOWN_BYTES = 1024 * 1024;
 export const MAX_TEXT_BYTES = 4 * 1024 * 1024;
 export const MAX_FILE_BYTES = 16 * 1024 * 1024;
 export const MAX_FILES = 20000;
+
+export function textSizeLimit(kind) {
+  return kind === 'markdown' ? MAX_MARKDOWN_BYTES : kind === 'tabular' ? MAX_TABLE_BYTES : MAX_TEXT_BYTES;
+}

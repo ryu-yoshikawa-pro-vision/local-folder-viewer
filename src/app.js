@@ -31,8 +31,7 @@ import {
   MAX_PENDING_LOADS,
   MAX_TABS,
   MAX_ZIP_BYTES,
-  MAX_TABLE_BYTES,
-  MAX_MARKDOWN_BYTES,
+  textSizeLimit,
   MAX_TEXT_BYTES,
   MAX_FILE_BYTES,
   MAX_FILES,
@@ -51,6 +50,7 @@ import {
   decodeTextMetadata,
   decodeTextBytes,
   encodeTextForDisk,
+  downloadBytes,
   inspectZip,
   readZipEntry,
 } from './file-system.js';
@@ -63,6 +63,7 @@ import {
   computeByteLength,
 } from './utils.js';
 import { parseFrontmatter } from './parsers.js';
+import { showReplacementReview } from './replacement.js';
 import { rasterImagePixels } from './image-limits.js';
 import { iconSvg, setActionIcon, setIconTooltip, initActionTooltips } from './action-icons.js';
 
@@ -448,8 +449,12 @@ async function hydrateDeferredImages(tab) {
   }
 }
 
+// Reserve the larger body size until a replacement write has completed or failed.
+const replacementSaveBytes = new WeakMap();
+
 function tabRetainedBytes(tab) {
-  return (tab.editable ? updateTabByteLength(tab) : tab.currentByteLength) + (tab.imageBytes || 0);
+  const body = tab.editable ? updateTabByteLength(tab) : tab.currentByteLength;
+  return Math.max(body, replacementSaveBytes.get(tab) || 0) + (tab.imageBytes || 0);
 }
 
 function retainedTabBytes() {
@@ -552,7 +557,7 @@ async function copyText(text, btnEl) {
       /* fallback */
     }
   }
-  if (!copied && request !== latestCopyRequest) return;
+  if (!copied && request !== latestCopyRequest) return false;
   if (!copied) {
     const previousFocus = document.activeElement;
     const ta = document.createElement('textarea');
@@ -561,7 +566,7 @@ async function copyText(text, btnEl) {
       ta.readOnly = true;
       ta.style.position = 'fixed';
       ta.style.left = '-9999px';
-      document.body.appendChild(ta);
+      (document.querySelector('#replacement-dialog[open]') || document.body).appendChild(ta);
       ta.select();
       copied = document.execCommand('copy');
     } catch (_) {
@@ -572,10 +577,10 @@ async function copyText(text, btnEl) {
         previousFocus.focus({ preventScroll: true });
     }
   }
-  if (request !== latestCopyRequest) return;
+  if (request !== latestCopyRequest) return false;
   if (!copied) {
     showNotice('クリップボードへのコピーを実行できませんでした。');
-    return;
+    return false;
   }
   if (noticeTextEl.textContent === 'クリップボードへのコピーを実行できませんでした。') hideNotice();
   copyStatusEl.textContent = 'コピー済み';
@@ -587,6 +592,7 @@ async function copyText(text, btnEl) {
   copyFeedbackTimer = window.setTimeout(() => {
     if (request === latestCopyRequest) resetCopyFeedback();
   }, 1600);
+  return true;
 }
 
 function createFrontmatterElement(fields, baseFilePath) {
@@ -1906,11 +1912,7 @@ async function attachMarkdownImage(tab, entry, img, src, isCurrent) {
     const previous = tab.imageBytes || 0;
     assertSize(previous + imgBytes.byteLength, MAX_FILE_BYTES, 'タブ内画像合計');
     const retained = openTabs.filter((t) => t !== tab).reduce((sum, t) => sum + tabRetainedBytes(t), 0);
-    assertSize(
-      retained + updateTabByteLength(tab) + previous + imgBytes.byteLength,
-      MAX_TAB_BYTES,
-      'タブ合計サイズ',
-    );
+    assertSize(retained + tabRetainedBytes(tab) + imgBytes.byteLength, MAX_TAB_BYTES, 'タブ合計サイズ');
     const url = getTabBlobUrl(tab, imgEntry.path, imgBytes, mime, imgEntry.ext);
     tab.imageBytes = previous + imgBytes.byteLength;
     if (!imageByteReservations.has(tab)) imageByteReservations.set(tab, new Map());
@@ -2413,8 +2415,7 @@ async function renderEditableTabView(tab) {
   }
   tab.previewBudgetFallback = false;
   const byteLen = updateTabByteLength(tab);
-  const limit =
-    tab.kind === 'markdown' ? MAX_MARKDOWN_BYTES : tab.kind === 'tabular' ? MAX_TABLE_BYTES : MAX_TEXT_BYTES;
+  const limit = textSizeLimit(tab.kind);
   const retainedWithoutOwnImages = openTabs.includes(tab) ? retainedTabBytes() - (tab.imageBytes || 0) : 0;
   if (byteLen > limit || retainedWithoutOwnImages > MAX_TAB_BYTES) {
     tab.previewSuppressed = true;
@@ -2492,14 +2493,7 @@ function downloadDraft(tab) {
     showNotice('UTF-8に正確に変換できない文字があるためダウンロードを中止しました。');
     return;
   }
-  const url = URL.createObjectURL(new Blob([bytes], { type: 'application/octet-stream' }));
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = tab.canSave ? tab.name : `${tab.name}.utf8.txt`;
-  document.body.appendChild(a);
-  a.click();
-  a.remove();
-  setTimeout(() => URL.revokeObjectURL(url), 30000);
+  downloadBytes(bytes, tab.canSave ? tab.name : `${tab.name}.utf8.txt`);
 }
 
 function renderEditableTabHeader(tab) {
@@ -2531,6 +2525,13 @@ function renderEditableTabHeader(tab) {
   encodingToken.textContent = `${tab.encoding || 'UTF-8'}${tab.mixedEol ? ' / 混在改行' : ''}${tab.canSave === false ? ' / 上書き不可' : ''}`;
   metaEl.appendChild(encodingToken);
   appendReloadButton(metaEl, tab, entry);
+  const importBtn = document.createElement('button');
+  importBtn.type = 'button';
+  importBtn.className = 'btn-action';
+  setActionIcon(importBtn, 'upload', 'ファイルを取り込む', '修正後のファイルを差分確認して取り込む');
+  importBtn.disabled = Boolean(tab.isDirty || tab.isSaving || tab.isReloading);
+  importBtn.addEventListener('click', () => openReplacementReview(tab));
+  metaEl.appendChild(importBtn);
   if (!hasHandle || tab.isDirty) {
     const downloadBtn = document.createElement('button');
     downloadBtn.type = 'button';
@@ -2918,40 +2919,88 @@ async function revertTabDraft(tab) {
   }
 }
 
-async function saveTabToDisk(tab) {
-  if (!tab || tab.disposed || !tab.editable || tab.isSaving || !tab.isDirty) return;
-  if (tab.isReloading) {
-    showNotice('再読み込みが完了してから保存してください。');
-    return;
-  }
+/** @param {TabRecord} tab */
+function openReplacementReview(tab) {
+  if (!tab?.editable || tab.disposed || tab.isDirty || tab.isSaving || tab.isReloading) return;
+  const entry = workspaceFiles.get(tab.path);
+  const epoch = workspaceEpoch;
+  let savedBytes = tab.savedBytes;
+  let savedText = tab.savedText;
+  const valid = () =>
+    !tab.disposed &&
+    !tab.isDirty &&
+    !tab.isSaving &&
+    !tab.isReloading &&
+    epoch === workspaceEpoch &&
+    openTabs.includes(tab) &&
+    workspaceFiles.get(tab.path) === entry &&
+    tab.savedBytes === savedBytes &&
+    tab.savedText === savedText;
+  showReplacementReview(tab, {
+    valid,
+    displayPath: getFullDisplayPath(tab.path),
+    writable: () => Boolean(entry?.fileHandle && tab.canSave),
+    check: async (signal) => {
+      if (!entry?.fileHandle) return true;
+      const file = await entry.fileHandle.getFile();
+      return file.size === savedBytes.length && bytesEqual(await readFileBytes(file, signal), savedBytes);
+    },
+    reload: async () => {
+      if (!valid() || !entry?.fileHandle) return null;
+      const refreshed = await reloadTab(tab, true);
+      if (!refreshed?.editable || refreshed.disposed || epoch !== workspaceEpoch) return null;
+      tab = refreshed;
+      savedBytes = tab.savedBytes;
+      savedText = tab.savedText;
+      return tab;
+    },
+    save: async (candidate) => {
+      if (!valid()) return { ok: false, conflict: true, message: '保存対象が変更されました。' };
+      if (retainedTabBytes() - updateTabByteLength(tab) + candidate.byteLength > MAX_TAB_BYTES)
+        return { ok: false, conflict: false, message: 'タブ合計サイズが上限を超えるため保存できません。' };
+      return await saveTabToDisk(tab, candidate.text);
+    },
+    copy: (text) => copyText(text, null),
+  });
+}
+
+/** @param {TabRecord} tab @param {string} [replacementText] */
+async function saveTabToDisk(tab, replacementText) {
+  const failure = (message, conflict = false) => {
+    showNotice(message);
+    return { ok: false, conflict, message };
+  };
+  const replacing = replacementText !== undefined;
+  if (!tab || tab.disposed || !tab.editable || tab.isSaving || (replacing ? tab.isDirty : !tab.isDirty))
+    return { ok: false, conflict: false, message: '保存できる状態ではありません。' };
+  if (!replacing && document.querySelector('#replacement-dialog[open]'))
+    return { ok: false, conflict: false, message: '差分確認中です。' };
+  if (tab.isReloading) return failure('再読み込みが完了してから保存してください。');
   const entry = workspaceFiles.get(tab.path);
   if (!entry?.fileHandle || !tab.canSave) {
-    showNotice(
+    return failure(
       '元の文字コード・改行を安全に維持できないか、書き込み権限のないファイルです。上書きできません。',
     );
-    return;
   }
-  const textToSave = tab.draftText;
+  const textToSave = replacing ? replacementText : tab.draftText;
+  if (textToSave === tab.savedText) return { ok: true, conflict: false, message: '' };
   const outBytes = encodeTextForDisk(textToSave, tab.eol, tab.hadBom);
   const epoch = workspaceEpoch;
   if (decodeTextMetadata(outBytes).text !== textToSave) {
-    showNotice('UTF-8に正確に変換できない文字があるため保存を中止しました。');
-    return;
+    return failure('UTF-8に正確に変換できない文字があるため保存を中止しました。');
   }
   let writable = null;
+  let committed = false;
   tab.isSaving = true;
   syncWorkspaceRefreshButton();
   renderEditableTabHeader(tab);
   try {
-    assertSize(
-      outBytes.byteLength,
-      tab.kind === 'markdown'
-        ? MAX_MARKDOWN_BYTES
-        : tab.kind === 'tabular'
-          ? MAX_TABLE_BYTES
-          : MAX_TEXT_BYTES,
-      '保存サイズ',
-    );
+    assertSize(outBytes.byteLength, textSizeLimit(tab.kind), '保存サイズ');
+    if (replacing) {
+      if (retainedTabBytes() - updateTabByteLength(tab) + outBytes.byteLength > MAX_TAB_BYTES)
+        return failure('タブ合計サイズが上限を超えるため保存できません。');
+      replacementSaveBytes.set(tab, outBytes.byteLength);
+    }
     if (typeof entry.fileHandle.queryPermission === 'function') {
       // Invoke requestPermission directly from the save gesture, before file I/O.
       const perm =
@@ -2960,28 +3009,54 @@ async function saveTabToDisk(tab) {
           : await entry.fileHandle.queryPermission({ mode: 'readwrite' });
       if (perm !== 'granted') throw new Error('書き込み権限が許可されませんでした。');
     }
-    const current = await readFileBytes(await entry.fileHandle.getFile());
-    if (!bytesEqual(current, tab.savedBytes)) {
-      showNotice(
+    const currentFile = await entry.fileHandle.getFile();
+    const current = currentFile.size === tab.savedBytes.length ? await readFileBytes(currentFile) : null;
+    if (!current || !bytesEqual(current, tab.savedBytes)) {
+      return failure(
         '外部でファイルが変更されています。上書きせずに中止しました。別アプリで変更を確認し、必要に応じて編集内容をコピーしてから再読み込みしてください。',
+        true,
       );
-      return;
     }
-    if (tab.disposed || epoch !== workspaceEpoch) return;
+    if (tab.disposed || epoch !== workspaceEpoch) return failure('保存対象が変更されました。', true);
     writable = await entry.fileHandle.createWritable({ mode: 'exclusive' });
     // Recheck after opening the temporary write stream. External OS changes are not atomically lockable.
-    const latest = await readFileBytes(await entry.fileHandle.getFile());
-    if (!bytesEqual(latest, current)) throw new Error('保存開始中に外部変更を検出しました。');
+    const unchanged = async () => {
+      const file = await entry.fileHandle.getFile();
+      return file.size === current.length && bytesEqual(await readFileBytes(file), current);
+    };
+    if (!(await unchanged())) {
+      try {
+        await writable.abort();
+      } finally {
+        writable = null;
+      }
+      return failure('保存開始中に外部変更を検出しました。', true);
+    }
     await writable.write(outBytes);
-    const beforeCommit = await readFileBytes(await entry.fileHandle.getFile());
-    if (!bytesEqual(beforeCommit, current)) throw new Error('書き込み中に外部変更を検出しました。');
+    if (!(await unchanged())) {
+      try {
+        await writable.abort();
+      } finally {
+        writable = null;
+      }
+      return failure('書き込み中に外部変更を検出しました。', true);
+    }
     await writable.close();
+    committed = true;
     writable = null;
     tab.savedBytes = outBytes;
     tab.savedText = textToSave;
+    if (replacing) {
+      clearTimeout(tab.mirrorTimer);
+      tab.mirrorTimer = null;
+      tab.draftText = textToSave;
+      tab.editableHeadingCache = null;
+      tab.renderController?.abort();
+      if (tab.textareaEl) tab.textareaEl.value = textToSave;
+    }
     tab.isDirty = tab.draftText !== textToSave;
     tab.justSaved = !tab.isDirty;
-    if (tab.disposed || epoch !== workspaceEpoch) return;
+    if (tab.disposed || epoch !== workspaceEpoch) return { ok: true, conflict: false, message: '' };
     hideNotice();
     updateTabSemanticBanner(tab, tab.id === activeTabId);
     renderTabBar();
@@ -2994,7 +3069,23 @@ async function saveTabToDisk(tab) {
         renderEditableTabHeader(tab);
       }
     }, 2000);
+    if (replacing) {
+      try {
+        const rendered = await renderEditableTabView(tab);
+        if (rendered && !tab.disposed) {
+          setTabPanelFocus(tab, tab.id === activeTabId);
+          if (tab.id === activeTabId) buildTocAndScrollSpy(tab);
+        }
+      } catch (err) {
+        showNotice('保存しましたが、プレビュー更新に失敗しました: ' + err.message);
+      }
+    }
+    return { ok: true, conflict: false, message: '' };
   } catch (err) {
+    if (committed) {
+      showNotice('ファイルは保存されましたが、画面の更新に失敗しました。再読み込みしてください。');
+      return { ok: true, conflict: false, message: '' };
+    }
     if (writable) {
       try {
         await writable.abort();
@@ -3002,16 +3093,18 @@ async function saveTabToDisk(tab) {
         /* already closed or aborted */
       }
     }
-    if (!tab.disposed && epoch === workspaceEpoch)
-      showNotice(`「${tab.name}」の保存を完了できませんでした: ${err.message || err.name}`);
+    const message = `「${tab.name}」の保存を完了できませんでした: ${err.message || err.name}`;
+    if (!tab.disposed && epoch === workspaceEpoch) showNotice(message);
+    return { ok: false, conflict: false, message };
   } finally {
+    replacementSaveBytes.delete(tab);
     tab.isSaving = false;
     syncWorkspaceRefreshButton();
     if (!tab.disposed && epoch === workspaceEpoch) renderEditableTabHeader(tab);
   }
 }
 
-async function reloadTab(tab) {
+async function reloadTab(tab, requireEditable = false) {
   const epoch = workspaceEpoch;
   const entry = workspaceFiles.get(tab.path);
   if (!entry?.fileHandle || tab.disposed || tab.isSaving || tab.isReloading) return;
@@ -3024,6 +3117,10 @@ async function reloadTab(tab) {
   try {
     const replacement = await createTab(entry, { deferImageLoading: true, signal: controller.signal });
     if (!replacement) return;
+    if (requireEditable && !replacement.editable) {
+      revokeTabResources(replacement);
+      throw new Error('元ファイルはテキストとして再読み込みできません。');
+    }
     const valid = () =>
       epoch === workspaceEpoch &&
       generation === openGeneration &&
@@ -3073,6 +3170,7 @@ async function reloadTab(tab) {
     } else {
       await hydrateDeferredImages(replacement);
     }
+    return replacement;
   } catch (err) {
     if (
       err.name !== 'AbortError' &&
@@ -3082,6 +3180,7 @@ async function reloadTab(tab) {
       selection === selectionGeneration
     )
       showNotice(`再読み込みに失敗しました: ${err.message}`);
+    if (requireEditable) throw err;
   } finally {
     tab.isReloading = false;
     tab.reloadController = undefined;
@@ -3371,11 +3470,9 @@ async function loadTab(entry, options, workspaceSignalAtStart) {
     ) {
       populateBinaryPanel(tab, entry, byteLength);
     } else {
-      const limit = MARKDOWN_EXTS.has(entry.ext)
-        ? MAX_MARKDOWN_BYTES
-        : TABULAR_EXTS.has(entry.ext)
-          ? MAX_TABLE_BYTES
-          : MAX_TEXT_BYTES;
+      const limit = textSizeLimit(
+        MARKDOWN_EXTS.has(entry.ext) ? 'markdown' : TABULAR_EXTS.has(entry.ext) ? 'tabular' : 'source',
+      );
       assertSize(byteLength, limit, 'テキストプレビューサイズ');
       try {
         const ready = await setupEditableTextPanel(tab, entry, bytes);
@@ -3854,6 +3951,10 @@ backdropEl.addEventListener('click', closeDrawer);
 window.addEventListener('keydown', (e) => {
   if (e.isComposing) return;
   const mod = e.ctrlKey || e.metaKey;
+  if (document.querySelector('#replacement-dialog[open]')) {
+    if (mod && ['s', 'e'].includes(e.key.toLowerCase())) e.preventDefault();
+    return;
+  }
   if (mod && !e.altKey && !e.shiftKey) {
     const key = e.key.toLowerCase();
     if (key === 's') {
@@ -3887,7 +3988,7 @@ window.addEventListener('keydown', (e) => {
 });
 
 window.addEventListener('beforeunload', (e) => {
-  if (hasAnyDirtyTabs() || hasSavingTabs()) {
+  if (hasAnyDirtyTabs() || hasSavingTabs() || document.querySelector('#replacement-dialog[open]')) {
     e.preventDefault();
     e.returnValue = '';
   }
@@ -3904,6 +4005,7 @@ function isFileDrag(e) {
 window.addEventListener('dragenter', (e) => {
   if (!isFileDrag(e)) return;
   e.preventDefault();
+  if (document.querySelector('#replacement-dialog[open]')) return;
   dragCounter++;
   dropOverlayEl.classList.remove('hidden');
 });
@@ -3925,6 +4027,7 @@ window.addEventListener('drop', (e) => {
   e.preventDefault();
   dragCounter = 0;
   dropOverlayEl.classList.add('hidden');
+  if (document.querySelector('#replacement-dialog[open]')) return;
   if (e.dataTransfer) handleDroppedData(e.dataTransfer);
 });
 

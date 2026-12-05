@@ -102,7 +102,9 @@ export async function readFileBytes(file, signal = undefined) {
 }
 
 export function bytesEqual(a, b) {
-  return a.length === b.length && a.every((value, index) => value === b[index]);
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false;
+  return true;
 }
 
 export function hasNullByte(bytes, limit = 8192) {
@@ -156,7 +158,7 @@ export function decodeTextMetadata(bytes) {
   const eol = hasCrLf ? '\r\n' : '\n';
   const mixedEol = hasCr || (hasCrLf && hasLf);
   // TextDecoder already strips a leading BOM. Never strip a second U+FEFF.
-  const text = rawText.replace(/\r\n|\r/g, '\n');
+  const text = hasCrLf || hasCr ? rawText.replace(/\r\n|\r/g, '\n') : rawText;
   const hasControlBytes = /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/.test(text);
   const canSave =
     safe && !mixedEol && !hasControlBytes && bytesEqual(bytes, encodeTextForDisk(text, eol, hadBom));
@@ -354,4 +356,19 @@ export function readZipEntry(zipObj, expected, signal) {
 
 export function decodeTextBytes(bytes) {
   return decodeTextMetadata(bytes).text;
+}
+
+/** Download a validated byte sequence without changing the workspace. */
+export function downloadBytes(bytes, name) {
+  const url = URL.createObjectURL(new Blob([bytes], { type: 'application/octet-stream' }));
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = name;
+  (document.querySelector('dialog[open]') || document.body).appendChild(a);
+  try {
+    a.click();
+  } finally {
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 30000);
+  }
 }

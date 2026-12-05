@@ -5,10 +5,12 @@ const cases = JSON.parse(readFileSync(new URL('./case-names.json', import.meta.u
 for (const name of cases) {
   test(name, async ({ page }, testInfo) => {
     const strict = testInfo.config.workers === 1;
-    if (name === 'memory_lifecycle') test.setTimeout(90000);
+    if (['memory_lifecycle', 'replacement_performance', 'replacement_near_tab_budget'].includes(name))
+      test.setTimeout(120000);
     const errors = [],
       outgoing = [];
-    if (name === 'mobile_drawer_focus') await page.setViewportSize({ width: 600, height: 800 });
+    if (['mobile_drawer_focus', 'replacement_review_copy_download'].includes(name))
+      await page.setViewportSize({ width: 600, height: 800 });
     page.on('pageerror', (error) => errors.push(error.message));
     page.on('console', (message) => {
       if (message.text().startsWith('LFV_PERF ')) console.log(message.text());
@@ -26,10 +28,11 @@ for (const name of cases) {
     await page.evaluate((enabled) => {
       window.__lfvPerfStrict = enabled;
     }, strict);
-    const cdp = ['performance_profile', 'memory_lifecycle'].includes(name)
+    const cdp = ['performance_profile', 'memory_lifecycle', 'replacement_performance'].includes(name)
       ? await page.context().newCDPSession(page)
       : null;
     let initialNodes;
+    let firstReviewHeap;
     const logMemory = async (label) => {
       if (!cdp) return;
       await cdp.send('HeapProfiler.collectGarbage');
@@ -53,13 +56,27 @@ for (const name of cases) {
       );
       const connectedElements = await page.evaluate(() => document.querySelectorAll('*').length);
       if (label === 'before') initialNodes = values.Nodes;
-      else if (name === 'memory_lifecycle' && strict) {
+      else if (['memory_lifecycle', 'replacement_performance'].includes(name) && strict) {
         // GC'd native node count may vary slightly with Chromium internals; catch substantial retained previews.
         expect(values.Nodes - initialNodes).toBeLessThan(500);
+      }
+      if (name === 'replacement_performance' && strict) {
+        if (label === 'after') firstReviewHeap = values.JSHeapUsedSize;
+        else if (label.startsWith('after-repeat-'))
+          expect(values.JSHeapUsedSize - firstReviewHeap).toBeLessThan(8 * 1024 * 1024);
       }
       console.log('LFV_PERF metrics=' + label + ' ' + JSON.stringify({ ...snapshot, connectedElements }));
     };
     if (cdp) await cdp.send('Performance.enable');
+    if (name === 'replacement_performance') {
+      await page.exposeFunction('__lfvReviewMetrics', async (label) => {
+        const { metrics } = await cdp.send('Performance.getMetrics');
+        const values = Object.fromEntries(metrics.map(({ name, value }) => [name, value]));
+        console.log(
+          'LFV_PERF replacement-heap=' + label + ' bytes=' + values.JSHeapUsedSize + ' nodes=' + values.Nodes,
+        );
+      });
+    }
     const csvCdp = name === 'full_csv_performance' ? await page.context().newCDPSession(page) : null;
     if (csvCdp) {
       await csvCdp.send('Performance.enable');
