@@ -2995,6 +2995,7 @@ async function saveTabToDisk(tab, replacementText) {
     return;
   }
   let writable = null;
+  let committed = false;
   tab.isSaving = true;
   syncWorkspaceRefreshButton();
   renderEditableTabHeader(tab);
@@ -3037,6 +3038,7 @@ async function saveTabToDisk(tab, replacementText) {
       return 'conflict';
     }
     await writable.close();
+    committed = true;
     writable = null;
     tab.savedBytes = outBytes;
     tab.savedText = textToSave;
@@ -3076,6 +3078,10 @@ async function saveTabToDisk(tab, replacementText) {
     }
     return true;
   } catch (err) {
+    if (committed) {
+      showNotice('ファイルは保存されましたが、画面の更新に失敗しました。再読み込みしてください。');
+      return true;
+    }
     if (writable) {
       try {
         await writable.abort();

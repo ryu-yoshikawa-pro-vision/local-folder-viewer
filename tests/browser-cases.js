@@ -249,6 +249,72 @@ const regressionCases = {
     await t.until(() => !dialog.open && !document.getElementById('replacement-target').textContent);
     t.assert(file.state.closes === 1, 'cancelled preparation saved');
   },
+  replacement_review_copy_download: async () => {
+    const source = 'before\n' + 'same\n'.repeat(100) + 'UNRELATED_SENTINEL\n';
+    const candidate = source.replace('before', 'after');
+    await t.ws([t.entry('a.txt', source)]);
+    const tab = getActiveTab();
+    const dialog = document.getElementById('replacement-dialog');
+    const input = document.getElementById('replacement-input');
+    const approve = document.getElementById('replacement-approved');
+    const unified = document.getElementById('replacement-unified');
+    const feedback = document.getElementById('replacement-feedback');
+    openReplacementReview(tab);
+    const data = new DataTransfer();
+    data.items.add(new File([candidate], 'a.txt'));
+    input.files = data.files;
+    input.dispatchEvent(new Event('change'));
+    await t.until(() => !approve.disabled);
+    t.assert(unified.checked === matchMedia('(max-width: 819px)').matches, 'mobile diff default');
+    let copied = '';
+    const desc = Object.getOwnPropertyDescriptor(navigator, 'clipboard');
+    const originalUrl = URL.createObjectURL;
+    const originalClick = HTMLAnchorElement.prototype.click;
+    let blob, name;
+    try {
+      Object.defineProperty(navigator, 'clipboard', {
+        configurable: true,
+        value: { writeText: async (value) => { copied = value; } },
+      });
+      document.getElementById('replacement-copy').click();
+      await t.until(() => copied.includes('+after'));
+      t.assert(!copied.includes('UNRELATED_SENTINEL'), 'unnecessary context copied');
+      document.getElementById('replacement-all').click();
+      document.getElementById('replacement-review').click();
+      await t.until(() => copied.includes('UNRELATED_SENTINEL') && copied.includes('root/a.txt'));
+      t.assert(copied.includes('保存可能・修正必要・判断不能'), 'review prompt missing');
+      Object.defineProperty(navigator, 'clipboard', {
+        configurable: true,
+        value: { writeText: async () => { throw Error('denied'); } },
+      });
+      const execCommand = document.execCommand;
+      try {
+        document.execCommand = () => false;
+        document.getElementById('replacement-copy').click();
+        await t.until(() => feedback.textContent.includes('コピーできません'));
+      } finally {
+        document.execCommand = execCommand;
+      }
+      URL.createObjectURL = (value) => {
+        blob = value;
+        return 'blob:diagnostic';
+      };
+      HTMLAnchorElement.prototype.click = function () {
+        name = this.download;
+      };
+      approve.click();
+      document.getElementById('replacement-download').click();
+      t.assert(name === 'a.replacement.txt' && (await blob.text()) === candidate, 'download bytes or name');
+      t.assert(tab.savedText === source && tab.draftText === source, 'download changed tab');
+    } finally {
+      if (desc) Object.defineProperty(navigator, 'clipboard', desc);
+      else delete navigator.clipboard;
+      URL.createObjectURL = originalUrl;
+      HTMLAnchorElement.prototype.click = originalClick;
+    }
+    document.getElementById('replacement-cancel').click();
+    await t.until(() => !dialog.open && !document.getElementById('replacement-target').textContent);
+  },
   replacement_performance: async () => {
     const dialog = document.getElementById('replacement-dialog');
     const input = document.getElementById('replacement-input');
@@ -257,7 +323,19 @@ const regressionCases = {
     const nextButton = document.getElementById('replacement-next');
     const old = Array.from({ length: 20000 }, (_, i) => 'old line ' + i + '\n').join('');
     const changed = Array.from({ length: 20000 }, (_, i) => 'new line ' + i + '\n').join('');
-    await t.ws([t.entry('large.txt', old)]);
+    const nearLimit = 'x\n'.repeat(99999) + 'end';
+    const markdown = '# Heading\n\n' + 'a'.repeat(1000000);
+    const csv = 'header,value\n' + ('x,'.repeat(9) + 'v'.repeat(80) + '\n').repeat(19000);
+    await t.ws([
+      t.entry('large.txt', old),
+      t.entry('rows.txt', nearLimit),
+      t.entry('large.md', markdown),
+      t.entry('large.csv', csv),
+    ]);
+    await openFile('rows.txt');
+    await openFile('large.md');
+    await openFile('large.csv');
+    await openFile('large.txt');
     const tab = getActiveTab();
     const baseline = document.querySelectorAll('*').length;
     const tasks = [];
@@ -266,14 +344,18 @@ const regressionCases = {
     });
     observer.observe({ type: 'longtask', buffered: false });
     try {
-      for (const [name, candidate] of [
-        ['rewrite', changed],
-        ['long-line', '😀'.repeat(1000000)],
-        ['dispersed', old.replace(/^old line (?:[1-9]\d*00)$/gm, (line) => line + ' updated')],
+      for (const [name, path, candidate] of [
+        ['rewrite', 'large.txt', changed],
+        ['long-line', 'large.txt', '😀'.repeat(1000000)],
+        ['dispersed', 'large.txt', old.replace(/^old line (?:[1-9]\d*00)$/gm, (line) => line + ' updated')],
+        ['100k-lines', 'rows.txt', nearLimit.replace('end', 'changed')],
+        ['markdown', 'large.md', markdown.replace('Heading', 'New heading')],
+        ['csv', 'large.csv', csv.replace('header,value', 'header,newvalue')],
       ]) {
-        openReplacementReview(tab);
+        await openFile(path);
+        openReplacementReview(getActiveTab());
         const data = new DataTransfer();
-        data.items.add(new File([candidate], 'large.txt'));
+        data.items.add(new File([candidate], path));
         const start = performance.now();
         input.files = data.files;
         input.dispatchEvent(new Event('change'));
@@ -300,6 +382,7 @@ const regressionCases = {
         await t.until(() => !dialog.open && !document.getElementById('replacement-target').textContent);
         t.assert(document.querySelectorAll('*').length <= baseline + 5, 'replacement DOM retained');
       }
+      await openFile('large.txt');
       for (let i = 0; i < 20; i++) {
         openReplacementReview(tab);
         document.getElementById('replacement-cancel').click();

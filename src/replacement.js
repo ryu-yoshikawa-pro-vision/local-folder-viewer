@@ -81,8 +81,9 @@ export function showReplacementReview(target, actions) {
     const ready = Boolean(candidate?.diff.pages.length && !busy && !loading);
     const valid = actions.valid();
     save.disabled = !ready || !valid || stale || !approved.checked || !actions.writable();
-    recompare.disabled = !ready || !valid || !stale;
+    recompare.disabled = !candidate || busy || loading || !valid || !stale;
     recompare.hidden = !stale;
+    get('stale').hidden = !candidate || (!stale && valid);
     download.disabled = !ready || !approved.checked;
     approved.disabled = !ready;
     previous.disabled = !ready || page === 0;

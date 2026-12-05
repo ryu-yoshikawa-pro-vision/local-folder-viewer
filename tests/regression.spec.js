@@ -8,7 +8,8 @@ for (const name of cases) {
     if (name === 'memory_lifecycle' || name === 'replacement_performance') test.setTimeout(90000);
     const errors = [],
       outgoing = [];
-    if (name === 'mobile_drawer_focus') await page.setViewportSize({ width: 600, height: 800 });
+    if (['mobile_drawer_focus', 'replacement_review_copy_download'].includes(name))
+      await page.setViewportSize({ width: 600, height: 800 });
     page.on('pageerror', (error) => errors.push(error.message));
     page.on('console', (message) => {
       if (message.text().startsWith('LFV_PERF ')) console.log(message.text());
