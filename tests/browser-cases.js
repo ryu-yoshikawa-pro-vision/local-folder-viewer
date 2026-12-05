@@ -115,6 +115,87 @@ const t = {
 };
 
 const regressionCases = {
+  replacement_review_save: async () => {
+    const file = t.file(new Uint8Array([239, 187, 191, ...t.bytes('old\r\n')]));
+    await t.ws([file.entry], { writable: true });
+    await openFile('a.txt');
+    const tab = getActiveTab();
+    const dialog = document.getElementById('replacement-dialog');
+    const input = document.getElementById('replacement-input');
+    const approve = document.getElementById('replacement-approved');
+    const save = document.getElementById('replacement-save');
+    const load = async (text = 'new\n', name = 'a.txt') => {
+      openReplacementReview(tab);
+      const data = new DataTransfer();
+      data.items.add(new File([text], name));
+      input.files = data.files;
+      input.dispatchEvent(new Event('change'));
+      await t.until(() => !approve.disabled);
+    };
+    const close = async () => {
+      document.getElementById('replacement-cancel').click();
+      await t.until(() => !dialog.open && !document.getElementById('replacement-target').textContent);
+    };
+    await load();
+    t.assert(save.disabled && file.state.writes === 0 && tab.draftText === 'old\n', 'premature change');
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 's', ctrlKey: true, cancelable: true }));
+    t.assert(file.state.writes === 0, 'keyboard bypass');
+    await close();
+    t.assert(tab.draftText === 'old\n' && file.state.writes === 0, 'cancel changed original');
+    await load();
+    approve.click();
+    t.assert(!save.disabled, 'approval failed');
+    save.click();
+    await t.until(() => !dialog.open && !document.getElementById('replacement-target').textContent);
+    t.assert(file.state.closes === 1 && tab.savedText === 'new\n', 'replacement not saved');
+    t.assert(
+      bytesEqual(file.state.bytes, new Uint8Array([239, 187, 191, ...t.bytes('new\r\n')])),
+      'format changed',
+    );
+    t.assert(tab.draftText === 'new\n' && !tab.isDirty, 'state not updated');
+    t.assert(tab.renderedWrapEl.textContent.includes('new'), 'preview not updated');
+  },
+  replacement_review_conflict_and_readonly: async () => {
+    const file = t.file('original\n');
+    await t.ws([file.entry, t.entry('readonly.txt', 'readonly\n')], { writable: true });
+    await openFile('a.txt');
+    const tab = getActiveTab();
+    const dialog = document.getElementById('replacement-dialog');
+    const input = document.getElementById('replacement-input');
+    const approve = document.getElementById('replacement-approved');
+    const save = document.getElementById('replacement-save');
+    const download = document.getElementById('replacement-download');
+    const feedback = document.getElementById('replacement-feedback');
+    const load = async (target, text) => {
+      openReplacementReview(target);
+      const data = new DataTransfer();
+      data.items.add(new File([text], target.name));
+      input.files = data.files;
+      input.dispatchEvent(new Event('change'));
+      await t.until(() => !approve.disabled);
+    };
+    await load(tab, 'candidate\n');
+    approve.click();
+    file.state.bytes = t.bytes('external\n');
+    save.click();
+    await t.until(() => feedback.textContent.includes('保存できませんでした'));
+    t.assert(dialog.open && !approve.checked && save.disabled, 'conflict must require new approval');
+    t.assert(file.state.writes === 0 && t.text(file.state.bytes) === 'external\n', 'conflict overwrote disk');
+    t.assert(tab.draftText === 'original\n', 'conflict changed draft');
+    t.assert(document.getElementById('replacement-output').textContent.includes('candidate'), 'lost candidate');
+    document.getElementById('replacement-cancel').click();
+    await t.until(() => !dialog.open && !document.getElementById('replacement-target').textContent);
+    await openFile('readonly.txt');
+    const readonly = getActiveTab();
+    await load(readonly, 'updated\n');
+    approve.click();
+    t.assert(save.disabled && !download.disabled, 'readonly can only download');
+    document.getElementById('replacement-cancel').click();
+    await t.until(() => !dialog.open && !document.getElementById('replacement-target').textContent);
+    t.edit(readonly, 'draft\n');
+    openReplacementReview(readonly);
+    t.assert(!dialog.open && readonly.draftText === 'draft\n', 'dirty draft not protected');
+  },
   startup_csp: async () => {
     t.assert(typeof openFile === 'function' && typeof window.JSZip === 'function', 'scripts missing');
     t.assert(!document.querySelector('script[src],link[href]'), 'external dependency');
