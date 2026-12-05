@@ -1,0 +1,73 @@
+import { parseDocument } from 'yaml';
+import { parseDelimitedTable } from './delimited.js';
+import { assertSize, decodeTextMetadata, encodeTextForDisk, getExt, readFileBytes } from './file-system.js';
+import { BINARY_EXTS, IMAGE_MIMES, MAX_MARKDOWN_BYTES, MAX_TABLE_BYTES, MAX_TEXT_BYTES } from './constants.js';
+import { buildReplacementDiff } from './diff.js';
+
+export function replacementLimit(kind) {
+  return kind === 'markdown' ? MAX_MARKDOWN_BYTES : kind === 'tabular' ? MAX_TABLE_BYTES : MAX_TEXT_BYTES;
+}
+
+export async function prepareReplacement(file, target, signal = undefined) {
+  const limit = replacementLimit(target.kind);
+  assertSize(file.size, limit, '取り込みサイズ');
+  const ext = getExt(file.name);
+  if (BINARY_EXTS.has(ext) || Object.hasOwn(IMAGE_MIMES, ext))
+    throw new Error('テキストファイルを選択してください。');
+  const metadata = decodeTextMetadata(await readFileBytes(file, signal));
+  if (!metadata.canSave || metadata.encoding !== 'UTF-8')
+    throw new Error('UTF-8の統一改行テキストのみ取り込めます。');
+  const text = metadata.text;
+  const bytes = encodeTextForDisk(text, target.canSave ? target.eol : '\n', Boolean(target.canSave && target.hadBom));
+  assertSize(bytes.byteLength, limit, '保存サイズ');
+  if (!decodeTextMetadata(bytes).canSave || decodeTextMetadata(bytes).text !== text)
+    throw new Error('元の形式に正確に変換できません。');
+  const warnings = [];
+  if (file.name !== target.name) warnings.push('取り込みファイル名が保存先と異なります。');
+  if (ext !== target.ext) warnings.push('拡張子が保存先と異なります。');
+  if (!text && target.savedText) warnings.push('空ファイルになります。すべての内容が削除されます。');
+  if (target.savedText.length && text.length < target.savedText.length * 0.7)
+    warnings.push('本文が30%以上短くなっています。省略がないか確認してください。');
+  if (/^\s*(?:\x60{3}|~{3})[^\n]*\n[\s\S]*(?:\x60{3}|~{3})\s*$/.test(text))
+    warnings.push('本文全体がコードフェンスで囲まれている可能性があります。');
+  if (/[\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]/.test(text))
+    warnings.push('不可視文字や方向制御文字を含みます。');
+  if (target.ext === 'json') {
+    try {
+      JSON.parse(text);
+    } catch (_) {
+      warnings.push('JSONの構文が不正です。');
+    }
+  }
+  if (target.ext === 'yaml' || target.ext === 'yml') {
+    if (text.length > 65536) warnings.push('大容量のためYAML構文を検証していません。');
+    else {
+      try {
+        const doc = parseDocument(text, { uniqueKeys: true, schema: 'core' });
+        if (doc.errors.length || doc.warnings.length) warnings.push('YAMLの構文または形式に警告があります。');
+      } catch (_) {
+        warnings.push('YAMLを解析できません。');
+      }
+    }
+  }
+  if (target.kind === 'tabular') {
+    try {
+      const delimiter = target.ext === 'tsv' ? '\t' : ',';
+      const old = parseDelimitedTable(target.savedText, delimiter);
+      const next = parseDelimitedTable(text, delimiter);
+      if (
+        JSON.stringify(old[0]) !== JSON.stringify(next[0]) ||
+        next.some((row) => row.length !== next[0]?.length)
+      )
+        warnings.push('表のヘッダーまたは列構成が変わっています。');
+    } catch (_) {
+      warnings.push('CSV/TSVを解析できません。構文または解析上限を確認してください。');
+    }
+  }
+  signal?.throwIfAborted();
+  const diff = await buildReplacementDiff(target.savedText, text);
+  signal?.throwIfAborted();
+  if (diff.oldCount && diff.removed >= Math.max(10, diff.oldCount * 0.3))
+    warnings.push('変更前の行の30%以上が削除または置換されています。');
+  return { text, bytes, diff, warnings, name: file.name };
+}
