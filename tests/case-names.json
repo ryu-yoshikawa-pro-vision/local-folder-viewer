@@ -1,10 +1,13 @@
 [
   "replacement_review_save",
+  "replacement_drop_active_tab",
   "replacement_review_conflict_and_readonly",
   "replacement_review_retry_and_security",
   "replacement_review_copy_download",
   "replacement_review_failed_recompare",
   "replacement_review_navigation_and_budget",
+  "replacement_review_scroll",
+  "replacement_review_scroll_long_lines",
   "replacement_review_pending_capacity",
   "replacement_review_unchanged_backup",
   "replacement_performance",

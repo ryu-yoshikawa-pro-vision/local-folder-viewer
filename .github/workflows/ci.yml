@@ -10,7 +10,48 @@ concurrency:
   group: verify-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
-  verify:
+  static-checks:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6.3.0
+        with:
+          node-version-file: .node-version
+          cache: npm
+      - run: npm ci
+        id: dependencies
+      - run: npm audit --audit-level=high
+        if: ${{ !cancelled() && steps.dependencies.outcome == 'success' }}
+      - run: npm run audit:runtime
+        if: ${{ !cancelled() && steps.dependencies.outcome == 'success' }}
+      - run: npm run lint
+        if: ${{ !cancelled() && steps.dependencies.outcome == 'success' }}
+      - run: npm run format:check
+        if: ${{ !cancelled() && steps.dependencies.outcome == 'success' }}
+      - run: npm run typecheck
+        if: ${{ !cancelled() && steps.dependencies.outcome == 'success' }}
+      - name: Show formatting diff on failure
+        if: failure() && steps.dependencies.outcome == 'success'
+        run: |
+          npm run format
+          git diff -- src tests
+  unit:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6.3.0
+        with:
+          node-version-file: .node-version
+          cache: npm
+      - run: npm ci
+      - run: npm run test:unit
+  e2e:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     outputs:
@@ -25,28 +66,12 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npx playwright install --with-deps chromium
-      - run: npm audit --audit-level=high
-      - run: npm run audit:runtime
-      - run: npm run verify
-      - run: npm run test:perf
-      - name: Upload synthetic lifecycle heap snapshot
-        if: always()
-        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
-        with:
-          name: lifecycle-heap-snapshot
-          path: test-results/**/after-lifecycle.heapsnapshot
-          if-no-files-found: ignore
-          retention-days: 7
-      - name: Show formatting diff on failure
-        if: failure()
-        run: |
-          npm run format
-          git diff -- src tests
+      - run: npm run test:e2e -- --grep-invert @performance
       - name: Upload test results on failure
         if: failure()
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
         with:
-          name: test-results
+          name: e2e-test-results
           path: |
             test-results/
             playwright-report/
@@ -60,6 +85,60 @@ jobs:
         uses: actions/upload-pages-artifact@7b1f4a764d45c48632c6b24a0339c27f5614fb0b # v4.0.0
         with:
           path: dist
+  performance:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6.3.0
+        with:
+          node-version-file: .node-version
+          cache: npm
+      - run: npm ci
+      - run: npx playwright install --with-deps chromium
+      - run: npm run test:perf
+      - name: Upload synthetic lifecycle heap snapshot
+        if: always()
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        with:
+          name: lifecycle-heap-snapshot
+          path: test-results/**/after-lifecycle.heapsnapshot
+          if-no-files-found: ignore
+          retention-days: 7
+      - name: Upload test results on failure
+        if: failure()
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        with:
+          name: performance-test-results
+          path: |
+            test-results/
+            playwright-report/
+          if-no-files-found: ignore
+          retention-days: 7
+  verify:
+    needs: [static-checks, unit, e2e, performance]
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      artifact_sha: ${{ needs.e2e.outputs.artifact_sha }}
+    steps:
+      - name: Require all verification jobs to succeed
+        env:
+          STATIC_RESULT: ${{ needs.static-checks.result }}
+          UNIT_RESULT: ${{ needs.unit.result }}
+          E2E_RESULT: ${{ needs.e2e.result }}
+          PERF_RESULT: ${{ needs.performance.result }}
+          ARTIFACT_SHA: ${{ needs.e2e.outputs.artifact_sha }}
+        run: |
+          printf 'static-checks=%s\nunit=%s\ne2e=%s\nperformance=%s\n' "$STATIC_RESULT" "$UNIT_RESULT" "$E2E_RESULT" "$PERF_RESULT"
+          test "$STATIC_RESULT" = success &&
+            test "$UNIT_RESULT" = success &&
+            test "$E2E_RESULT" = success &&
+            test "$PERF_RESULT" = success &&
+            test -n "$ARTIFACT_SHA"
   deploy:
     if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
     needs: verify

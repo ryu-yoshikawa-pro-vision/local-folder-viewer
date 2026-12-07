@@ -51,8 +51,9 @@ let pendingPreparation = false;
  * One modal session owns the candidate. The caller owns the target and saving.
  * @param {TabRecord} target
  * @param {{valid: () => boolean, displayPath: string, writable: () => boolean, check: (signal: AbortSignal) => Promise<boolean>, reload: () => Promise<TabRecord | null | undefined>, save: (candidate: Awaited<ReturnType<typeof prepareReplacement>>) => Promise<{ok: boolean, conflict: boolean, message: string}>, copy: (text: string) => Promise<boolean>}} actions
+ * @param {File} [initialFile]
  */
-export function showReplacementReview(target, actions) {
+export function showReplacementReview(target, actions, initialFile) {
   const dialog = /** @type {HTMLDialogElement} */ (document.getElementById('replacement-dialog'));
   if (dialog.open || activeSession) return;
   activeSession = true;
@@ -66,6 +67,8 @@ export function showReplacementReview(target, actions) {
   const first = /** @type {HTMLButtonElement} */ (get('first'));
   const last = /** @type {HTMLButtonElement} */ (get('last'));
   const pageInput = /** @type {HTMLInputElement} */ (get('page'));
+  const mode = /** @type {HTMLSelectElement} */ (get('mode'));
+  const pagination = get('pagination');
   const whitespace = /** @type {HTMLInputElement} */ (get('whitespace'));
   const unified = /** @type {HTMLInputElement} */ (get('unified'));
   const context = /** @type {HTMLInputElement} */ (get('context'));
@@ -87,6 +90,10 @@ export function showReplacementReview(target, actions) {
   let stale = false;
   let checkError = '';
   let pages = [];
+  /** @type {HTMLDivElement[]} */
+  let sections = [];
+  /** @type {IntersectionObserver | null} */
+  let observer = null;
   const trigger = /** @type {HTMLElement | null} */ (document.activeElement);
 
   const on = (element, type, listener) =>
@@ -108,7 +115,9 @@ export function showReplacementReview(target, actions) {
     next.disabled = !ready || page >= pageCount() - 1;
     first.disabled = previous.disabled;
     last.disabled = next.disabled;
-    pageInput.disabled = whitespace.disabled = !ready;
+    mode.disabled = whitespace.disabled = !ready;
+    pagination.classList.toggle('hidden', mode.value === 'scroll');
+    pageInput.disabled = !ready;
     pageInput.max = String(Math.max(1, pageCount()));
     pageInput.value = ready ? String(page + 1) : '';
     copy.disabled = review.disabled = !ready;
@@ -117,15 +126,9 @@ export function showReplacementReview(target, actions) {
     input.disabled = busy || loading;
     cancel.disabled = busy;
   }
-  function render() {
-    output.replaceChildren();
-    if (!candidate?.diff.pages.length) return;
-    const d = candidate.diff;
-    get('position').textContent = page + 1 + ' / ' + pageCount();
-    output.classList.toggle('replacement-unified', unified.checked);
+  function renderRows(index, highlightUntil = performance.now() + 8) {
     const fragment = document.createDocumentFragment();
-    const highlightUntil = performance.now() + 8;
-    for (const row of replacementPage(d, pages[page])) {
+    for (const row of replacementPage(candidate.diff, pages[index])) {
       const group = document.createElement('div');
       group.className = 'replacement-row';
       const chars =
@@ -151,9 +154,88 @@ export function showReplacementReview(target, actions) {
       }
       fragment.append(group);
     }
+    return fragment;
+  }
+  function clearOutput() {
+    observer?.disconnect();
+    observer = null;
+    sections = [];
+    output.replaceChildren();
+  }
+  function visiblePage() {
+    if (!sections.length) return page;
+    const top = output.getBoundingClientRect().top + output.clientTop;
+    const index = sections.findIndex((section) => section.getBoundingClientRect().bottom > top);
+    return index < 0 ? sections.length - 1 : index;
+  }
+  // Keep only nearby pages mounted; measured heights preserve scroll positions after eviction.
+  function renderScroll() {
+    const fragment = document.createDocumentFragment();
+    sections = pages.map((ranges, index) => {
+      const section = document.createElement('div');
+      section.dataset.page = String(index);
+      section.setAttribute('aria-hidden', 'true');
+      const rows = ranges.reduce((sum, range) => sum + range.end - range.start, 0);
+      section.style.height = rows * 28 * (unified.checked ? 2 : 1) + 'px';
+      fragment.append(section);
+      return section;
+    });
     output.append(fragment);
+    function mount(section, highlightUntil) {
+      if (section.childElementCount) return;
+      section.style.height = '';
+      section.removeAttribute('aria-hidden');
+      section.append(renderRows(Number(section.dataset.page), highlightUntil));
+    }
+    const initial = sections[page];
+    mount(initial, performance.now() + 8);
+    const top = initial.getBoundingClientRect().top - output.getBoundingClientRect().top;
+    output.scrollTop += top - output.clientTop;
+    const current = new IntersectionObserver(
+      (entries) => {
+        if (observer !== current || reading.signal.aborted || !dialog.open) return;
+        const anchor = sections[visiblePage()];
+        const viewportTop = output.getBoundingClientRect().top + output.clientTop;
+        const offset = viewportTop - anchor.getBoundingClientRect().top;
+        const atEnd =
+          output.scrollTop > 0 && output.scrollHeight - output.clientHeight - output.scrollTop <= 1;
+        const highlightUntil = performance.now() + 8;
+        for (const entry of entries) {
+          const section = sections[Number(entry.target.getAttribute('data-page'))];
+          if (entry.isIntersecting) mount(section, highlightUntil);
+          else if (section.childElementCount) {
+            section.style.height = section.getBoundingClientRect().height + 'px';
+            section.replaceChildren();
+            section.setAttribute('aria-hidden', 'true');
+          }
+        }
+        // Keep the end reachable as estimates grow, or preserve the visible page and offset.
+        if (atEnd) output.scrollTop = output.scrollHeight;
+        else {
+          const rect = anchor.getBoundingClientRect();
+          const retainedOffset = Math.min(offset, Math.max(0, rect.height - 1));
+          output.scrollTop += rect.top - viewportTop + retainedOffset;
+        }
+      },
+      { root: output, rootMargin: '400px 0px' },
+    );
+    observer = current;
+    for (const section of sections) current.observe(section);
+  }
+  function render() {
+    clearOutput();
+    if (!candidate?.diff.pages.length) return;
+    get('position').textContent = page + 1 + ' / ' + pageCount();
+    output.classList.toggle('replacement-unified', unified.checked);
+    output.classList.toggle('replacement-scroll', mode.value === 'scroll');
     output.scrollTop = 0;
+    if (mode.value === 'scroll') renderScroll();
+    else output.append(renderRows(page));
     sync();
+  }
+  function rerenderView() {
+    page = visiblePage();
+    render();
   }
   function setView() {
     pages = candidate ? replacementPages(candidate.diff, context.checked, all.checked) : [];
@@ -207,7 +289,7 @@ export function showReplacementReview(target, actions) {
     pages = [];
     page = 0;
     approved.checked = false;
-    output.replaceChildren();
+    clearOutput();
     warningList.replaceChildren();
     feedback.textContent = '';
     get('position').textContent = '';
@@ -250,7 +332,7 @@ export function showReplacementReview(target, actions) {
     activeSession = false;
     candidate = null;
     pages = [];
-    output.replaceChildren();
+    clearOutput();
     warningList.replaceChildren();
     get('source').textContent = '';
     get('target').textContent = '';
@@ -266,7 +348,9 @@ export function showReplacementReview(target, actions) {
   get('access').textContent = actions.writable()
     ? '上書き保存可能（保存時に権限を確認）'
     : '読み取り専用：別名でダウンロードできます。';
-  status.textContent = '修正後のファイル全文を選択してください。';
+  status.textContent = '修正後のファイル全文を選択、またはドロップしてください。';
+  get('settings').removeAttribute('open');
+  mode.value = 'page';
   approved.checked = false;
   unified.checked = matchMedia('(max-width: 819px)').matches;
   context.checked = true;
@@ -290,8 +374,9 @@ export function showReplacementReview(target, actions) {
     });
   }
   on(approved, 'change', sync);
-  on(unified, 'change', render);
-  on(whitespace, 'change', render);
+  on(mode, 'change', rerenderView);
+  on(unified, 'change', rerenderView);
+  on(whitespace, 'change', rerenderView);
   const goToPage = (index) => {
     if (!candidate || !pageCount()) return;
     page = Math.max(0, Math.min(pageCount() - 1, index));
@@ -402,4 +487,5 @@ export function showReplacementReview(target, actions) {
   });
   on(dialog, 'close', cleanup);
   dialog.showModal();
+  if (initialFile) load(initialFile);
 }

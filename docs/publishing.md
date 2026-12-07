@@ -24,7 +24,7 @@ npm run verify
 
 1. Settings → Pages → Build and deployment → Source を GitHub Actions に設定する。
 2. Enforce HTTPSを有効にする。Actionsの `Verify and deploy` をmainで実行する。
-3. verify、deploy、smokeの全jobが成功したことを確認する。初回pushがPages設定前に実行された場合は設定後に再実行する。
+3. static-checks、unit、e2e、performance、verify、deploy、smokeの全jobが成功したことを確認する。verifyは4つの検証jobの合否を集約する。初回pushがPages設定前に実行された場合は設定後に再実行する。
 4. [公開URL](https://ryu-yoshikawa-pro-vision.github.io/local-folder-viewer/) とREADMEのリンクを確認する。
 5. `github-pages` 環境のDeployment branches and tagsをmainに制限する。公開URLでフォルダ読み込み・直接保存・Geminiの実機確認を行う。
 

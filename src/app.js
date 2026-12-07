@@ -2919,8 +2919,8 @@ async function revertTabDraft(tab) {
   }
 }
 
-/** @param {TabRecord} tab */
-function openReplacementReview(tab) {
+/** @param {TabRecord} tab @param {File} [initialFile] */
+function openReplacementReview(tab, initialFile) {
   if (!tab?.editable || tab.disposed || tab.isDirty || tab.isSaving || tab.isReloading) return;
   const entry = workspaceFiles.get(tab.path);
   const epoch = workspaceEpoch;
@@ -2936,32 +2936,36 @@ function openReplacementReview(tab) {
     workspaceFiles.get(tab.path) === entry &&
     tab.savedBytes === savedBytes &&
     tab.savedText === savedText;
-  showReplacementReview(tab, {
-    valid,
-    displayPath: getFullDisplayPath(tab.path),
-    writable: () => Boolean(entry?.fileHandle && tab.canSave),
-    check: async (signal) => {
-      if (!entry?.fileHandle) return true;
-      const file = await entry.fileHandle.getFile();
-      return file.size === savedBytes.length && bytesEqual(await readFileBytes(file, signal), savedBytes);
+  showReplacementReview(
+    tab,
+    {
+      valid,
+      displayPath: getFullDisplayPath(tab.path),
+      writable: () => Boolean(entry?.fileHandle && tab.canSave),
+      check: async (signal) => {
+        if (!entry?.fileHandle) return true;
+        const file = await entry.fileHandle.getFile();
+        return file.size === savedBytes.length && bytesEqual(await readFileBytes(file, signal), savedBytes);
+      },
+      reload: async () => {
+        if (!valid() || !entry?.fileHandle) return null;
+        const refreshed = await reloadTab(tab, true);
+        if (!refreshed?.editable || refreshed.disposed || epoch !== workspaceEpoch) return null;
+        tab = refreshed;
+        savedBytes = tab.savedBytes;
+        savedText = tab.savedText;
+        return tab;
+      },
+      save: async (candidate) => {
+        if (!valid()) return { ok: false, conflict: true, message: '保存対象が変更されました。' };
+        if (retainedTabBytes() - updateTabByteLength(tab) + candidate.byteLength > MAX_TAB_BYTES)
+          return { ok: false, conflict: false, message: 'タブ合計サイズが上限を超えるため保存できません。' };
+        return await saveTabToDisk(tab, candidate.text);
+      },
+      copy: (text) => copyText(text, null),
     },
-    reload: async () => {
-      if (!valid() || !entry?.fileHandle) return null;
-      const refreshed = await reloadTab(tab, true);
-      if (!refreshed?.editable || refreshed.disposed || epoch !== workspaceEpoch) return null;
-      tab = refreshed;
-      savedBytes = tab.savedBytes;
-      savedText = tab.savedText;
-      return tab;
-    },
-    save: async (candidate) => {
-      if (!valid()) return { ok: false, conflict: true, message: '保存対象が変更されました。' };
-      if (retainedTabBytes() - updateTabByteLength(tab) + candidate.byteLength > MAX_TAB_BYTES)
-        return { ok: false, conflict: false, message: 'タブ合計サイズが上限を超えるため保存できません。' };
-      return await saveTabToDisk(tab, candidate.text);
-    },
-    copy: (text) => copyText(text, null),
-  });
+    initialFile,
+  );
 }
 
 /** @param {TabRecord} tab @param {string} [replacementText] */
@@ -3782,6 +3786,7 @@ async function collectFromFsEntry(entry, parentPath, out, state, depth = 0, requ
 }
 
 async function handleDroppedData(dataTransfer) {
+  const target = getActiveTab();
   const request = nextWorkspaceRequest();
   const files = Array.from(dataTransfer.files || []);
   const items = Array.from(dataTransfer.items || []).filter((item) => item.kind === 'file');
@@ -3796,6 +3801,23 @@ async function handleDroppedData(dataTransfer) {
       return await ingestZipFile(files[0], request);
     const handles = await Promise.all(handlePromises);
     if (request !== workspaceRequest) return;
+    if (
+      target?.editable &&
+      files.length === 1 &&
+      items.length <= 1 &&
+      !handles.some((handle) => handle?.kind === 'directory') &&
+      !legacyEntries.some((entry) => entry.isDirectory)
+    ) {
+      if (document.querySelector('#replacement-dialog[open]')) return;
+      if (getActiveTab() !== target || target.disposed) {
+        showNotice('表示中のファイルが変わりました。対象を開いてから再度ドロップしてください。');
+      } else if (target.isDirty || target.isSaving || target.isReloading) {
+        showNotice('未保存の編集・保存・再読み込みを完了してから再度ドロップしてください。');
+      } else {
+        openReplacementReview(target, files[0]);
+      }
+      return;
+    }
     if (handles.length && handles.every(Boolean)) {
       if (handles.length === 1 && handles[0].kind === 'directory')
         return await loadDirectory(handles[0], request);
@@ -4007,6 +4029,9 @@ window.addEventListener('dragenter', (e) => {
   e.preventDefault();
   if (document.querySelector('#replacement-dialog[open]')) return;
   dragCounter++;
+  dropOverlayEl.querySelector('.drop-label').textContent = getActiveTab()?.editable
+    ? '単体ファイルを表示中のファイルに取り込む（フォルダ・ZIP・複数ファイルは開く）'
+    : 'ドロップしてフォルダまたは .zip を開く';
   dropOverlayEl.classList.remove('hidden');
 });
 

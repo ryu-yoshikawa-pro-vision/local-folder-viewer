@@ -106,6 +106,22 @@ test('published bundle and ZIP editing @public', async ({ page }, testInfo) => {
     buffer: Buffer.from('h\nreplacement\n'),
   });
   await expect(page.locator('#replacement-output')).toContainText('replacement');
+  const reviewDialog = page.locator('#replacement-dialog');
+  const settings = page.locator('#replacement-settings');
+  await expect(settings.locator('summary')).toBeVisible();
+  await expect(page.locator('#replacement-unified')).toBeHidden();
+  await expect(page.locator('#replacement-target')).toBeVisible();
+  await expect(page.locator('#replacement-source')).toHaveText('data.csv');
+  await settings.locator('summary').click();
+  await expect(page.locator('#replacement-unified')).toBeVisible();
+  await settings.locator('summary').click();
+  await expect(page.locator('#replacement-unified')).toBeHidden();
+  await page.locator('#replacement-mode').selectOption('scroll');
+  await expect(page.locator('#replacement-pagination')).toBeHidden();
+  await expect(page.locator('#replacement-output')).toContainText('replacement');
+  await page.locator('#replacement-mode').selectOption('page');
+  await expect(page.locator('#replacement-pagination')).toBeVisible();
+  expect(await reviewDialog.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
   await expect(page.locator('#replacement-save')).toBeDisabled();
   await page.locator('#replacement-approved').check();
   await expect(page.locator('#replacement-save')).toBeDisabled();
@@ -242,6 +258,31 @@ test.describe('touch controls', () => {
     await expect(panel.locator('.csv-table')).toBeVisible();
     await expect(page.locator('#sidebar')).not.toHaveClass(/is-open/);
     const header = panel.locator('.file-header');
+    await header.getByRole('button', { name: 'ファイルを取り込む', exact: true }).tap();
+    const candidateName = '修正後のファイル'.repeat(8) + '.csv';
+    await page.locator('#replacement-input').setInputFiles({
+      name: candidateName,
+      mimeType: 'text/csv',
+      buffer: Buffer.from('h\n2'),
+    });
+    await expect(page.locator('#replacement-source')).toHaveText(candidateName);
+    await expect(page.locator('#replacement-warnings')).toContainText('ファイル名');
+    await expect(page.locator('#replacement-output')).toContainText('2');
+    await page.locator('#replacement-mode').selectOption('scroll');
+    await expect(page.locator('#replacement-pagination')).toBeHidden();
+    await expect(page.locator('#replacement-output')).toContainText('2');
+    await page.locator('#replacement-mode').selectOption('page');
+    const reviewDialog = page.locator('#replacement-dialog');
+    expect(await reviewDialog.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
+    const settings = page.locator('#replacement-settings');
+    await settings.locator('summary').tap();
+    await expect(page.locator('#replacement-unified')).toBeChecked();
+    await settings.locator('summary').tap();
+    await expect(page.locator('#replacement-unified')).toBeHidden();
+    await page.locator('#replacement-approved').check();
+    await expect(page.locator('#replacement-save')).toBeDisabled();
+    await page.locator('#replacement-cancel').tap();
+    await expect(reviewDialog).toBeHidden();
     await header.getByRole('button', { name: '編集', exact: true }).tap();
     await page.locator('textarea.editor-textarea:visible').fill('h\n2');
     await expect(header.locator('.dirty-pill')).toHaveText('未保存');

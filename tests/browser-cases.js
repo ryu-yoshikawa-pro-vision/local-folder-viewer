@@ -157,6 +157,101 @@ const regressionCases = {
     t.assert(tab.draftText === 'new\n' && !tab.isDirty, 'state not updated');
     t.assert(tab.renderedWrapEl.textContent.includes('new'), 'preview not updated');
   },
+  replacement_drop_active_tab: async () => {
+    const file = t.file('old\n');
+    await t.ws([file.entry, t.entry('other.txt', 'other')], { writable: true });
+    await openFile('other.txt');
+    const other = getActiveTab();
+    await openFile('a.txt');
+    const tab = getActiveTab();
+    const dialog = document.getElementById('replacement-dialog');
+    const approve = document.getElementById('replacement-approved');
+    const save = document.getElementById('replacement-save');
+    const warnings = document.getElementById('replacement-warnings');
+    const status = document.getElementById('replacement-status');
+    const drop = (...files) => {
+      const data = new DataTransfer();
+      for (const file of files) data.items.add(file);
+      for (const type of ['dragenter', 'drop']) {
+        const event = new DragEvent(type, { dataTransfer: data, bubbles: true, cancelable: true });
+        window.dispatchEvent(event);
+        t.assert(event.defaultPrevented, 'native drop not prevented');
+      }
+      t.assert(dropOverlayEl.classList.contains('hidden'), 'drop overlay retained');
+    };
+    const close = async () => {
+      document.getElementById('replacement-cancel').click();
+      await t.until(() => !dialog.open && !document.getElementById('replacement-target').textContent);
+    };
+    drop(new File(['new\n'], 'candidate.txt'));
+    await t.until(() => dialog.open && !approve.disabled);
+    t.assert(document.getElementById('replacement-target').textContent === 'root/a.txt', 'wrong target');
+    t.assert(document.getElementById('replacement-source').textContent === 'candidate.txt', 'missing source');
+    t.assert(warnings.textContent.includes('ファイル名'), 'missing warning');
+    t.assert(save.disabled && file.state.writes === 0 && tab.draftText === 'old\n', 'premature change');
+    t.assert(getActiveTab() === tab && findTabByPath('other.txt') === other, 'workspace changed');
+    await close();
+    t.assert(tab.draftText === 'old\n' && file.state.writes === 0, 'cancel changed original');
+    drop(new File(['new\n'], 'a.txt'));
+    await t.until(() => dialog.open && !approve.disabled);
+    approve.click();
+    save.click();
+    await t.until(() => !dialog.open && !document.getElementById('replacement-target').textContent);
+    t.assert(file.state.closes === 1 && tab.savedText === 'new\n', 'replacement not saved');
+    t.assert(other.savedText === 'other' && findTabByPath('other.txt') === other, 'other tab changed');
+    t.edit(tab, 'draft');
+    drop(new File(['ignored'], 'a.txt'));
+    await t.until(() => t.notice().includes('再度ドロップ'));
+    t.assert(!dialog.open && tab.draftText === 'draft' && file.state.writes === 1, 'dirty draft lost');
+    t.edit(tab, 'new\n');
+    await exitEditMode(tab);
+    const gate = t.gate();
+    const pending = handleDroppedData({
+      files: [new File(['ignored'], 'a.txt')],
+      items: [{ kind: 'file', getAsFileSystemHandle: () => gate.promise }],
+    });
+    await openFile('other.txt');
+    gate.resolve(null);
+    await pending;
+    t.assert(!dialog.open && getActiveTab() === other, 'drop retargeted after tab switch');
+    drop(new File(['candidate'], 'other.txt'));
+    await t.until(() => dialog.open && !approve.disabled);
+    approve.click();
+    t.assert(save.disabled, 'read-only overwrite enabled');
+    t.assert(!document.getElementById('replacement-download').disabled, 'read-only download disabled');
+    await close();
+    drop(new File(['invalid'], 'image.png'));
+    await t.until(() => status.textContent.includes('テキストファイル'));
+    t.assert(approve.disabled && save.disabled && other.draftText === 'other', 'invalid input accepted');
+    await close();
+    drop(new File(['one'], 'one.txt'), new File(['two'], 'two.txt'));
+    await t.until(() => workspaceFiles.has('one.txt') && workspaceFiles.has('two.txt'));
+    t.assert(!dialog.open, 'multiple files opened replacement review');
+    await openFile('one.txt');
+    const zip = new window.JSZip();
+    zip.file('zip.txt', 'archive');
+    const bytes = await zip.generateAsync({ type: 'uint8array' });
+    drop(new File([bytes], 'test.zip'));
+    await t.until(() => workspaceFiles.has('zip.txt') && getActiveTab()?.path === 'zip.txt');
+    t.assert(!dialog.open, 'ZIP opened replacement review');
+    const child = t.file('folder', { name: 'folder.txt' });
+    const dir = {
+      kind: 'directory',
+      name: 'folder',
+      async *entries() {
+        yield [child.h.name, child.h];
+      },
+    };
+    await handleDroppedData({
+      files: [new File([], 'folder')],
+      items: [{ kind: 'file', getAsFileSystemHandle: async () => dir }],
+    });
+    t.assert(!dialog.open && getActiveTab()?.path === 'folder.txt', 'folder opened replacement review');
+    await closeAllTabs();
+    drop(new File(['standalone'], 'standalone.txt'));
+    await t.until(() => getActiveTab()?.path === 'standalone.txt');
+    t.assert(!dialog.open, 'single file without a tab opened replacement review');
+  },
   replacement_review_conflict_and_readonly: async () => {
     const file = t.file('original\n');
     await t.ws([file.entry, t.entry('readonly.txt', 'readonly\n')], { writable: true });
@@ -293,6 +388,7 @@ const regressionCases = {
       document.getElementById('replacement-copy').click();
       await t.until(() => copied.includes('+after'));
       t.assert(!copied.includes('UNRELATED_SENTINEL'), 'unnecessary context copied');
+      document.querySelector('#replacement-settings summary').click();
       document.getElementById('replacement-all').click();
       document.getElementById('replacement-review').click();
       await t.until(() => copied.includes('UNRELATED_SENTINEL') && copied.includes('root/a.txt'));
@@ -418,6 +514,7 @@ const regressionCases = {
         output.textContent.includes('↵'),
       'whitespace markers missing',
     );
+    document.querySelector('#replacement-settings summary').click();
     whitespace.click();
     t.assert(!output.textContent.includes('↵') && output.textContent.includes('\t'), 'raw view changed');
     document.getElementById('replacement-last').click();
@@ -442,6 +539,95 @@ const regressionCases = {
     save.click();
     await t.until(() => !dialog.open && !document.getElementById('replacement-target').textContent);
     t.assert(t.text(file.state.bytes) === candidate, 'navigation or whitespace changed bytes');
+  },
+  replacement_review_scroll: async () => {
+    const old = Array.from({ length: 5000 }, (_, i) => 'old ' + i + '\n').join('');
+    const candidate = Array.from({ length: 5000 }, (_, i) => 'new ' + i + '\n').join('');
+    const file = t.file(old);
+    await t.ws([file.entry], { writable: true });
+    const tab = getActiveTab();
+    const dialog = document.getElementById('replacement-dialog');
+    const mode = document.getElementById('replacement-mode');
+    const output = document.getElementById('replacement-output');
+    const approve = document.getElementById('replacement-approved');
+    const save = document.getElementById('replacement-save');
+    const pagination = document.getElementById('replacement-pagination');
+    const page = document.getElementById('replacement-page');
+    const changeMode = (value) => {
+      mode.value = value;
+      mode.dispatchEvent(new Event('change'));
+    };
+    openReplacementReview(tab, new File([candidate], 'a.txt'));
+    await t.until(() => !approve.disabled);
+    t.assert(mode.value === 'page' && page.value === '1', 'default page mode changed');
+    const firstPage = output.textContent;
+    changeMode('scroll');
+    t.assert(pagination.classList.contains('hidden'), 'page controls visible in scroll mode');
+    t.assert(output.textContent.includes('new·0↵'), 'first scroll page missing');
+    t.assert(output.children.length === Number(page.max), 'scroll page ranges missing');
+    output.scrollTop = output.scrollHeight;
+    await t.until(() => output.textContent.includes('new·4999↵'));
+    t.assert(output.querySelectorAll('.replacement-row').length <= 400, 'scroll DOM budget');
+    t.assert(!output.textContent.includes('new·0↵'), 'distant page retained');
+    changeMode('page');
+    t.assert(!pagination.classList.contains('hidden') && Number(page.value) > 1, 'page position lost');
+    document.getElementById('replacement-first').click();
+    t.assert(output.textContent === firstPage, 'switch changed first page');
+    changeMode('scroll');
+    document.querySelector('#replacement-settings summary').click();
+    document.getElementById('replacement-unified').click();
+    t.assert(output.classList.contains('replacement-unified'), 'unified scroll unavailable');
+    output.scrollTop = output.scrollHeight;
+    await t.until(() => output.textContent.includes('new·4999↵'));
+    t.assert(file.state.writes === 0 && tab.savedText === old && save.disabled, 'unapproved scroll save');
+    approve.click();
+    save.click();
+    await t.until(() => !dialog.open && !document.getElementById('replacement-target').textContent);
+    t.assert(t.text(file.state.bytes) === candidate && !output.childNodes.length, 'scroll save or cleanup');
+  },
+  replacement_review_scroll_long_lines: async () => {
+    const old = ('a'.repeat(3000) + '\n').repeat(24) + 'old-end\n';
+    const candidate = ('b'.repeat(3000) + '\n').repeat(24) + 'new-end\n';
+    await t.ws([t.entry('a.txt', old)]);
+    const dialog = document.getElementById('replacement-dialog');
+    const mode = document.getElementById('replacement-mode');
+    const output = document.getElementById('replacement-output');
+    const approve = document.getElementById('replacement-approved');
+    const unified = document.getElementById('replacement-unified');
+    openReplacementReview(getActiveTab(), new File([candidate], 'a.txt'));
+    await t.until(() => !approve.disabled);
+    document.querySelector('#replacement-settings summary').click();
+    for (const useUnified of [false, true]) {
+      if (unified.checked !== useUnified) unified.click();
+      mode.value = 'scroll';
+      mode.dispatchEvent(new Event('change'));
+      // Jump to the end before the estimated height of the last page is measured.
+      output.scrollTop = output.scrollHeight;
+      await t.until(() => output.textContent.includes('new-end'));
+      // Allow subsequent observer batches to mount or release surrounding pages.
+      for (let i = 0; i < 4; i++) await new Promise((resolve) => requestAnimationFrame(resolve));
+      const last = [...output.querySelectorAll('.replacement-cell code')].find((code) =>
+        code.textContent.includes('new-end'),
+      );
+      t.assert(last, 'last changed line missing');
+      const line = last.getBoundingClientRect();
+      const viewport = output.getBoundingClientRect();
+      const top = viewport.top + output.clientTop;
+      t.assert(line.top >= top - 1 && line.bottom <= top + output.clientHeight + 1, 'last line not visible');
+      t.assert(output.scrollHeight - output.clientHeight - output.scrollTop <= 1, 'scroll end not retained');
+      const middle = output.children[Math.floor(output.children.length / 2)];
+      output.scrollTop += middle.getBoundingClientRect().top - top + 10;
+      await t.until(() => middle.childElementCount > 0);
+      for (let i = 0; i < 4; i++) await new Promise((resolve) => requestAnimationFrame(resolve));
+      t.assert(Math.abs(middle.getBoundingClientRect().top - top + 10) <= 1, 'scroll anchor moved');
+      mode.value = 'page';
+      mode.dispatchEvent(new Event('change'));
+      document.getElementById('replacement-first').click();
+    }
+    t.assert(getActiveTab().savedText === old, 'scroll changed original');
+    document.getElementById('replacement-cancel').click();
+    await t.until(() => !dialog.open && !document.getElementById('replacement-target').textContent);
+    t.assert(!output.childNodes.length, 'scroll output retained');
   },
   replacement_review_pending_capacity: async () => {
     const file = t.file('a\n');
@@ -637,6 +823,22 @@ const regressionCases = {
           await frames();
           pageElapsed = performance.now() - pageStart;
           t.assert(pageElapsed < (window.__lfvPerfStrict ? 150 : 250), 'replacement paging exceeded budget');
+        }
+        if (name === '100k-lines') {
+          document.querySelector('#replacement-settings summary').click();
+          document.getElementById('replacement-all').click();
+          const mode = document.getElementById('replacement-mode');
+          await measure(name + ':scroll-full-context', async () => {
+            mode.value = 'scroll';
+            mode.dispatchEvent(new Event('change'));
+            output.scrollTop = output.scrollHeight;
+            await t.until(() => output.textContent.includes('changed'));
+          });
+          t.assert(
+            output.querySelectorAll('.replacement-row').length <= 400,
+            'full-context scroll DOM budget',
+          );
+          t.assert(output.querySelectorAll('*').length < 12000, 'full-context total DOM budget');
         }
         console.log(
           'LFV_PERF replacement=' +

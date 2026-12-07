@@ -1892,7 +1892,8 @@ button {
 
 #replacement-dialog {
   width: min(1200px, 96vw);
-  max-height: 94vh;
+  height: min(900px, 94dvh);
+  max-height: 94dvh;
   overflow: auto;
   padding: 16px;
   border: 1px solid var(--border-strong);
@@ -1902,44 +1903,219 @@ button {
   overflow-wrap: anywhere;
 }
 
+#replacement-dialog[open] {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
 #replacement-dialog::backdrop {
   background: rgb(0 0 0 / 45%);
 }
 
+#replacement-dialog > :not(#replacement-output) {
+  flex: none;
+}
+
 #replacement-dialog h2,
 #replacement-dialog p {
-  margin: 0 0 8px;
+  margin: 0;
 }
 
-.replacement-picker {
-  display: flex;
-  flex-wrap: wrap;
+#replacement-title {
+  font-size: 20px;
+}
+
+#replacement-access,
+.replacement-label {
+  color: var(--ink-secondary);
+  font-size: 12px;
+}
+
+.replacement-header,
+.replacement-footer {
+  display: grid;
   gap: 8px;
-  padding: 12px;
-  border: 1px dashed var(--border-strong);
 }
 
-.replacement-picker input {
-  max-width: 100%;
+.replacement-files {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--bg-page);
 }
 
+.replacement-toolbar,
 .replacement-controls {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 8px;
-  margin-block: 12px;
+  gap: 6px 10px;
+}
+
+.replacement-toolbar {
+  justify-content: space-between;
+}
+
+.replacement-toolbar > * {
+  min-width: 0;
+}
+
+.replacement-picker {
+  position: relative;
+  cursor: pointer;
+}
+
+.replacement-picker:focus-within {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.replacement-picker:has(input:disabled) {
+  opacity: 0.55;
+  cursor: default;
+}
+
+#replacement-status {
+  font-size: 13px;
+  font-weight: 600;
+}
+
+#replacement-warnings,
+#replacement-stale {
+  margin: 0;
+  padding: 8px 12px;
+  border-radius: 4px;
+  background: var(--danger-bg);
+  color: var(--danger);
+  font-size: 13px;
 }
 
 #replacement-warnings {
+  padding-inline-start: 30px;
+}
+
+#replacement-warnings:empty,
+#replacement-feedback:empty {
+  display: none;
+}
+
+.replacement-tools {
+  display: grid;
+  gap: 6px;
+}
+
+.replacement-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  font-size: 13px;
+}
+
+.replacement-legend span {
+  padding: 2px 8px;
+  border-radius: 4px;
+}
+
+.replacement-legend span:first-child {
+  background: var(--danger-bg);
   color: var(--danger);
 }
 
+.replacement-legend span:last-child {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+#replacement-settings {
+  font-size: 13px;
+}
+
+#replacement-settings summary {
+  color: var(--ink-secondary);
+  cursor: pointer;
+}
+
+#replacement-settings .replacement-controls {
+  padding-block: 8px;
+}
+
+.replacement-view-mode {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+}
+
+.replacement-view-mode select {
+  max-width: 100%;
+  padding: 4px;
+  font: inherit;
+  color: inherit;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-strong);
+  border-radius: 4px;
+}
+
 #replacement-output {
-  max-height: 48vh;
+  flex: 1 0 12rem;
+  min-height: 0;
   overflow: auto;
-  margin-block: 8px;
   border: 1px solid var(--border);
+  border-radius: 4px;
+}
+
+/* Scroll mode restores its own anchor when virtual pages change height. */
+#replacement-output.replacement-scroll {
+  overflow-anchor: none;
+}
+
+.replacement-pagination {
+  justify-content: center;
+  font-size: 13px;
+}
+
+.replacement-footer {
+  padding-top: 10px;
+  border-top: 1px solid var(--border);
+}
+
+.replacement-approval {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  font-size: 13px;
+}
+
+.replacement-approval input {
+  flex: none;
+}
+
+#replacement-feedback {
+  font-size: 13px;
+}
+
+.replacement-actions {
+  justify-content: flex-end;
+}
+
+@media (max-width: 819px) {
+  #replacement-dialog {
+    padding: 12px;
+  }
+
+  .replacement-files {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 8px;
+  }
+
+  .replacement-actions {
+    justify-content: flex-start;
+  }
 }
 
 .replacement-row {
