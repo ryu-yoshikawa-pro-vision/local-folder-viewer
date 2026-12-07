@@ -223,7 +223,14 @@
             <span>− 変更前</span>
             <span>+ 変更後</span>
           </p>
-          <div class="replacement-controls" role="group" aria-label="差分のコピー">
+          <div class="replacement-controls" role="group" aria-label="差分の操作">
+            <label class="replacement-view-mode">
+              表示方式
+              <select id="replacement-mode">
+                <option value="page">ページ切り替え</option>
+                <option value="scroll">スクロール</option>
+              </select>
+            </label>
             <button type="button" id="replacement-copy" class="btn-open-folder">差分をコピー</button>
             <button type="button" id="replacement-review" class="btn-open-folder">レビュー依頼をコピー</button>
           </div>
@@ -237,12 +244,17 @@
             <label><input type="checkbox" id="replacement-all" /> 未変更箇所も表示（コピーも全文）</label>
           </div>
           <p class="replacement-label">
-            左が変更前、右が変更後です。統合表示では − が削除、+ が追加です。内容の正しさは保証しません。必要に応じて外部AIで差分をレビューしてください。
+            左が変更前、右が変更後です。統合表示では − が削除、+ が追加です。スクロール表示は表示範囲の周辺だけを描画します。内容の正しさは保証しません。必要に応じて外部AIで差分をレビューしてください。
           </p>
         </details>
       </div>
       <div id="replacement-output" tabindex="0" aria-label="変更前後の差分"></div>
-      <div class="replacement-controls replacement-pagination" role="group" aria-label="差分ページの移動">
+      <div
+        id="replacement-pagination"
+        class="replacement-controls replacement-pagination"
+        role="group"
+        aria-label="差分ページの移動"
+      >
         <button type="button" id="replacement-first" class="btn-open-folder">先頭</button>
         <button type="button" id="replacement-previous" class="btn-open-folder">前へ</button>
         <input id="replacement-page" type="number" min="1" step="1" aria-label="差分ページ番号" />

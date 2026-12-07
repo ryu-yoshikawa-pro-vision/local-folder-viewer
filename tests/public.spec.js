@@ -116,6 +116,11 @@ test('published bundle and ZIP editing @public', async ({ page }, testInfo) => {
   await expect(page.locator('#replacement-unified')).toBeVisible();
   await settings.locator('summary').click();
   await expect(page.locator('#replacement-unified')).toBeHidden();
+  await page.locator('#replacement-mode').selectOption('scroll');
+  await expect(page.locator('#replacement-pagination')).toBeHidden();
+  await expect(page.locator('#replacement-output')).toContainText('replacement');
+  await page.locator('#replacement-mode').selectOption('page');
+  await expect(page.locator('#replacement-pagination')).toBeVisible();
   expect(await reviewDialog.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
   await expect(page.locator('#replacement-save')).toBeDisabled();
   await page.locator('#replacement-approved').check();
@@ -263,6 +268,10 @@ test.describe('touch controls', () => {
     await expect(page.locator('#replacement-source')).toHaveText(candidateName);
     await expect(page.locator('#replacement-warnings')).toContainText('ファイル名');
     await expect(page.locator('#replacement-output')).toContainText('2');
+    await page.locator('#replacement-mode').selectOption('scroll');
+    await expect(page.locator('#replacement-pagination')).toBeHidden();
+    await expect(page.locator('#replacement-output')).toContainText('2');
+    await page.locator('#replacement-mode').selectOption('page');
     const reviewDialog = page.locator('#replacement-dialog');
     expect(await reviewDialog.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
     const settings = page.locator('#replacement-settings');

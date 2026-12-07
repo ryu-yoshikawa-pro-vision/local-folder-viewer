@@ -514,6 +514,7 @@ const regressionCases = {
         output.textContent.includes('↵'),
       'whitespace markers missing',
     );
+    document.querySelector('#replacement-settings summary').click();
     whitespace.click();
     t.assert(!output.textContent.includes('↵') && output.textContent.includes('\t'), 'raw view changed');
     document.getElementById('replacement-last').click();
@@ -538,6 +539,51 @@ const regressionCases = {
     save.click();
     await t.until(() => !dialog.open && !document.getElementById('replacement-target').textContent);
     t.assert(t.text(file.state.bytes) === candidate, 'navigation or whitespace changed bytes');
+  },
+  replacement_review_scroll: async () => {
+    const old = Array.from({ length: 5000 }, (_, i) => 'old ' + i + '\n').join('');
+    const candidate = Array.from({ length: 5000 }, (_, i) => 'new ' + i + '\n').join('');
+    const file = t.file(old);
+    await t.ws([file.entry], { writable: true });
+    const tab = getActiveTab();
+    const dialog = document.getElementById('replacement-dialog');
+    const mode = document.getElementById('replacement-mode');
+    const output = document.getElementById('replacement-output');
+    const approve = document.getElementById('replacement-approved');
+    const save = document.getElementById('replacement-save');
+    const pagination = document.getElementById('replacement-pagination');
+    const page = document.getElementById('replacement-page');
+    const changeMode = (value) => {
+      mode.value = value;
+      mode.dispatchEvent(new Event('change'));
+    };
+    openReplacementReview(tab, new File([candidate], 'a.txt'));
+    await t.until(() => !approve.disabled);
+    t.assert(mode.value === 'page' && page.value === '1', 'default page mode changed');
+    const firstPage = output.textContent;
+    changeMode('scroll');
+    t.assert(pagination.classList.contains('hidden'), 'page controls visible in scroll mode');
+    t.assert(output.textContent.includes('new·0↵'), 'first scroll page missing');
+    t.assert(output.children.length === Number(page.max), 'scroll page ranges missing');
+    output.scrollTop = output.scrollHeight;
+    await t.until(() => output.textContent.includes('new·4999↵'));
+    t.assert(output.querySelectorAll('.replacement-row').length <= 400, 'scroll DOM budget');
+    t.assert(!output.textContent.includes('new·0↵'), 'distant page retained');
+    changeMode('page');
+    t.assert(!pagination.classList.contains('hidden') && Number(page.value) > 1, 'page position lost');
+    document.getElementById('replacement-first').click();
+    t.assert(output.textContent === firstPage, 'switch changed first page');
+    changeMode('scroll');
+    document.querySelector('#replacement-settings summary').click();
+    document.getElementById('replacement-unified').click();
+    t.assert(output.classList.contains('replacement-unified'), 'unified scroll unavailable');
+    output.scrollTop = output.scrollHeight;
+    await t.until(() => output.textContent.includes('new·4999↵'));
+    t.assert(file.state.writes === 0 && tab.savedText === old && save.disabled, 'unapproved scroll save');
+    approve.click();
+    save.click();
+    await t.until(() => !dialog.open && !document.getElementById('replacement-target').textContent);
+    t.assert(t.text(file.state.bytes) === candidate && !output.childNodes.length, 'scroll save or cleanup');
   },
   replacement_review_pending_capacity: async () => {
     const file = t.file('a\n');
@@ -733,6 +779,19 @@ const regressionCases = {
           await frames();
           pageElapsed = performance.now() - pageStart;
           t.assert(pageElapsed < (window.__lfvPerfStrict ? 150 : 250), 'replacement paging exceeded budget');
+        }
+        if (name === '100k-lines') {
+          document.querySelector('#replacement-settings summary').click();
+          document.getElementById('replacement-all').click();
+          const mode = document.getElementById('replacement-mode');
+          await measure(name + ':scroll-full-context', async () => {
+            mode.value = 'scroll';
+            mode.dispatchEvent(new Event('change'));
+            output.scrollTop = output.scrollHeight;
+            await t.until(() => output.textContent.includes('changed'));
+          });
+          t.assert(output.querySelectorAll('.replacement-row').length <= 400, 'full-context scroll DOM budget');
+          t.assert(output.querySelectorAll('*').length < 12000, 'full-context total DOM budget');
         }
         console.log(
           'LFV_PERF replacement=' +

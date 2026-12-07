@@ -2043,6 +2043,24 @@ button {
   padding-block: 8px;
 }
 
+.replacement-view-mode {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+}
+
+.replacement-view-mode select {
+  max-width: 100%;
+  padding: 4px;
+  font: inherit;
+  color: inherit;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-strong);
+  border-radius: 4px;
+}
+
 #replacement-output {
   flex: 1 0 12rem;
   min-height: 0;
