@@ -51,8 +51,9 @@ let pendingPreparation = false;
  * One modal session owns the candidate. The caller owns the target and saving.
  * @param {TabRecord} target
  * @param {{valid: () => boolean, displayPath: string, writable: () => boolean, check: (signal: AbortSignal) => Promise<boolean>, reload: () => Promise<TabRecord | null | undefined>, save: (candidate: Awaited<ReturnType<typeof prepareReplacement>>) => Promise<{ok: boolean, conflict: boolean, message: string}>, copy: (text: string) => Promise<boolean>}} actions
+ * @param {File} [initialFile]
  */
-export function showReplacementReview(target, actions) {
+export function showReplacementReview(target, actions, initialFile) {
   const dialog = /** @type {HTMLDialogElement} */ (document.getElementById('replacement-dialog'));
   if (dialog.open || activeSession) return;
   activeSession = true;
@@ -402,4 +403,5 @@ export function showReplacementReview(target, actions) {
   });
   on(dialog, 'close', cleanup);
   dialog.showModal();
+  if (initialFile) load(initialFile);
 }

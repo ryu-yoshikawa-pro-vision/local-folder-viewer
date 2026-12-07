@@ -157,6 +157,101 @@ const regressionCases = {
     t.assert(tab.draftText === 'new\n' && !tab.isDirty, 'state not updated');
     t.assert(tab.renderedWrapEl.textContent.includes('new'), 'preview not updated');
   },
+  replacement_drop_active_tab: async () => {
+    const file = t.file('old\n');
+    await t.ws([file.entry, t.entry('other.txt', 'other')], { writable: true });
+    await openFile('other.txt');
+    const other = getActiveTab();
+    await openFile('a.txt');
+    const tab = getActiveTab();
+    const dialog = document.getElementById('replacement-dialog');
+    const approve = document.getElementById('replacement-approved');
+    const save = document.getElementById('replacement-save');
+    const warnings = document.getElementById('replacement-warnings');
+    const status = document.getElementById('replacement-status');
+    const drop = (...files) => {
+      const data = new DataTransfer();
+      for (const file of files) data.items.add(file);
+      for (const type of ['dragenter', 'drop']) {
+        const event = new DragEvent(type, { dataTransfer: data, bubbles: true, cancelable: true });
+        window.dispatchEvent(event);
+        t.assert(event.defaultPrevented, 'native drop not prevented');
+      }
+      t.assert(dropOverlayEl.classList.contains('hidden'), 'drop overlay retained');
+    };
+    const close = async () => {
+      document.getElementById('replacement-cancel').click();
+      await t.until(() => !dialog.open && !document.getElementById('replacement-target').textContent);
+    };
+    drop(new File(['new\n'], 'candidate.txt'));
+    await t.until(() => dialog.open && !approve.disabled);
+    t.assert(document.getElementById('replacement-target').textContent === 'root/a.txt', 'wrong target');
+    t.assert(document.getElementById('replacement-source').textContent === 'candidate.txt', 'missing source');
+    t.assert(warnings.textContent.includes('ファイル名'), 'missing warning');
+    t.assert(save.disabled && file.state.writes === 0 && tab.draftText === 'old\n', 'premature change');
+    t.assert(getActiveTab() === tab && findTabByPath('other.txt') === other, 'workspace changed');
+    await close();
+    t.assert(tab.draftText === 'old\n' && file.state.writes === 0, 'cancel changed original');
+    drop(new File(['new\n'], 'a.txt'));
+    await t.until(() => dialog.open && !approve.disabled);
+    approve.click();
+    save.click();
+    await t.until(() => !dialog.open && !document.getElementById('replacement-target').textContent);
+    t.assert(file.state.closes === 1 && tab.savedText === 'new\n', 'replacement not saved');
+    t.assert(other.savedText === 'other' && findTabByPath('other.txt') === other, 'other tab changed');
+    t.edit(tab, 'draft');
+    drop(new File(['ignored'], 'a.txt'));
+    await t.until(() => t.notice().includes('再度ドロップ'));
+    t.assert(!dialog.open && tab.draftText === 'draft' && file.state.writes === 1, 'dirty draft lost');
+    t.edit(tab, 'new\n');
+    await exitEditMode(tab);
+    const gate = t.gate();
+    const pending = handleDroppedData({
+      files: [new File(['ignored'], 'a.txt')],
+      items: [{ kind: 'file', getAsFileSystemHandle: () => gate.promise }],
+    });
+    await openFile('other.txt');
+    gate.resolve(null);
+    await pending;
+    t.assert(!dialog.open && getActiveTab() === other, 'drop retargeted after tab switch');
+    drop(new File(['candidate'], 'other.txt'));
+    await t.until(() => dialog.open && !approve.disabled);
+    approve.click();
+    t.assert(save.disabled, 'read-only overwrite enabled');
+    t.assert(!document.getElementById('replacement-download').disabled, 'read-only download disabled');
+    await close();
+    drop(new File(['invalid'], 'image.png'));
+    await t.until(() => status.textContent.includes('テキストファイル'));
+    t.assert(approve.disabled && save.disabled && other.draftText === 'other', 'invalid input accepted');
+    await close();
+    drop(new File(['one'], 'one.txt'), new File(['two'], 'two.txt'));
+    await t.until(() => workspaceFiles.has('one.txt') && workspaceFiles.has('two.txt'));
+    t.assert(!dialog.open, 'multiple files opened replacement review');
+    await openFile('one.txt');
+    const zip = new window.JSZip();
+    zip.file('zip.txt', 'archive');
+    const bytes = await zip.generateAsync({ type: 'uint8array' });
+    drop(new File([bytes], 'test.zip'));
+    await t.until(() => workspaceFiles.has('zip.txt') && getActiveTab()?.path === 'zip.txt');
+    t.assert(!dialog.open, 'ZIP opened replacement review');
+    const child = t.file('folder', { name: 'folder.txt' });
+    const dir = {
+      kind: 'directory',
+      name: 'folder',
+      async *entries() {
+        yield [child.h.name, child.h];
+      },
+    };
+    await handleDroppedData({
+      files: [new File([], 'folder')],
+      items: [{ kind: 'file', getAsFileSystemHandle: async () => dir }],
+    });
+    t.assert(!dialog.open && getActiveTab()?.path === 'folder.txt', 'folder opened replacement review');
+    await closeAllTabs();
+    drop(new File(['standalone'], 'standalone.txt'));
+    await t.until(() => getActiveTab()?.path === 'standalone.txt');
+    t.assert(!dialog.open, 'single file without a tab opened replacement review');
+  },
   replacement_review_conflict_and_readonly: async () => {
     const file = t.file('original\n');
     await t.ws([file.entry, t.entry('readonly.txt', 'readonly\n')], { writable: true });
