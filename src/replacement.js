@@ -267,7 +267,8 @@ export function showReplacementReview(target, actions, initialFile) {
   get('access').textContent = actions.writable()
     ? '上書き保存可能（保存時に権限を確認）'
     : '読み取り専用：別名でダウンロードできます。';
-  status.textContent = '修正後のファイル全文を選択してください。';
+  status.textContent = '修正後のファイル全文を選択、またはドロップしてください。';
+  get('settings').removeAttribute('open');
   approved.checked = false;
   unified.checked = matchMedia('(max-width: 819px)').matches;
   context.checked = true;

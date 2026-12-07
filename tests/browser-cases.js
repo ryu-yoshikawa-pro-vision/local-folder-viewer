@@ -388,6 +388,7 @@ const regressionCases = {
       document.getElementById('replacement-copy').click();
       await t.until(() => copied.includes('+after'));
       t.assert(!copied.includes('UNRELATED_SENTINEL'), 'unnecessary context copied');
+      document.querySelector('#replacement-settings summary').click();
       document.getElementById('replacement-all').click();
       document.getElementById('replacement-review').click();
       await t.until(() => copied.includes('UNRELATED_SENTINEL') && copied.includes('root/a.txt'));
