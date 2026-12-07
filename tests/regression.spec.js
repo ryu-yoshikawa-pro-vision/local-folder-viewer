@@ -2,8 +2,18 @@ import { test, expect } from '@playwright/test';
 import { readFileSync, writeFileSync } from 'node:fs';
 
 const cases = JSON.parse(readFileSync(new URL('./case-names.json', import.meta.url), 'utf8'));
+const performanceCases = new Set([
+  'large_workspace_tree',
+  'performance_profile',
+  'full_csv_performance',
+  'memory_lifecycle',
+  'nested_tree_expansion_yields',
+  'aggregate_preview_performance',
+  'replacement_performance',
+]);
 for (const name of cases) {
-  test(name, async ({ page }, testInfo) => {
+  const details = performanceCases.has(name) ? { tag: '@performance' } : {};
+  test(name, details, async ({ page }, testInfo) => {
     const strict = testInfo.config.workers === 1;
     if (['memory_lifecycle', 'replacement_performance', 'replacement_near_tab_budget'].includes(name))
       test.setTimeout(120000);

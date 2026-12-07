@@ -107,6 +107,9 @@ LinuxのCIでは `npx playwright install --with-deps chromium` を使用する�
 | `npm run audit:runtime` | 実行時依存関係の監査 |
 | `npm run verify` | lint、整形確認、型検査、正式ビルド、全テスト |
 
+
+CIでは静的チェック（監査・lint・整形確認・型検査）、単体テスト、E2E、性能テストを独立したジョブで並列実行する。E2Eジョブでは `@performance` のケースを除外し、性能ジョブで実行する。必須check `verify` は4ジョブの合格を確認する。
+
 構成・制約は [docs/architecture.md](docs/architecture.md)、実機検証は [tests/manual-validation.md](tests/manual-validation.md) を参照。正式ビルドは `dist/index.html` と同一内容の `dist/local-folder-viewer.html`、ライセンス情報を生成する。`dist/` やテスト専用ビルドはGit管理しない。
 
 
