@@ -194,6 +194,11 @@ export function showReplacementReview(target, actions, initialFile) {
     const current = new IntersectionObserver(
       (entries) => {
         if (observer !== current || reading.signal.aborted || !dialog.open) return;
+        const anchor = sections[visiblePage()];
+        const viewportTop = output.getBoundingClientRect().top + output.clientTop;
+        const offset = viewportTop - anchor.getBoundingClientRect().top;
+        const atEnd =
+          output.scrollTop > 0 && output.scrollHeight - output.clientHeight - output.scrollTop <= 1;
         const highlightUntil = performance.now() + 8;
         for (const entry of entries) {
           const section = sections[Number(entry.target.getAttribute('data-page'))];
@@ -203,6 +208,13 @@ export function showReplacementReview(target, actions, initialFile) {
             section.replaceChildren();
             section.setAttribute('aria-hidden', 'true');
           }
+        }
+        // Keep the end reachable as estimates grow, or preserve the visible page and offset.
+        if (atEnd) output.scrollTop = output.scrollHeight;
+        else {
+          const rect = anchor.getBoundingClientRect();
+          const retainedOffset = Math.min(offset, Math.max(0, rect.height - 1));
+          output.scrollTop += rect.top - viewportTop + retainedOffset;
         }
       },
       { root: output, rootMargin: '400px 0px' },
@@ -215,6 +227,7 @@ export function showReplacementReview(target, actions, initialFile) {
     if (!candidate?.diff.pages.length) return;
     get('position').textContent = page + 1 + ' / ' + pageCount();
     output.classList.toggle('replacement-unified', unified.checked);
+    output.classList.toggle('replacement-scroll', mode.value === 'scroll');
     output.scrollTop = 0;
     if (mode.value === 'scroll') renderScroll();
     else output.append(renderRows(page));

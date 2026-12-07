@@ -585,6 +585,50 @@ const regressionCases = {
     await t.until(() => !dialog.open && !document.getElementById('replacement-target').textContent);
     t.assert(t.text(file.state.bytes) === candidate && !output.childNodes.length, 'scroll save or cleanup');
   },
+  replacement_review_scroll_long_lines: async () => {
+    const old = ('a'.repeat(3000) + '\n').repeat(24) + 'old-end\n';
+    const candidate = ('b'.repeat(3000) + '\n').repeat(24) + 'new-end\n';
+    await t.ws([t.entry('a.txt', old)]);
+    const dialog = document.getElementById('replacement-dialog');
+    const mode = document.getElementById('replacement-mode');
+    const output = document.getElementById('replacement-output');
+    const approve = document.getElementById('replacement-approved');
+    const unified = document.getElementById('replacement-unified');
+    openReplacementReview(getActiveTab(), new File([candidate], 'a.txt'));
+    await t.until(() => !approve.disabled);
+    document.querySelector('#replacement-settings summary').click();
+    for (const useUnified of [false, true]) {
+      if (unified.checked !== useUnified) unified.click();
+      mode.value = 'scroll';
+      mode.dispatchEvent(new Event('change'));
+      // Jump to the end before the estimated height of the last page is measured.
+      output.scrollTop = output.scrollHeight;
+      await t.until(() => output.textContent.includes('new-end'));
+      // Allow subsequent observer batches to mount or release surrounding pages.
+      for (let i = 0; i < 4; i++) await new Promise((resolve) => requestAnimationFrame(resolve));
+      const last = [...output.querySelectorAll('.replacement-cell code')].find((code) =>
+        code.textContent.includes('new-end'),
+      );
+      t.assert(last, 'last changed line missing');
+      const line = last.getBoundingClientRect();
+      const viewport = output.getBoundingClientRect();
+      const top = viewport.top + output.clientTop;
+      t.assert(line.top >= top - 1 && line.bottom <= top + output.clientHeight + 1, 'last line not visible');
+      t.assert(output.scrollHeight - output.clientHeight - output.scrollTop <= 1, 'scroll end not retained');
+      const middle = output.children[Math.floor(output.children.length / 2)];
+      output.scrollTop += middle.getBoundingClientRect().top - top + 10;
+      await t.until(() => middle.childElementCount > 0);
+      for (let i = 0; i < 4; i++) await new Promise((resolve) => requestAnimationFrame(resolve));
+      t.assert(Math.abs(middle.getBoundingClientRect().top - top + 10) <= 1, 'scroll anchor moved');
+      mode.value = 'page';
+      mode.dispatchEvent(new Event('change'));
+      document.getElementById('replacement-first').click();
+    }
+    t.assert(getActiveTab().savedText === old, 'scroll changed original');
+    document.getElementById('replacement-cancel').click();
+    await t.until(() => !dialog.open && !document.getElementById('replacement-target').textContent);
+    t.assert(!output.childNodes.length, 'scroll output retained');
+  },
   replacement_review_pending_capacity: async () => {
     const file = t.file('a\n');
     const late = t.gate();
@@ -790,7 +834,10 @@ const regressionCases = {
             output.scrollTop = output.scrollHeight;
             await t.until(() => output.textContent.includes('changed'));
           });
-          t.assert(output.querySelectorAll('.replacement-row').length <= 400, 'full-context scroll DOM budget');
+          t.assert(
+            output.querySelectorAll('.replacement-row').length <= 400,
+            'full-context scroll DOM budget',
+          );
           t.assert(output.querySelectorAll('*').length < 12000, 'full-context total DOM budget');
         }
         console.log(

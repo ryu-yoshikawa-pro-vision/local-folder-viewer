@@ -2069,6 +2069,11 @@ button {
   border-radius: 4px;
 }
 
+/* Scroll mode restores its own anchor when virtual pages change height. */
+#replacement-output.replacement-scroll {
+  overflow-anchor: none;
+}
+
 .replacement-pagination {
   justify-content: center;
   font-size: 13px;
