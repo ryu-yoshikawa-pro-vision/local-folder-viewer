@@ -322,6 +322,9 @@ const regressionCases = {
     );
     t.assert(tab.draftText === 'new\n' && !tab.isDirty, 'state not updated');
     t.assert(tab.renderedWrapEl.textContent.includes('new'), 'preview not updated');
+    const syntax = tab.bodyEl.querySelector('.tab-syntax');
+    t.assert(!syntax.hidden && syntax.dataset.status === 'NOT RUN', 'unsupported evidence not shown');
+    t.assert(syntax.querySelector('.syntax-recheck').disabled, 'unsupported syntax recheck enabled');
   },
   replacement_drop_active_tab: async () => {
     const file = t.file('old\n');

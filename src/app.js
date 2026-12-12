@@ -2580,7 +2580,7 @@ function renderTabSyntax(tab) {
   const busy = tab.isSaving || tab.isReloading || running;
   const recheck = /** @type {HTMLButtonElement} */ (host.querySelector('.syntax-recheck'));
   const copy = /** @type {HTMLButtonElement} */ (host.querySelector('.syntax-inline-copy'));
-  recheck.disabled = Boolean(busy);
+  recheck.disabled = Boolean(busy || !supportsSyntax(tab.ext));
   copy.disabled = Boolean(busy || !record);
   host.dataset.status = running ? 'RUNNING' : record.stale ? 'STALE' : record.result.status;
   host.querySelector('summary').textContent =
