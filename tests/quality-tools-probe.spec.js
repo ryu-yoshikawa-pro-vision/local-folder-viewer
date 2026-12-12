@@ -96,7 +96,10 @@ async function runOfflineProbe(page, testInfo, source) {
   const csp = `default-src 'none'; script-src 'sha256-${hash}'; style-src 'unsafe-inline'; img-src blob:; font-src 'none'; connect-src 'none'; object-src 'none'; frame-src 'none'; base-uri 'none'; form-action 'none'; worker-src 'none'`;
   const path = testInfo.outputPath('quality-probe.html');
   await mkdir(dirname(path), { recursive: true });
-  await writeFile(path, `<!doctype html><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${csp}"><script>${source}</script>`);
+  await writeFile(
+    path,
+    `<!doctype html><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${csp}"><script>${source}</script>`,
+  );
   const outgoing = [];
   const errors = [];
   page.on('pageerror', (error) => errors.push(error.message));
@@ -120,7 +123,9 @@ test('Prettier standalone offline feasibility', async ({ page }, testInfo) => {
   expect(result.value.results.every((item) => item.changed && item.idempotent)).toBe(true);
   expect(result.value.results[0].output).toBe('const x = { a: 1 };\n');
   expect(result.value.largeOutputChars).toBeGreaterThan(0);
-  console.log('QUALITY_PROBE prettier ' + JSON.stringify({ bytes: Buffer.byteLength(source), ...result.value }));
+  console.log(
+    'QUALITY_PROBE prettier ' + JSON.stringify({ bytes: Buffer.byteLength(source), ...result.value }),
+  );
 });
 
 test('ESLint universal browser feasibility', async ({ page }, testInfo) => {
