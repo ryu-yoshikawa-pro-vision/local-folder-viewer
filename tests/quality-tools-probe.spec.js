@@ -254,7 +254,7 @@ test('ESLint process polyfill and prevalidated fixed rules under strict CSP', as
   const plugin = {
     name: 'prevalidated-rule-options-probe',
     setup(build) {
-      build.onResolve({ filter: /\\.\\.\\/shared\\/ajv$/ }, (args) =>
+      build.onResolve({ filter: /shared\/ajv$/ }, (args) =>
         args.importer.endsWith('/eslint/lib/config/config.js')
           ? { path: 'fixed-rule-options', namespace: 'quality-probe' }
           : undefined,
