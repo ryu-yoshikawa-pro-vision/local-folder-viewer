@@ -33,7 +33,7 @@ export async function inspectLint(text, ext, profile, signal) {
   const start = performance.now();
   let result;
   try {
-    const messages = new Linter({ cwd: '/' }).verify(text, lintConfig(profile), { noInlineConfig: true });
+    const messages = new Linter({ cwd: '/' }).verify(text, lintConfig(profile), { allowInlineConfig: false });
     const errors = messages.filter((item) => item.severity === 2).length;
     const warnings = messages.filter((item) => item.severity === 1).length;
     const fatal = messages.some((item) => item.fatal);

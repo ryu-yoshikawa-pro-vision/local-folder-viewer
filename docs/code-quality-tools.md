@@ -68,3 +68,5 @@ CI 48988890680は全必須成功（E2E112件・性能10件）。パス互換層�
 全必須CI成功、E2E113件。process互換層のみではAjvがCSP違反で失敗。Node ESLintが実際に検証した3組を用いた固定ルール方式はCSP・pageerrorなしで診断と修正候補が一致（1,226,896 bytesの試験バンドル）。初期製品実装では固定19ルール・7プロファイル・ES2022を採用し、診断・JSON証跡・未検証設定拒否を確認する。プロジェクト設定、インライン設定、任意プラグインは受け入れない。runtime lockと同梱依存のライセンスを検査する。Lint自動修正・結果保持は後続Phase。
 
 初回製品CI 48991521329: 単体合格、静的検査で整形差分とLint設定型の推論不一致、ビルドはesrecurseの独立LICENSE不在により意図どおり停止。esrecurse 4.3.0は同梱メインソース先頭に完全なBSD-2-Clause文を含むため、その文を配布noticeへ収録する。ライセンス未取得を黙認しない。
+
+CI 48991726243: `LintOptions.allowInlineConfig=false` の正式APIへ修正（固定configのnoInlineConfigも維持）。natural-compare 1.4.0は配布READMEの著作権表示とMIT指定を確認し、同一のMIT本文と正しい著作権者をnoticeに含める。未取得ライセンスはまとめて報告し、ビルド失敗とする。

@@ -76,6 +76,7 @@ if (!testBuild) {
 // Account for every bundled dependency, including ESLint's transitive dependencies.
 const included = new Set(specs.map(([name]) => 'node_modules/' + name));
 const lock = JSON.parse(await read('package-lock.json'));
+const missingLicenses = [];
 for (const input of Object.keys(bundled.metafile.inputs).sort()) {
   const segments = input.split('/');
   const index = segments.lastIndexOf('node_modules');
@@ -98,9 +99,22 @@ for (const input of Object.keys(bundled.metafile.inputs).sort()) {
     if (header?.includes('Redistribution and use') && header.includes('THIS SOFTWARE IS PROVIDED'))
       texts.push(header);
   }
-  if (!texts.length) throw new Error('Bundled dependency license missing: ' + dir);
+  // natural-compare 1.4.0 declares MIT and its copyright in the distributed README.
+  if (!texts.length && pkg.name === 'natural-compare' && pkg.version === '1.4.0') {
+    const readme = await read(dir + '/README.md');
+    const copyright = 'Copyright (c) 2012-2015 Lauri Rooden';
+    if (readme.includes(copyright) && readme.includes('The MIT License') && pkg.license === 'MIT') {
+      const mit = await read('LICENSE');
+      texts.push(mit.replace(/^Copyright[^\n]*$/m, copyright + ' <lauri@rooden.ee>'));
+    }
+  }
+  if (!texts.length) {
+    missingLicenses.push(dir);
+    continue;
+  }
   notices.push(pkg.name + ' ' + pkg.version + ' (' + pkg.license + ')\n' + texts.join('\n\n'));
 }
+if (missingLicenses.length) throw new Error('Bundled dependency license missing: ' + missingLicenses.join(', '));
 const appHtml = addScript(bundled.outputFiles[0].text, 'app.js');
 const css = await read('src/styles.css');
 if (/<\/style/i.test(css)) throw new Error('CSSに閉じタグが含まれています。');

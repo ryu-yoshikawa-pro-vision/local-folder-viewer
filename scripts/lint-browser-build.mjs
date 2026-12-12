@@ -29,7 +29,7 @@ export function lintBrowserBuildOptions(root) {
   try {
     const { Linter } = require('eslint/universal');
     for (const profile of Object.keys(LINT_PROFILES)) {
-      const messages = new Linter({ cwd: '/' }).verify('', lintConfig(profile), { noInlineConfig: true });
+      const messages = new Linter({ cwd: '/' }).verify('', lintConfig(profile), { allowInlineConfig: false });
       if (messages.length) throw new Error('Lint profile validation failed: ' + profile);
     }
   } finally {
