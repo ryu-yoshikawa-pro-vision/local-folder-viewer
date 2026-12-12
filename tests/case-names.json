@@ -1,4 +1,9 @@
 [
+  "lint_fixed_rules",
+  "lint_fix_review_save",
+  "lint_performance",
+  "formatter_review_save",
+  "formatter_performance",
   "replacement_review_save",
   "replacement_drop_active_tab",
   "replacement_review_conflict_and_readonly",

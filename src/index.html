@@ -217,6 +217,20 @@
         <button type="button" id="syntax-close" class="btn-open-folder" autofocus>閉じる</button>
       </div>
     </dialog>
+    <dialog id="lint-dialog" aria-labelledby="lint-title">
+      <h2 id="lint-title">Lint結果</h2>
+      <label>
+        実行環境（ES2022）
+        <select id="lint-profile"></select>
+      </label>
+      <p id="lint-state" role="status"></p>
+      <pre id="lint-report" tabindex="0"></pre>
+      <div class="replacement-controls">
+        <button type="button" id="lint-copy" class="btn-open-folder" disabled>JSONをコピー</button>
+        <button type="button" id="lint-fix" class="btn-open-folder" disabled>修正候補の差分を確認</button>
+        <button type="button" id="lint-close" class="btn-open-folder" autofocus>閉じる</button>
+      </div>
+    </dialog>
     <dialog id="replacement-dialog" aria-labelledby="replacement-title">
       <header class="replacement-header">
         <div class="replacement-toolbar">

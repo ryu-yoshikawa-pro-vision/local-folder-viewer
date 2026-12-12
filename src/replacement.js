@@ -51,7 +51,7 @@ let pendingPreparation = false;
 /**
  * One modal session owns the candidate. The caller owns the target and saving.
  * @param {TabRecord} target
- * @param {{valid: () => boolean, syntaxSettings?: {requested: string, grammar: 'latest' | 2022}, displayPath: string, writable: () => boolean, check: (signal: AbortSignal) => Promise<boolean>, reload: () => Promise<TabRecord | null | undefined>, save: (candidate: Awaited<ReturnType<typeof prepareReplacement>>) => Promise<{ok: boolean, conflict: boolean, message: string}>, copy: (text: string) => Promise<boolean>}} actions
+ * @param {{valid: () => boolean, syntaxSettings?: {requested: string, grammar: 'latest' | 2022}, lintCandidate?: boolean, displayPath: string, writable: () => boolean, check: (signal: AbortSignal) => Promise<boolean>, reload: () => Promise<TabRecord | null | undefined>, save: (candidate: Awaited<ReturnType<typeof prepareReplacement>>) => Promise<{ok: boolean, conflict: boolean, message: string}>, copy: (text: string) => Promise<boolean>}} actions
  * @param {File} [initialFile]
  */
 export function showReplacementReview(target, actions, initialFile) {
@@ -107,8 +107,8 @@ export function showReplacementReview(target, actions, initialFile) {
     const ready = available && Boolean(candidate.diff.pages.length);
     const valid = actions.valid();
     save.disabled = !ready || !valid || stale || !approved.checked || !actions.writable();
-    recompare.disabled = !candidate || busy || loading || !valid || !stale;
-    recompare.hidden = !stale;
+    recompare.disabled = actions.lintCandidate || !candidate || busy || loading || !valid || !stale;
+    recompare.hidden = Boolean(actions.lintCandidate || !stale);
     const warning = get('stale');
     warning.toggleAttribute('hidden', !candidate || (!stale && valid));
     warning.textContent = checkError || '元ファイルが変更されたため、現在の差分では保存できません。';
@@ -130,7 +130,7 @@ export function showReplacementReview(target, actions, initialFile) {
     copy.disabled = review.disabled = !ready;
     unified.disabled = all.disabled = !ready;
     context.disabled = !ready || all.checked;
-    input.disabled = busy || loading;
+    input.disabled = Boolean(actions.lintCandidate || busy || loading);
     cancel.disabled = busy;
   }
   function renderRows(index, highlightUntil = performance.now() + 8) {
@@ -306,7 +306,8 @@ export function showReplacementReview(target, actions, initialFile) {
     warningList.replaceChildren();
     feedback.textContent = '';
     get('position').textContent = '';
-    get('source').textContent = retained ? retained.name : file.name;
+    const source = retained ? retained.name : file.name;
+    get('source').textContent = actions.lintCandidate ? 'Lint修正候補: ' + source : source;
     validationReport.textContent = '';
     status.textContent = '読み込み・検証・差分計算中…';
     sync();
@@ -329,7 +330,11 @@ export function showReplacementReview(target, actions, initialFile) {
         checkError = '対象の状態が変更されました。';
       }
       if (stale)
-        feedback.textContent = checkError || '外部変更を検出しました。再読み込みして再比較してください。';
+        feedback.textContent =
+          checkError ||
+          (actions.lintCandidate
+            ? '外部変更を検出しました。閉じて再読み込みし、Lint修正候補を再生成してください。'
+            : '外部変更を検出しました。再読み込みして再比較してください。');
       showCandidate();
     } catch (error) {
       if (reading.signal.aborted || !dialog.open) return;
@@ -369,7 +374,9 @@ export function showReplacementReview(target, actions, initialFile) {
   get('access').textContent = actions.writable()
     ? '上書き保存可能（保存時に権限を確認）'
     : '読み取り専用：別名でダウンロードできます。';
-  status.textContent = '修正後のファイル全文を選択、またはドロップしてください。';
+  status.textContent = actions.lintCandidate
+    ? 'Lintの修正候補を生成しました。変更内容を確認してください。'
+    : '修正後のファイル全文を選択、またはドロップしてください。';
   get('settings').removeAttribute('open');
   get('evidence').removeAttribute('open');
   mode.value = 'page';
@@ -382,13 +389,13 @@ export function showReplacementReview(target, actions, initialFile) {
   on(input, 'change', () => {
     const file = input.files?.[0];
     input.value = '';
-    load(file);
+    if (!actions.lintCandidate) load(file);
   });
   for (const type of ['dragenter', 'dragover', 'dragleave', 'drop']) {
     on(dialog, type, (event) => {
       event.preventDefault();
       event.stopPropagation();
-      if (type === 'drop' && !busy && !loading) {
+      if (type === 'drop' && !actions.lintCandidate && !busy && !loading) {
         const files = event.dataTransfer?.files;
         if (files?.length === 1) load(files[0]);
         else feedback.textContent = 'ファイルを1つ選択してください。';
@@ -465,7 +472,11 @@ export function showReplacementReview(target, actions, initialFile) {
         if (result.conflict) {
           stale = true;
           checkError = '';
-          feedback.textContent = result.message + ' 候補は保持しています。再読み込みして再比較してください。';
+          feedback.textContent =
+            result.message +
+            (actions.lintCandidate
+              ? ' 閉じて再読み込みし、Lint修正候補を再生成してください。'
+              : ' 候補は保持しています。再読み込みして再比較してください。');
         } else {
           await checkBaseline();
           feedback.textContent = result.message + ' 候補は保持しています。';

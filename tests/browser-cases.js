@@ -1,4 +1,5 @@
 import { parseDelimitedTable } from './delimited.js';
+import { Linter as BrowserLinter } from 'eslint/universal';
 import { replacementPatch } from './diff.js';
 import { prepareReplacement } from './replacement-validation.js';
 import { MAX_TABLE_CELLS, MAX_PREVIEW_ELEMENTS } from './constants.js';
@@ -375,6 +376,238 @@ const regressionCases = {
     } finally {
       observer.disconnect();
     }
+  },
+  formatter_performance: async () => {
+    const input = 'const values=[' + '1,'.repeat(30000) + '];';
+    const tasks = [];
+    const observer = new PerformanceObserver((list) =>
+      tasks.push(...list.getEntries().map((entry) => entry.duration)),
+    );
+    observer.observe({ entryTypes: ['longtask'] });
+    try {
+      const started = performance.now();
+      const output = await formatSource(input, 'js');
+      const elapsed = Math.round(performance.now() - started);
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      t.assert(output !== input && output.startsWith('const values = ['), 'formatter output invalid');
+      t.assert((await inspectSyntax(output, 'js')).status === 'PASS', 'formatted large JS invalid');
+      t.assert(elapsed < 1000, 'formatter exceeds initial wall-time regression budget');
+      console.log(
+        'LFV_PERF formatter chars=' + input.length + ' ms=' + elapsed + ' longtasks=' + JSON.stringify(tasks),
+      );
+    } finally {
+      observer.disconnect();
+    }
+  },
+  lint_performance: async () => {
+    const input = 'let x=0;\n' + 'x++;\n'.repeat(10000) + 'void x;\n';
+    const tasks = [];
+    const observer = new PerformanceObserver((list) =>
+      tasks.push(...list.getEntries().map((entry) => entry.duration)),
+    );
+    observer.observe({ entryTypes: ['longtask'] });
+    try {
+      const start = performance.now();
+      const result = await inspectLint(input, 'js', 'script');
+      const elapsed = Math.round(performance.now() - start);
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      t.assert(result.status === 'PASS' && result.contentHash?.length === 64, 'large lint result invalid');
+      t.assert(elapsed < 2000, 'lint exceeds initial wall-time regression budget');
+      console.log(
+        'LFV_PERF lint chars=' + input.length + ' ms=' + elapsed + ' longtasks=' + JSON.stringify(tasks),
+      );
+    } finally {
+      observer.disconnect();
+    }
+  },
+  lint_fixed_rules: async () => {
+    await t.ws([
+      t.entry('a.js', 'let x=missing;'),
+      t.entry('a.gs', 'Logger.log(SpreadsheetApp.getActive());'),
+    ]);
+    await openFile('a.js');
+    const tab = getActiveTab();
+    const dialog = document.getElementById('lint-dialog');
+    const state = document.getElementById('lint-state');
+    const report = document.getElementById('lint-report');
+    tab.headerEl.querySelector('[aria-label="Lint"]').click();
+    await t.until(() => state.textContent === 'FAIL');
+    t.assert(
+      report.textContent.includes('no-undef') && report.textContent.includes('prefer-const'),
+      'lint diagnosis missing',
+    );
+    document.getElementById('lint-close').click();
+    t.assert(!dialog.open && !lintSession, 'lint session retained');
+    const panel = tab.bodyEl.querySelector('.tab-lint');
+    t.assert(!panel.hidden && panel.dataset.status === 'FAIL', 'lint evidence not retained');
+    const evidence = tabQualityEvidence(tab);
+    t.assert(evidence.syntax.currentStatus === 'NOT RUN', 'missing syntax reported as checked');
+    t.assert(evidence.lint.freshness === 'CURRENT', 'lint freshness incorrect');
+    t.assert(evidence.lint.result.contentHash?.length === 64, 'lint hash missing');
+    showSyntaxReview(tab);
+    await t.until(() => document.getElementById('syntax-state').dataset.status === 'PASS');
+    document.getElementById('syntax-close').click();
+    const combined = tabQualityEvidence(tab);
+    t.assert(
+      combined.syntax.result.contentHash === combined.lint.result.contentHash,
+      'snapshot hash mismatch',
+    );
+    const clipboard = Object.getOwnPropertyDescriptor(navigator, 'clipboard');
+    let copied = '';
+    try {
+      Object.defineProperty(navigator, 'clipboard', {
+        configurable: true,
+        value: {
+          writeText: async (value) => {
+            copied = value;
+          },
+        },
+      });
+      panel.open = true;
+      panel.querySelector('.lint-inline-copy').click();
+      await t.until(() => copied && !clipboardBusy);
+      t.assert(copied === JSON.stringify(combined, null, 2), 'combined clipboard evidence mismatch');
+    } finally {
+      if (clipboard) Object.defineProperty(navigator, 'clipboard', clipboard);
+      else delete navigator.clipboard;
+    }
+    showLintReview(tab);
+    const profile = document.getElementById('lint-profile');
+    profile.value = 'module';
+    profile.dispatchEvent(new Event('change'));
+    document.getElementById('lint-close').click();
+    t.assert(panel.dataset.status === 'STALE', 'cancelled environment change kept a current result');
+    showLintReview(tab);
+    t.assert(profile.value === 'module', 'selected environment was not retained');
+    await t.until(() => state.dataset.status === 'FAIL');
+    document.getElementById('lint-close').click();
+    t.assert(lintRecords.get(tab).result.profile === 'module', 'new environment result missing');
+    t.edit(tab, 'const x = 1;');
+    t.assert(panel.dataset.status === 'STALE', 'lint result not invalidated');
+    t.assert(tabQualityEvidence(tab).lint.currentStatus === 'NOT RUN', 'stale lint reported as current');
+    await openFile('a.gs');
+    showLintReview(getActiveTab());
+    await t.until(() => state.textContent === 'PASS');
+    document.getElementById('lint-close').click();
+    t.assert(lintRecords.get(getActiveTab()).result.profile === 'gas', 'profile leaked across tabs');
+    t.assert(lintRecords.get(tab).stale, 'other tab changed retained evidence');
+    const gas = getActiveTab();
+    await closeTab(gas.id);
+    t.assert(
+      gas.disposed && !lintRecords.has(gas) && !lintSettings.has(gas),
+      'closed tab retained lint state',
+    );
+    const blocked = await inspectLint('/* eslint-disable no-undef */\nmissing;', 'js', 'script');
+    t.assert(blocked.status === 'FAIL', 'inline config bypass');
+    let rejected = false;
+    try {
+      new BrowserLinter({ cwd: '/' }).verify('x == 1;', {
+        rules: { eqeqeq: ['error', 'smart'] },
+      });
+    } catch (error) {
+      rejected = error.message.includes('Unvalidated ESLint rule options');
+    }
+    t.assert(rejected, 'unvalidated rule options accepted');
+  },
+  lint_fix_review_save: async () => {
+    const original = 'let x = 1;\nvar y = x;\n';
+    const expected = 'const x = 1;\nvar y = x;\n';
+    const file = t.file(new Uint8Array([239, 187, 191, ...t.bytes(original.replace(/\n/g, '\r\n'))]), {
+      name: 'a.js',
+    });
+    await t.ws([file.entry], { writable: true });
+    const tab = getActiveTab();
+    const lintDialog = document.getElementById('lint-dialog');
+    const fix = document.getElementById('lint-fix');
+    const dialog = document.getElementById('replacement-dialog');
+    const approve = document.getElementById('replacement-approved');
+    const save = document.getElementById('replacement-save');
+    const close = async () => {
+      document.getElementById('replacement-cancel').click();
+      await t.until(() => !dialog.open && !document.getElementById('replacement-target').textContent);
+    };
+    const load = async () => {
+      showLintReview(tab);
+      await t.until(() => lintDialog.open && !fix.disabled);
+      fix.click();
+      await t.until(() => dialog.open && !approve.disabled);
+    };
+    await load();
+    t.assert(save.disabled && file.state.writes === 0, 'lint candidate saved before approval');
+    t.assert(tab.savedText === original, 'lint candidate changed original');
+    const input = document.getElementById('replacement-input');
+    const dropped = new DataTransfer();
+    dropped.items.add(new File(['const replaced = 1;'], 'a.js'));
+    t.assert(input.disabled, 'generated candidate file picker enabled');
+    dialog.dispatchEvent(new DragEvent('drop', { dataTransfer: dropped, bubbles: true, cancelable: true }));
+    t.assert(
+      !document.getElementById('replacement-output').textContent.includes('replaced'),
+      'generated candidate could be replaced by drop',
+    );
+    await close();
+    await load();
+    approve.click();
+    const originalBytes = file.state.bytes.slice();
+    file.state.bytes = t.bytes('external\n');
+    save.click();
+    const feedback = document.getElementById('replacement-feedback');
+    await t.until(() => feedback.textContent.includes('Lint修正候補を再生成'));
+    const recompare = document.getElementById('replacement-recompare');
+    t.assert(save.disabled && recompare.disabled && recompare.hidden, 'stale generated candidate can save');
+    t.assert(file.state.writes === 0 && t.text(file.state.bytes) === 'external\n', 'conflict overwrote disk');
+    await close();
+    file.state.bytes = originalBytes;
+    await load();
+    approve.click();
+    save.click();
+    await t.until(() => !dialog.open && !document.getElementById('replacement-target').textContent);
+    t.assert(tab.savedText === expected, 'lint candidate not saved');
+    t.assert(
+      bytesEqual(
+        file.state.bytes,
+        new Uint8Array([239, 187, 191, ...t.bytes(expected.replace(/\n/g, '\r\n'))]),
+      ),
+      'lint candidate changed BOM or CRLF',
+    );
+    t.assert(lintRecords.get(tab).stale, 'saved candidate retained old current lint result');
+    t.edit(tab, 'let z = 1;');
+    showLintReview(tab);
+    await t.until(() => document.getElementById('lint-state').dataset.status === 'WARNING');
+    t.assert(fix.disabled, 'dirty lint candidate enabled');
+    document.getElementById('lint-close').click();
+  },
+  formatter_review_save: async () => {
+    const file = t.file(new Uint8Array([239, 187, 191, ...t.bytes('const x={a:1}\r\n')]), {
+      name: 'a.js',
+    });
+    await t.ws([file.entry], { writable: true });
+    const tab = getActiveTab();
+    const dialog = document.getElementById('replacement-dialog');
+    const approve = document.getElementById('replacement-approved');
+    const save = document.getElementById('replacement-save');
+    const load = async () => {
+      tab.headerEl.querySelector('[aria-label="整形"]').click();
+      await t.until(() => dialog.open && !approve.disabled);
+    };
+    await load();
+    t.assert(
+      save.disabled && file.state.writes === 0 && tab.draftText === 'const x={a:1}\n',
+      'premature format',
+    );
+    document.getElementById('replacement-cancel').click();
+    await t.until(() => !dialog.open && !document.getElementById('replacement-target').textContent);
+    t.assert(file.state.writes === 0, 'cancel wrote formatter candidate');
+    await load();
+    approve.click();
+    save.click();
+    await t.until(() => !dialog.open && !document.getElementById('replacement-target').textContent);
+    t.assert(tab.savedText === 'const x = { a: 1 };\n', 'format not saved');
+    t.assert(
+      bytesEqual(file.state.bytes, new Uint8Array([239, 187, 191, ...t.bytes('const x = { a: 1 };\r\n')])),
+      'formatter changed BOM or CRLF',
+    );
+    t.edit(tab, 'const x=2;');
+    t.assert(tab.headerEl.querySelector('[aria-label="整形"]').disabled, 'dirty format enabled');
   },
   replacement_review_save: async () => {
     const file = t.file(new Uint8Array([239, 187, 191, ...t.bytes('old\r\n')]));

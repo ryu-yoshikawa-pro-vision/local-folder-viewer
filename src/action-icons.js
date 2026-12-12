@@ -12,6 +12,8 @@ const actionIconPaths = {
   eye: 'M2 12s4-7 10-7 10 7 10 7-4 7-10 7-10-7-10-7z M15 12a3 3 0 1 1-6 0 3 3 0 0 1 6 0z',
   table: 'M3 4h18v16H3z M3 9h18 M3 14h18 M10 9v11',
   code: 'm8 6-6 6 6 6 M16 6l6 6-6 6 M14 4l-4 16',
+  format: 'M4 5h16M4 10h10M4 15h16M4 20h10',
+  lint: 'M3 6l2 2 4-4 M12 6h9 M3 13l2 2 4-4 M12 13h9 M12 20h9 M5 20h1',
   retry: 'M4 5h16v14H4z M15 9a4 4 0 1 0 0 6 M15 8v3h-3',
   menu: 'M4 6h16M4 12h16M4 18h16',
   close: 'm6 6 12 12M18 6 6 18',

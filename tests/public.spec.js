@@ -81,6 +81,7 @@ test('published bundle and ZIP editing @public', async ({ page }, testInfo) => {
   zip.file('demo/README.md', '# Sample\n\n**bold**\n\n![external](https://example.invalid/x.png)');
   zip.file('demo/data.csv', 'h\n""');
   zip.file('demo/app.js', 'const value = ;');
+  zip.file('demo/format.js', 'const x={a:1}');
   await page.locator('#zip-input').setInputFiles({
     name: 'demo.zip',
     mimeType: 'application/zip',
@@ -92,6 +93,27 @@ test('published bundle and ZIP editing @public', async ({ page }, testInfo) => {
   await expect(
     page.locator('.tab-panel:not(.is-inactive)').getByRole('button', { name: '構文検査', exact: true }),
   ).toBeDisabled();
+  await page.getByRole('button', { name: 'format.js', exact: true }).click();
+  await page
+    .locator('.tab-panel[data-file-path="demo/format.js"]:not(.is-inactive)')
+    .getByRole('button', { name: 'Lint', exact: true })
+    .click();
+  await expect(page.locator('#lint-state')).toHaveText('WARNING');
+  await expect(page.locator('#lint-report')).toContainText('no-unused-vars');
+  await expect(page.locator('#lint-report')).toContainText(/SHA-256.*[a-f0-9]{64}/);
+  await page.locator('#lint-close').click();
+  await page
+    .locator('.tab-panel[data-file-path="demo/format.js"]:not(.is-inactive)')
+    .getByRole('button', { name: '整形', exact: true })
+    .click();
+  await expect(page.locator('#replacement-approved')).toBeEnabled();
+  await expect(page.locator('#replacement-output')).toContainText('const·x·=·{·a:·1·};');
+  await expect(page.locator('#replacement-save')).toBeDisabled();
+  await page.locator('#replacement-approved').check();
+  const formatDownload = page.waitForEvent('download');
+  await page.locator('#replacement-download').click();
+  expect(readFileSync(await (await formatDownload).path(), 'utf8')).toBe('const x = { a: 1 };\n');
+  await page.locator('#replacement-cancel').click();
   await page.getByRole('button', { name: 'app.js', exact: true }).click();
   const jsPanel = page.locator('.tab-panel[data-file-path="demo/app.js"]:not(.is-inactive)');
   const syntaxButton = jsPanel.getByRole('button', { name: '構文検査', exact: true });
@@ -228,6 +250,24 @@ test('published bundle and ZIP editing @public', async ({ page }, testInfo) => {
     buffer: await zip.generateAsync({ type: 'nodebuffer' }),
   });
   await expect(local.locator('.md-body h1')).toHaveText('Sample');
+  await local.getByRole('button', { name: 'format.js', exact: true }).click();
+  await local
+    .locator('.tab-panel[data-file-path="demo/format.js"]:not(.is-inactive)')
+    .getByRole('button', { name: 'Lint', exact: true })
+    .click();
+  await expect(local.locator('#lint-state')).toHaveText('WARNING');
+  await expect(local.locator('#lint-report')).toContainText('no-unused-vars');
+  await local.locator('#lint-close').click();
+  await local
+    .locator('.tab-panel[data-file-path="demo/format.js"]:not(.is-inactive)')
+    .getByRole('button', { name: '整形', exact: true })
+    .click();
+  await expect(local.locator('#replacement-approved')).toBeEnabled();
+  await local.locator('#replacement-approved').check();
+  const offlineFormat = local.waitForEvent('download');
+  await local.locator('#replacement-download').click();
+  expect(readFileSync(await (await offlineFormat).path(), 'utf8')).toBe('const x = { a: 1 };\n');
+  await local.locator('#replacement-cancel').click();
   await local.getByRole('button', { name: 'app.js', exact: true }).click();
   await local
     .locator('.tab-panel[data-file-path="demo/app.js"]:not(.is-inactive)')
