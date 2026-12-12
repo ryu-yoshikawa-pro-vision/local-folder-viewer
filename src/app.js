@@ -64,7 +64,14 @@ import {
 } from './utils.js';
 import { parseFrontmatter } from './parsers.js';
 import { showReplacementReview } from './replacement.js';
-import { formatSyntaxEvidence, inspectSyntax } from './syntax-validation.js';
+import {
+  formatSyntaxEvidence,
+  inspectSyntax,
+  reuseSyntaxMode,
+  supportsSyntax,
+  syntaxEvidence,
+  syntaxOffset,
+} from './syntax-validation.js';
 import { rasterImagePixels } from './image-limits.js';
 import { iconSvg, setActionIcon, setIconTooltip, initActionTooltips } from './action-icons.js';
 
@@ -478,6 +485,12 @@ function editExceedsTabBudget() {
 function revokeTabResources(tab) {
   if (!tab) return;
   tab.disposed = true;
+  if (syntaxSession?.tab === tab) {
+    const dialog = /** @type {HTMLDialogElement} */ (document.getElementById('syntax-dialog'));
+    dialog.close();
+    syntaxSession?.cleanup();
+  }
+  syntaxRecords.delete(tab);
   tab.renderController?.abort();
   tab.reloadController?.abort();
   tab.renderSeq = (tab.renderSeq || 0) + 1;
@@ -1223,6 +1236,7 @@ function setTabPanelFocus(tab, enabled) {
     return;
   }
   setPanelKeyboardFocusEnabled(tab.headerEl, enabled);
+  setPanelKeyboardFocusEnabled(tab.bodyEl.querySelector('.tab-syntax'), enabled);
   setPanelKeyboardFocusEnabled(tab.editorWrapEl, enabled);
   setTabPreviewFocus(tab, enabled && !tab.isEditing);
 }
@@ -2497,69 +2511,192 @@ function downloadDraft(tab) {
   downloadBytes(bytes, tab.canSave ? tab.name : `${tab.name}.utf8.txt`);
 }
 
+// One bounded result per live tab; no source copy, storage or workspace-wide cache.
+const syntaxRecords = new WeakMap();
+let syntaxSession = null;
+let syntaxCopyPending = false;
+
+function syntaxMetadata(tab) {
+  return {
+    file: getFullDisplayPath(tab.path),
+    snapshot: tab.isDirty ? '未保存の下書き' : '読み込み済みの本文',
+    encoding: tab.encoding || '不明',
+    newline: 'LFに正規化',
+    originalBytes: tab.canSave ? '元形式への往復変換可（外部変更未確認）' : '元バイト列との一致は未保証',
+  };
+}
+
+function syntaxReportText(record) {
+  const meta = record.metadata;
+  return [
+    '対象: ' + meta.file,
+    '内容: ' + meta.snapshot,
+    '文字コード: ' + meta.encoding + ' / ' + meta.newline,
+    meta.originalBytes,
+    record.stale ? 'STALE — 過去のスナップショット。再検査してください。' : '対象は開始時のスナップショット。',
+    formatSyntaxEvidence(record.result),
+  ].join('\n');
+}
+
+function renderTabSyntax(tab) {
+  const host = tab.bodyEl.querySelector('.tab-syntax');
+  if (!host) return;
+  const record = syntaxRecords.get(tab);
+  host.hidden = !record;
+  if (!record) return;
+  host.querySelector('summary').textContent =
+    '構文検査: ' + (record.stale ? 'STALE — 再検査が必要' : record.result.status);
+  host.querySelector('pre').textContent = syntaxReportText(record);
+  const jump = /** @type {HTMLButtonElement} */ (host.querySelector('.syntax-jump'));
+  jump.disabled = record.stale || !record.result.line || tab.isSaving || tab.isReloading;
+  setPanelKeyboardFocusEnabled(host, tab.id === activeTabId);
+}
+
+function invalidateTabSyntax(tab) {
+  const record = syntaxRecords.get(tab);
+  if (record && !record.stale) {
+    record.stale = true;
+    record.autoResult = null;
+    renderTabSyntax(tab);
+  }
+  if (syntaxSession?.tab === tab) syntaxSession.abort();
+}
+
+function jumpToSyntax(tab, record) {
+  if (tab.disposed || record.stale || tab.isSaving || tab.isReloading || tab.id !== activeTabId) return;
+  const offset = syntaxOffset(tab.draftText, record.result.line, record.result.column);
+  if (offset === null) return;
+  enterEditMode(tab);
+  tab.textareaEl.focus();
+  tab.textareaEl.setSelectionRange(offset, Math.min(offset + 1, tab.draftText.length));
+  tab.textareaEl.scrollIntoView({ block: 'nearest' });
+  const lineHeight = parseFloat(getComputedStyle(tab.textareaEl).lineHeight);
+  if (Number.isFinite(lineHeight))
+    tab.textareaEl.scrollTop = Math.max(0, (record.result.line - 3) * lineHeight);
+}
+
 function showSyntaxReview(tab) {
   const dialog = /** @type {HTMLDialogElement} */ (document.getElementById('syntax-dialog'));
-  if (document.querySelector('dialog[open]') || tab.disposed || tab.isSaving || tab.isReloading) return;
+  if (document.querySelector('dialog[open]') || tab.disposed || tab.isSaving || tab.isReloading || !supportsSyntax(tab.ext))
+    return;
+  syntaxSession?.cleanup();
   const output = document.getElementById('syntax-report');
   const state = document.getElementById('syntax-state');
   const feedback = document.getElementById('syntax-feedback');
   const copy = /** @type {HTMLButtonElement} */ (document.getElementById('syntax-copy'));
+  const json = /** @type {HTMLButtonElement} */ (document.getElementById('syntax-json'));
+  const jump = /** @type {HTMLButtonElement} */ (document.getElementById('syntax-jump'));
   const mode = /** @type {HTMLSelectElement} */ (document.getElementById('syntax-mode'));
+  const edition = /** @type {HTMLSelectElement} */ (document.getElementById('syntax-edition'));
   const close = document.getElementById('syntax-close');
   const text = tab.draftText;
-  const path = getFullDisplayPath(tab.path);
-  const kind = tab.isDirty ? '未保存の下書き' : '読み込み済みの本文';
+  const metadata = syntaxMetadata(tab);
   const trigger = /** @type {HTMLElement | null} */ (document.activeElement);
-  const session = new AbortController();
-  let generation = 0;
-  const current = (run) => dialog.open && !session.signal.aborted && generation === run;
+  let runController = new AbortController();
+  let record = syntaxRecords.get(tab);
+  const session = {
+    tab,
+    abort: () => {
+      runController.abort();
+      state.textContent = 'STALE — 再検査してください。';
+      state.dataset.status = 'STALE';
+      copy.disabled = json.disabled = jump.disabled = true;
+    },
+    cleanup: () => {
+      runController.abort();
+      if (syntaxSession !== session) return;
+      syntaxSession = null;
+      output.textContent = state.textContent = feedback.textContent = '';
+      copy.onclick = json.onclick = jump.onclick = null;
+      copy.disabled = json.disabled = jump.disabled = true;
+      mode.onchange = edition.onchange = close.onclick = null;
+      dialog.onclose = dialog.oncancel = null;
+      if (trigger?.isConnected) trigger.focus({ preventScroll: true });
+    },
+  };
+  syntaxSession = session;
   mode.value = 'auto';
+  edition.value = 'latest';
   document.getElementById('syntax-mode-label').hidden = tab.ext !== 'js';
+  document.getElementById('syntax-edition-label').hidden = !['js', 'mjs', 'cjs', 'gs'].includes(tab.ext);
   const run = async () => {
-    const id = ++generation;
-    copy.disabled = true;
-    copy.onclick = null;
-    output.textContent = '';
-    feedback.textContent = '';
+    runController.abort();
+    const controller = new AbortController();
+    runController = controller;
+    const current = () => syntaxSession === session && dialog.open && !controller.signal.aborted;
+    const requested = mode.value;
+    const grammar = edition.value === '2022' ? 2022 : 'latest';
+    copy.disabled = json.disabled = jump.disabled = true;
+    copy.onclick = json.onclick = jump.onclick = null;
+    output.textContent = feedback.textContent = '';
     state.textContent = 'RUNNING — 構文検査中…';
     state.dataset.status = 'RUNNING';
     try {
-      const result = await inspectSyntax(text, tab.ext, mode.value, session.signal);
-      if (!current(id)) return;
+      const cached = record && !record.stale && record.grammar === grammar ? record : null;
+      const result =
+        (cached?.requested === requested ? cached.result : null) ||
+        (cached?.autoResult && requested !== 'auto' ? reuseSyntaxMode(cached.autoResult, requested) : null) ||
+        (cached?.autoResult && requested === 'auto' ? cached.autoResult : null) ||
+        (await inspectSyntax(text, tab.ext, requested, controller.signal, grammar));
+      if (!current()) return;
       const stale = tab.disposed || tab.draftText !== text;
-      const report = [
-        '対象: ' + path,
-        '内容: ' + kind,
-        stale ? 'STALE — 対象の状態が変わりました。' : '対象は開始時のスナップショット。',
-        formatSyntaxEvidence(result),
-      ].join('\n');
+      record = {
+        metadata,
+        result,
+        grammar,
+        requested,
+        stale,
+        autoResult: requested === 'auto' ? result : cached?.autoResult || null,
+      };
+      if (!tab.disposed) {
+        syntaxRecords.set(tab, record);
+        renderTabSyntax(tab);
+      }
+      const report = syntaxReportText(record);
       state.textContent = stale ? 'STALE — 再検査してください。' : result.status;
       state.dataset.status = stale ? 'STALE' : result.status;
       output.textContent = report;
-      copy.disabled = false;
-      copy.onclick = async () => {
-        const copied = await copyText(report, null);
-        if (current(id)) feedback.textContent = copied ? 'コピーしました。' : 'コピーできませんでした。';
+      const copyReport = async (value) => {
+        if (syntaxCopyPending || !current()) return;
+        syntaxCopyPending = true;
+        copy.disabled = json.disabled = true;
+        try {
+          const copied = await copyText(value, null);
+          if (current()) feedback.textContent = copied ? 'コピーしました。' : 'コピーできませんでした。';
+        } finally {
+          syntaxCopyPending = false;
+          if (current()) copy.disabled = json.disabled = false;
+          else if (syntaxSession && dialog.open && state.dataset.status !== 'RUNNING' && output.textContent)
+            copy.disabled = json.disabled = false;
+        }
+      };
+      copy.disabled = json.disabled = syntaxCopyPending;
+      copy.onclick = () => copyReport(report);
+      json.onclick = () => copyReport(JSON.stringify({ ...metadata, stale, ...syntaxEvidence(result) }, null, 2));
+      jump.disabled = stale || !result.line;
+      jump.onclick = () => {
+        dialog.close();
+        session.cleanup();
+        jumpToSyntax(tab, record);
       };
     } catch (_) {
-      if (!current(id)) return;
+      if (!current()) return;
       state.textContent = 'ERROR — 検査を完了できませんでした。';
       state.dataset.status = 'ERROR';
     }
   };
-  mode.onchange = run;
-  close.onclick = () => dialog.close();
+  mode.onchange = edition.onchange = run;
+  close.onclick = () => {
+    dialog.close();
+    session.cleanup();
+  };
+  dialog.oncancel = (event) => {
+    event.preventDefault();
+    dialog.close();
+    session.cleanup();
+  };
   dialog.onclose = () => {
-    if (dialog.open) return;
-    session.abort();
-    output.textContent = '';
-    state.textContent = '';
-    feedback.textContent = '';
-    copy.onclick = null;
-    copy.disabled = true;
-    mode.onchange = null;
-    close.onclick = null;
-    if (trigger?.isConnected) trigger.focus({ preventScroll: true });
+    if (!dialog.open) session.cleanup();
   };
   dialog.showModal();
   void run();
@@ -2605,7 +2742,8 @@ function renderEditableTabHeader(tab) {
   validateBtn.type = 'button';
   validateBtn.className = 'btn-action';
   setActionIcon(validateBtn, 'code', '構文検査', '現在のファイルまたは下書きを実行せず検査する');
-  validateBtn.disabled = Boolean(tab.isSaving || tab.isReloading);
+  validateBtn.disabled = Boolean(tab.isSaving || tab.isReloading || !supportsSyntax(tab.ext));
+  if (!supportsSyntax(tab.ext)) setIconTooltip(validateBtn, 'この拡張子の構文検査には未対応です。');
   validateBtn.addEventListener('click', () => showSyntaxReview(tab));
   metaEl.appendChild(validateBtn);
   if (!hasHandle || tab.isDirty) {
@@ -2862,6 +3000,7 @@ function ensureEditorTextareaMounted(tab) {
   const handleEditChange = () => {
     if (tab.draftText === ta.value) return;
     tab.draftText = ta.value;
+    invalidateTabSyntax(tab);
     tab.renderController?.abort();
     tab.editableHeadingCache = null;
     if (tab.id === activeTabId) clearToc();
@@ -2918,6 +3057,7 @@ async function exitEditMode(tab) {
     tab.mirrorTimer = null;
   }
   if (tab.textareaEl) {
+    if (tab.draftText !== tab.textareaEl.value) invalidateTabSyntax(tab);
     tab.draftText = tab.textareaEl.value;
     tab.editableHeadingCache = null;
   }
@@ -2966,6 +3106,7 @@ async function revertTabDraft(tab) {
     clearTimeout(tab.mirrorTimer);
     tab.mirrorTimer = null;
   }
+  invalidateTabSyntax(tab);
   tab.draftText = tab.savedText;
   tab.editableHeadingCache = null;
   tab.isDirty = false;
@@ -3053,8 +3194,8 @@ async function saveTabToDisk(tab, replacementText) {
   const replacing = replacementText !== undefined;
   if (!tab || tab.disposed || !tab.editable || tab.isSaving || (replacing ? tab.isDirty : !tab.isDirty))
     return { ok: false, conflict: false, message: '保存できる状態ではありません。' };
-  if (!replacing && document.querySelector('#replacement-dialog[open]'))
-    return { ok: false, conflict: false, message: '差分確認中です。' };
+  if (!replacing && document.querySelector('dialog[open]'))
+    return { ok: false, conflict: false, message: '確認画面を閉じてから保存してください。' };
   if (tab.isReloading) return failure('再読み込みが完了してから保存してください。');
   const entry = workspaceFiles.get(tab.path);
   if (!entry?.fileHandle || !tab.canSave) {
@@ -3129,6 +3270,7 @@ async function saveTabToDisk(tab, replacementText) {
     if (replacing) {
       clearTimeout(tab.mirrorTimer);
       tab.mirrorTimer = null;
+      invalidateTabSyntax(tab);
       tab.draftText = textToSave;
       tab.editableHeadingCache = null;
       tab.renderController?.abort();
@@ -3136,6 +3278,11 @@ async function saveTabToDisk(tab, replacementText) {
     }
     tab.isDirty = tab.draftText !== textToSave;
     tab.justSaved = !tab.isDirty;
+    const syntax = syntaxRecords.get(tab);
+    if (syntax && !syntax.stale) {
+      syntax.metadata = syntaxMetadata(tab);
+      renderTabSyntax(tab);
+    }
     if (tab.disposed || epoch !== workspaceEpoch) return { ok: true, conflict: false, message: '' };
     hideNotice();
     updateTabSemanticBanner(tab, tab.id === activeTabId);
@@ -3298,7 +3445,22 @@ async function setupEditableTextPanel(tab, entry, bytes) {
   tab.renderedWrapEl = renderedWrapEl;
   tab.editorWrapEl = editorWrapEl;
 
+  const syntaxHost = document.createElement('details');
+  syntaxHost.className = 'tab-syntax';
+  syntaxHost.hidden = true;
+  const summary = document.createElement('summary');
+  const report = document.createElement('pre');
+  const jump = document.createElement('button');
+  jump.type = 'button';
+  jump.className = 'btn-open-folder syntax-jump';
+  jump.textContent = 'エラー箇所へ移動';
+  jump.addEventListener('click', () => {
+    const record = syntaxRecords.get(tab);
+    if (record) jumpToSyntax(tab, record);
+  });
+  syntaxHost.append(summary, report, jump);
   tab.bodyEl.appendChild(headerEl);
+  tab.bodyEl.appendChild(syntaxHost);
   tab.bodyEl.appendChild(renderedWrapEl);
   tab.bodyEl.appendChild(editorWrapEl);
 

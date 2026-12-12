@@ -150,9 +150,10 @@ const regressionCases = {
       await t.until(() => !output.textContent);
       await openFile('b.js');
       showSyntaxReview(getActiveTab());
-      await t.until(() => !copy.disabled);
+      await t.until(() => state.textContent === 'PASS');
+      t.assert(copy.disabled, 'overlapping syntax copies allowed');
       gate.resolve();
-      await new Promise((resolve) => setTimeout(resolve, 0));
+      await t.until(() => !copy.disabled);
       t.assert(!feedback.textContent, 'stale clipboard feedback');
       dialog.close();
       await t.until(() => !output.textContent);
@@ -163,6 +164,15 @@ const regressionCases = {
       if (dialog.open) dialog.close();
     }
     await openFile('a.js');
+    t.assert(tab.bodyEl.querySelector('.tab-syntax summary').textContent.includes('PASS'), 'missing retained result');
+    t.edit(tab, 'const x = ;');
+    t.assert(tab.bodyEl.querySelector('.tab-syntax summary').textContent.includes('STALE'), 'missing stale result');
+    showSyntaxReview(tab);
+    await t.until(() => state.textContent === 'FAIL');
+    document.getElementById('syntax-jump').click();
+    t.assert(tab.textareaEl.selectionStart === 10, 'wrong diagnostic offset');
+    t.edit(tab, 'const x = 1;');
+    await exitEditMode(tab);
     const review = document.getElementById('replacement-dialog');
     const input = document.getElementById('replacement-input');
     const approve = document.getElementById('replacement-approved');
@@ -194,12 +204,13 @@ const regressionCases = {
   },
   syntax_validation_performance: async () => {
     const inputs = [
-      ['mjs', 'const values = [' + '1,'.repeat(100000) + '];'],
-      ['js', 'const values = [' + '1,'.repeat(100000) + ']; @'],
-      ['yaml', 'a: [' + '1,'.repeat(30000) + ']'],
-      ['json', '[' + '1,'.repeat(450000) + '1]'],
-      ['csv', 'a,b\n' + '1,2\n'.repeat(90000)],
-      ['mjs', '('.repeat(20000) + '0' + ')'.repeat(20000)],
+      ['mjs', 'const values = [' + '1,'.repeat(100000) + '];', 'PASS'],
+      ['js', 'const values = [' + '1,'.repeat(100000) + '];', 'PASS'],
+      ['js', 'const values = [' + '1,'.repeat(100000) + ']; @', 'FAIL'],
+      ['yaml', 'a: [' + '1,'.repeat(30000) + ']', 'PASS'],
+      ['json', '[' + '1,'.repeat(450000) + '1]', 'PASS'],
+      ['csv', 'a,b\n' + '1,2\n'.repeat(90000), 'PASS'],
+      ['mjs', '('.repeat(20000) + '0' + ')'.repeat(20000), 'NOT RUN'],
     ];
     const tasks = [];
     const observer = new PerformanceObserver((list) =>
@@ -207,12 +218,11 @@ const regressionCases = {
     );
     observer.observe({ entryTypes: ['longtask'] });
     try {
-      for (const [ext, text] of inputs) {
+      for (const [ext, text, expected] of inputs) {
         const result = await inspectSyntax(text, ext);
         t.assert(result.contentHash?.length === 64, 'missing snapshot hash');
-        t.assert(result.durationMs < 500, 'syntax validation exceeds regression budget');
-        if (text.startsWith('('.repeat(100)))
-          t.assert(result.status === 'NOT RUN', 'parser stack limit misclassified');
+        t.assert(result.durationMs < 250, 'syntax validation exceeds regression budget');
+        t.assert(result.status === expected, 'syntax performance fixture misclassified');
         console.log(
           'LFV_PERF syntax=' +
             ext +
@@ -226,7 +236,7 @@ const regressionCases = {
       }
       await new Promise((resolve) => setTimeout(resolve, 0));
       t.assert(
-        tasks.every((duration) => duration < 500),
+        tasks.every((duration) => duration < 250),
         'syntax long task exceeds regression budget',
       );
       console.log('LFV_PERF syntax-long-tasks=' + JSON.stringify(tasks));

@@ -1,5 +1,5 @@
 import { prepareReplacement, prepareReplacementText } from './replacement-validation.js';
-import { formatSyntaxEvidence, formatSyntaxResult } from './syntax-validation.js';
+import { formatSyntaxEvidence } from './syntax-validation.js';
 import { replacementCharacters, replacementPage, replacementPages, replacementPatch } from './diff.js';
 import { downloadBytes, encodeTextForDisk } from './file-system.js';
 
@@ -265,8 +265,9 @@ export function showReplacementReview(target, actions, initialFile) {
         '。出力形式：' +
         format
       : '変更はありません。';
-    status.textContent += ' / ' + formatSyntaxResult(candidate.validation);
-    validationReport.textContent = formatSyntaxEvidence(candidate.validation);
+    status.textContent += ' / 構文検査: ' + candidate.validation.status;
+    validationReport.textContent =
+      '対象: 取り込み候補 / UTF-8 / LFに正規化\n出力形式: ' + format + '\n' + formatSyntaxEvidence(candidate.validation);
     for (const warning of candidate.warnings) {
       const li = document.createElement('li');
       li.textContent = warning;
@@ -419,6 +420,7 @@ export function showReplacementReview(target, actions, initialFile) {
       '未確認事項は明記し、保存可能・修正必要・判断不能のいずれかを示してください。\n対象: ' +
       actions.displayPath +
       '\n構文検査: ' +
+      '取り込み候補 / UTF-8 / LFに正規化\n' +
       formatSyntaxEvidence(current.validation) +
       '\n警告: ' +
       (current.warnings.join(' / ') || 'なし') +

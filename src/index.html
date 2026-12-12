@@ -200,11 +200,20 @@
           <option value="commonjs">CommonJS</option>
         </select>
       </label>
+      <label id="syntax-edition-label" hidden>
+        JavaScriptの文法
+        <select id="syntax-edition">
+          <option value="latest">搭載パーサーの最新文法</option>
+          <option value="2022">ECMAScript 2022</option>
+        </select>
+      </label>
       <p id="syntax-state" role="status"></p>
       <pre id="syntax-report" tabindex="0"></pre>
       <p id="syntax-feedback" role="status"></p>
       <div class="replacement-controls">
         <button type="button" id="syntax-copy" class="btn-open-folder" disabled>結果をコピー</button>
+        <button type="button" id="syntax-json" class="btn-open-folder" disabled>JSONをコピー</button>
+        <button type="button" id="syntax-jump" class="btn-open-folder" disabled>エラー箇所へ移動</button>
         <button type="button" id="syntax-close" class="btn-open-folder" autofocus>閉じる</button>
       </div>
     </dialog>

@@ -104,7 +104,12 @@ test('published bundle and ZIP editing @public', async ({ page }, testInfo) => {
   await page.locator('#syntax-mode').selectOption('module');
   await expect(page.locator('#syntax-state')).toHaveText('PASS');
   await expect(page.locator('#syntax-report')).toContainText('未保存の下書き');
+  await expect(page.locator('#syntax-report')).toContainText('元の解析結果を再利用');
+  await expect(page.locator('#syntax-json')).toBeEnabled();
   await page.locator('#syntax-close').click();
+  await expect(jsPanel.locator('.tab-syntax summary')).toContainText('PASS');
+  await jsPanel.locator('textarea.editor-textarea').fill('const x = ;');
+  await expect(jsPanel.locator('.tab-syntax summary')).toContainText('STALE');
   await jsPanel.getByRole('button', { name: '破棄', exact: true }).click();
   await page.locator('#btn-confirm-proceed').click();
   await jsPanel.getByRole('button', { name: '閲覧に戻る', exact: true }).click();

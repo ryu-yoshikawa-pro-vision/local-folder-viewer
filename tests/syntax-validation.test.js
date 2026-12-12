@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { inspectSyntax, syntaxContentHash, validateSyntax } from '../src/syntax-validation.js';
+import { inspectSyntax, reuseSyntaxMode, syntaxContentHash, syntaxEvidence, syntaxOffset, validateSyntax } from '../src/syntax-validation.js';
 import { prepareReplacement } from '../src/replacement-validation.js';
 
 test('JavaScript parser validates without executing source and uses explicit grammar', () => {
@@ -19,6 +19,12 @@ test('JavaScript parser validates without executing source and uses explicit gra
   const error = validateSyntax('\nconst x = ;', 'mjs');
   assert.equal(error.line, 2);
   assert.equal(error.column, 11);
+  assert.equal(error.message, 'Unexpected token');
+  const modern = "import config from './config.json' with { type: 'json' };";
+  assert.equal(validateSyntax(modern, 'mjs').status, 'PASS');
+  assert.equal(validateSyntax(modern, 'mjs', 'auto', 2022).status, 'FAIL');
+  const auto = validateSyntax('export const x = 1;', 'js');
+  assert.deepEqual(auto.modes.map((item) => item.status), ['PASS', 'FAIL', 'FAIL']);
   const deep = validateSyntax('('.repeat(20000) + '0' + ')'.repeat(20000), 'mjs');
   assert.equal(deep.status, 'NOT RUN');
   assert.equal(deep.code, 'PARSER_STACK_LIMIT');
@@ -43,6 +49,12 @@ test('JSON, YAML and table checks preserve distinct outcomes', () => {
   assert.equal(validateSyntax('{"a":1,}', 'json').status, 'FAIL');
   assert.equal(validateSyntax('a: 1\na: 2', 'yaml').status, 'FAIL');
   assert.equal(validateSyntax('a: 1', 'yaml').status, 'PASS');
+  assert.equal(validateSyntax('---\na: 1\n---\nb: 2', 'yaml').status, 'PASS');
+  const invalid = validateSyntax('---\na: 1\n---\nb: 2\nb: 3', 'yaml');
+  assert.equal(invalid.status, 'FAIL');
+  assert.equal(invalid.diagnostics[0].document, 2);
+  assert.match(invalid.diagnostics[0].message, /unique/i);
+  assert.equal(validateSyntax('# comment only', 'yaml').status, 'WARNING');
   assert.equal(validateSyntax('', 'yaml').status, 'WARNING');
   assert.equal(validateSyntax('a,b\n1,2', 'csv').status, 'PASS');
   assert.equal(validateSyntax('a,b\n1', 'csv').status, 'WARNING');
@@ -64,6 +76,15 @@ test('snapshot evidence is exact and abort is cooperative', async () => {
   assert.equal(report.contentHash, expected);
   assert.notEqual(await syntaxContentHash(text + ' '), report.contentHash);
   assert.ok(Number.isFinite(report.durationMs));
+  const auto = await inspectSyntax('export const x = 1;', 'js');
+  const derived = reuseSyntaxMode(auto, 'module');
+  assert.equal(derived.status, 'PASS');
+  assert.equal(derived.contentHash, auto.contentHash);
+  assert.equal(derived.reused, true);
+  assert.equal((await inspectSyntax('abc', 'md')).contentHash, null);
+  assert.equal(syntaxOffset('abc\ndef', 2, 2), 5);
+  assert.equal(syntaxOffset('abc', 2, 1), null);
+  assert.equal(syntaxEvidence(await inspectSyntax('SECRET\n1', 'csv')).table, undefined);
   await assert.rejects(inspectSyntax(text, 'mjs', 'auto', AbortSignal.abort()), { name: 'AbortError' });
 });
 

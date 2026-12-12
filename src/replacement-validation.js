@@ -53,13 +53,10 @@ export async function prepareReplacementText(text, name, target, signal = undefi
     await new Promise((resolve) => setTimeout(resolve, 0));
     signal?.throwIfAborted();
     const next = validation.table;
-    if (!next) warnings.push('候補のCSV/TSVを解析できません。' + validation.message);
-    else if (next.ragged || (old && JSON.stringify(old.header) !== JSON.stringify(next.header)))
-      warnings.push('表のヘッダーまたは列構成が変わっています。');
-    if (validation.code === 'EMPTY_INPUT') warnings.push(validation.message);
-  } else if (validation.status !== 'PASS' && validation.check !== '構文検査') {
-    warnings.push(validation.message);
+    if (next && old && JSON.stringify(old.header) !== JSON.stringify(next.header))
+      warnings.push('表のヘッダーが変わっています。');
   }
+  if (['FAIL', 'ERROR', 'WARNING'].includes(validation.status)) warnings.push(validation.message);
   signal?.throwIfAborted();
   const diff = await buildReplacementDiff(target.savedText, text, signal);
   signal?.throwIfAborted();
