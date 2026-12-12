@@ -96,6 +96,14 @@ test('published bundle and ZIP editing @public', async ({ page }, testInfo) => {
   await page.getByRole('button', { name: 'format.js', exact: true }).click();
   await page
     .locator('.tab-panel[data-file-path="demo/format.js"]:not(.is-inactive)')
+    .getByRole('button', { name: 'Lint', exact: true })
+    .click();
+  await expect(page.locator('#lint-state')).toHaveText('WARNING');
+  await expect(page.locator('#lint-report')).toContainText('no-unused-vars');
+  await expect(page.locator('#lint-report')).toContainText(/SHA-256.*[a-f0-9]{64}/);
+  await page.locator('#lint-close').click();
+  await page
+    .locator('.tab-panel[data-file-path="demo/format.js"]:not(.is-inactive)')
     .getByRole('button', { name: '整形', exact: true })
     .click();
   await expect(page.locator('#replacement-approved')).toBeEnabled();
@@ -243,6 +251,13 @@ test('published bundle and ZIP editing @public', async ({ page }, testInfo) => {
   });
   await expect(local.locator('.md-body h1')).toHaveText('Sample');
   await local.getByRole('button', { name: 'format.js', exact: true }).click();
+  await local
+    .locator('.tab-panel[data-file-path="demo/format.js"]:not(.is-inactive)')
+    .getByRole('button', { name: 'Lint', exact: true })
+    .click();
+  await expect(local.locator('#lint-state')).toHaveText('WARNING');
+  await expect(local.locator('#lint-report')).toContainText('no-unused-vars');
+  await local.locator('#lint-close').click();
   await local
     .locator('.tab-panel[data-file-path="demo/format.js"]:not(.is-inactive)')
     .getByRole('button', { name: '整形', exact: true })

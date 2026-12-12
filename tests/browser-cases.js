@@ -399,6 +399,27 @@ const regressionCases = {
       observer.disconnect();
     }
   },
+  lint_performance: async () => {
+    const input = 'let x=0;\n' + 'x++;\n'.repeat(10000) + 'void x;\n';
+    const tasks = [];
+    const observer = new PerformanceObserver((list) =>
+      tasks.push(...list.getEntries().map((entry) => entry.duration)),
+    );
+    observer.observe({ entryTypes: ['longtask'] });
+    try {
+      const start = performance.now();
+      const result = await inspectLint(input, 'js', 'script');
+      const elapsed = Math.round(performance.now() - start);
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      t.assert(result.status === 'PASS' && result.contentHash?.length === 64, 'large lint result invalid');
+      t.assert(elapsed < 2000, 'lint exceeds initial wall-time regression budget');
+      console.log(
+        'LFV_PERF lint chars=' + input.length + ' ms=' + elapsed + ' longtasks=' + JSON.stringify(tasks),
+      );
+    } finally {
+      observer.disconnect();
+    }
+  },
   lint_fixed_rules: async () => {
     await t.ws([
       t.entry('a.js', 'let x=missing;'),

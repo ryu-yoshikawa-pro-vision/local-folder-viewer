@@ -13,6 +13,7 @@ const performanceCases = new Set([
   'syntax_validation_performance',
   'syntax_validation_lifecycle',
   'formatter_performance',
+  'lint_performance',
 ]);
 for (const name of cases) {
   const details = performanceCases.has(name) ? { tag: '@performance' } : {};
@@ -48,6 +49,7 @@ for (const name of cases) {
       'syntax_validation_performance',
       'syntax_validation_lifecycle',
       'formatter_performance',
+      'lint_performance',
     ].includes(name)
       ? await page.context().newCDPSession(page)
       : null;
@@ -86,6 +88,7 @@ for (const name of cases) {
           'syntax_validation_performance',
           'syntax_validation_lifecycle',
           'formatter_performance',
+          'lint_performance',
         ].includes(name) &&
         strict
       ) {

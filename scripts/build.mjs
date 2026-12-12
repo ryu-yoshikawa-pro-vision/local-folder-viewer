@@ -114,7 +114,8 @@ for (const input of Object.keys(bundled.metafile.inputs).sort()) {
   }
   notices.push(pkg.name + ' ' + pkg.version + ' (' + pkg.license + ')\n' + texts.join('\n\n'));
 }
-if (missingLicenses.length) throw new Error('Bundled dependency license missing: ' + missingLicenses.join(', '));
+if (missingLicenses.length)
+  throw new Error('Bundled dependency license missing: ' + missingLicenses.join(', '));
 const appHtml = addScript(bundled.outputFiles[0].text, 'app.js');
 const css = await read('src/styles.css');
 if (/<\/style/i.test(css)) throw new Error('CSSに閉じタグが含まれています。');

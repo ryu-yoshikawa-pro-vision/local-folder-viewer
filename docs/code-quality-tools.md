@@ -70,3 +70,5 @@ CI 48988890680は全必須成功（E2E112件・性能10件）。パス互換層�
 初回製品CI 48991521329: 単体合格、静的検査で整形差分とLint設定型の推論不一致、ビルドはesrecurseの独立LICENSE不在により意図どおり停止。esrecurse 4.3.0は同梱メインソース先頭に完全なBSD-2-Clause文を含むため、その文を配布noticeへ収録する。ライセンス未取得を黙認しない。
 
 CI 48991726243: `LintOptions.allowInlineConfig=false` の正式APIへ修正（固定configのnoInlineConfigも維持）。natural-compare 1.4.0は配布READMEの著作権表示とMIT指定を確認し、同一のMIT本文と正しい著作権者をnoticeに含める。未取得ライセンスはまとめて報告し、ビルド失敗とする。
+
+CI 48991926052: 単体、E2E114件、既存性能10件成功。正式HTML 3,167,423 bytes。静的検査の残る整形差分を修正し、正式版とオフライン実体のLint診断、約50 Ki文字のLint性能（新規暫定壁時計2,000ms）、Long Task・GC後ヒープの3反復測定を追加する。既存性能基準は変更しない。Lintの結果色・遅延closeイベントの処理も既存構文検査と整合させる。

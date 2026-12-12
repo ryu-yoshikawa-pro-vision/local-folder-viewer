@@ -2898,6 +2898,7 @@ function showLintReview(tab) {
       stale = true;
       controller.abort();
       state.textContent = 'STALE — 再検査してください。';
+      state.dataset.status = 'STALE';
       output.textContent = '';
       profile.disabled = copy.disabled = true;
       copy.onclick = null;
@@ -2912,6 +2913,7 @@ function showLintReview(tab) {
       copy.disabled = true;
       profile.replaceChildren();
       state.textContent = output.textContent = '';
+      delete state.dataset.status;
       if (trigger?.isConnected) trigger.focus({ preventScroll: true });
     },
   };
@@ -2923,6 +2925,7 @@ function showLintReview(tab) {
     const signal = controller.signal;
     const current = () => lintSession === session && dialog.open && !signal.aborted && tab.draftText === text;
     state.textContent = 'RUNNING — Lint中…';
+    state.dataset.status = 'RUNNING';
     output.textContent = '';
     copy.disabled = true;
     copy.onclick = null;
@@ -2930,6 +2933,7 @@ function showLintReview(tab) {
       const result = await inspectLint(text, tab.ext, profile.value, signal);
       if (!current()) return;
       state.textContent = result.status;
+      state.dataset.status = result.status;
       output.textContent = [
         '対象: ' + metadata.file,
         '内容: ' + metadata.snapshot,
@@ -2950,12 +2954,17 @@ function showLintReview(tab) {
         }
       };
     } catch (_) {
-      if (current()) state.textContent = 'ERROR — Lintを完了できませんでした。';
+      if (current()) {
+        state.textContent = 'ERROR — Lintを完了できませんでした。';
+        state.dataset.status = 'ERROR';
+      }
     }
   };
   profile.onchange = run;
   close.onclick = session.close;
-  dialog.onclose = session.close;
+  dialog.onclose = () => {
+    if (!dialog.open) session.close();
+  };
   dialog.oncancel = (event) => {
     event.preventDefault();
     session.close();

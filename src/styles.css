@@ -2204,13 +2204,18 @@ button {
 }
 
 #syntax-state[data-status='FAIL'],
-#syntax-state[data-status='ERROR'] {
+#syntax-state[data-status='ERROR'],
+#lint-state[data-status='FAIL'],
+#lint-state[data-status='ERROR'] {
   color: var(--danger);
 }
 
 #syntax-state[data-status='WARNING'],
 #syntax-state[data-status='NOT RUN'],
-#syntax-state[data-status='STALE'] {
+#syntax-state[data-status='STALE'],
+#lint-state[data-status='WARNING'],
+#lint-state[data-status='NOT RUN'],
+#lint-state[data-status='STALE'] {
   color: var(--ink-secondary);
 }
 
