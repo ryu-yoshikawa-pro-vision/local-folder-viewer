@@ -2228,7 +2228,7 @@ button {
   font-size: 12px;
 }
 
-.tab-syntax ,
+.tab-syntax,
 .tab-lint {
   margin-bottom: 12px;
   padding: 8px 12px;
@@ -2237,13 +2237,13 @@ button {
   overflow-wrap: anywhere;
 }
 
-.tab-syntax summary ,
+.tab-syntax summary,
 .tab-lint summary {
   cursor: pointer;
   font-weight: 600;
 }
 
-.tab-syntax pre ,
+.tab-syntax pre,
 .tab-lint pre {
   max-height: 240px;
   overflow: auto;
@@ -2256,14 +2256,14 @@ button {
   max-width: 100%;
 }
 
-.tab-syntax[data-status='PASS'] summary ,
+.tab-syntax[data-status='PASS'] summary,
 .tab-lint[data-status='PASS'] summary {
   color: var(--accent);
 }
 
 .tab-syntax[data-status='FAIL'] summary,
 .tab-lint[data-status='FAIL'] summary,
-.tab-syntax[data-status='ERROR'] summary ,
+.tab-syntax[data-status='ERROR'] summary,
 .tab-lint[data-status='ERROR'] summary {
   color: var(--danger);
 }
@@ -2272,7 +2272,7 @@ button {
 .tab-lint[data-status='STALE'] summary,
 .tab-syntax[data-status='WARNING'] summary,
 .tab-lint[data-status='WARNING'] summary,
-.tab-syntax[data-status='NOT RUN'] summary ,
+.tab-syntax[data-status='NOT RUN'] summary,
 .tab-lint[data-status='NOT RUN'] summary {
   color: var(--ink-secondary);
 }

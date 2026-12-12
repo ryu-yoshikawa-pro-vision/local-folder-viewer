@@ -448,7 +448,40 @@ const regressionCases = {
     await t.until(() => document.getElementById('syntax-state').dataset.status === 'PASS');
     document.getElementById('syntax-close').click();
     const combined = tabQualityEvidence(tab);
-    t.assert(combined.syntax.result.contentHash === combined.lint.result.contentHash, 'snapshot hash mismatch');
+    t.assert(
+      combined.syntax.result.contentHash === combined.lint.result.contentHash,
+      'snapshot hash mismatch',
+    );
+    const clipboard = Object.getOwnPropertyDescriptor(navigator, 'clipboard');
+    let copied = '';
+    try {
+      Object.defineProperty(navigator, 'clipboard', {
+        configurable: true,
+        value: {
+          writeText: async (value) => {
+            copied = value;
+          },
+        },
+      });
+      panel.open = true;
+      panel.querySelector('.lint-inline-copy').click();
+      await t.until(() => copied && !clipboardBusy);
+      t.assert(copied === JSON.stringify(combined, null, 2), 'combined clipboard evidence mismatch');
+    } finally {
+      if (clipboard) Object.defineProperty(navigator, 'clipboard', clipboard);
+      else delete navigator.clipboard;
+    }
+    showLintReview(tab);
+    const profile = document.getElementById('lint-profile');
+    profile.value = 'module';
+    profile.dispatchEvent(new Event('change'));
+    document.getElementById('lint-close').click();
+    t.assert(panel.dataset.status === 'STALE', 'cancelled environment change kept a current result');
+    showLintReview(tab);
+    t.assert(profile.value === 'module', 'selected environment was not retained');
+    await t.until(() => state.dataset.status === 'FAIL');
+    document.getElementById('lint-close').click();
+    t.assert(lintRecords.get(tab).result.profile === 'module', 'new environment result missing');
     t.edit(tab, 'const x = 1;');
     t.assert(panel.dataset.status === 'STALE', 'lint result not invalidated');
     t.assert(tabQualityEvidence(tab).lint.currentStatus === 'NOT RUN', 'stale lint reported as current');
@@ -458,6 +491,9 @@ const regressionCases = {
     document.getElementById('lint-close').click();
     t.assert(lintRecords.get(getActiveTab()).result.profile === 'gas', 'profile leaked across tabs');
     t.assert(lintRecords.get(tab).stale, 'other tab changed retained evidence');
+    const gas = getActiveTab();
+    await closeTab(gas.id);
+    t.assert(gas.disposed && !lintRecords.has(gas) && !lintSettings.has(gas), 'closed tab retained lint state');
     const blocked = await inspectLint('/* eslint-disable no-undef */\nmissing;', 'js', 'script');
     t.assert(blocked.status === 'FAIL', 'inline config bypass');
     let rejected = false;

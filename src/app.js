@@ -2914,7 +2914,8 @@ function renderTabLint(tab) {
   const host = tab.bodyEl.querySelector('.tab-lint');
   if (!host) return;
   const record = lintRecords.get(tab);
-  const running = lintSession?.tab === tab && document.getElementById('lint-state').dataset.status === 'RUNNING';
+  const running =
+    lintSession?.tab === tab && document.getElementById('lint-state').dataset.status === 'RUNNING';
   host.hidden = !record && !running;
   const busy = tab.isSaving || tab.isReloading || running;
   const recheck = /** @type {HTMLButtonElement} */ (host.querySelector('.lint-recheck'));
@@ -3028,7 +3029,11 @@ function showLintReview(tab) {
         copy.disabled = true;
         try {
           await copyText(
-            JSON.stringify({ ...metadata, freshness: 'CURRENT', currentStatus: result.status, result }, null, 2),
+            JSON.stringify(
+              { ...metadata, freshness: 'CURRENT', currentStatus: result.status, result },
+              null,
+              2,
+            ),
             null,
             signal,
           );
