@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { inspectLint, MAX_LINT_CHARS } from '../src/lint-validation.js';
+import { fixLintSource, inspectLint, MAX_LINT_CHARS } from '../src/lint-validation.js';
 
 test('lint profiles distinguish script, modules, Node and GAS globals', async () => {
   assert.equal((await inspectLint('export const x = 1;', 'mjs', 'module')).status, 'PASS');
@@ -26,4 +26,16 @@ test('lint result preserves diagnostics and refuses unsupported input', async ()
   assert.equal(many.diagnosticCount, 220);
   assert.equal(many.diagnostics.length, 200);
   assert.equal(many.status, 'FAIL');
+});
+
+test('lint fixes are restricted to automatic allowed rules and reject invalid inputs', async () => {
+  const source = 'let x = 1; var y = 2; if (typeof x == "number") y++;';
+  const candidate = await fixLintSource(source, 'js', 'script');
+  assert.equal(candidate, 'const x = 1; var y = 2; if (typeof x === "number") y++;');
+  assert.equal(await fixLintSource(candidate, 'js', 'script'), candidate);
+  assert.equal(await fixLintSource('var x = 1;', 'js', 'script'), 'var x = 1;');
+  assert.equal(await fixLintSource('let x = 1; x++;', 'js', 'script'), 'let x = 1; x++;');
+  await assert.rejects(fixLintSource('let = ;', 'js', 'script'), /構文エラー/);
+  await assert.rejects(fixLintSource('let x = 1;', 'gs', 'module'), /未対応/);
+  await assert.rejects(fixLintSource(' '.repeat(MAX_LINT_CHARS + 1), 'js', 'script'), /上限/);
 });

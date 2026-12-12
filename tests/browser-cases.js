@@ -509,6 +509,49 @@ const regressionCases = {
     }
     t.assert(rejected, 'unvalidated rule options accepted');
   },
+  lint_fix_review_save: async () => {
+    const original = 'let x = 1;\nvar y = x;\n';
+    const expected = 'const x = 1;\nvar y = x;\n';
+    const file = t.file(new Uint8Array([239, 187, 191, ...t.bytes(original.replace(/\n/g, '\r\n'))]), {
+      name: 'a.js',
+    });
+    await t.ws([file.entry], { writable: true });
+    const tab = getActiveTab();
+    const lintDialog = document.getElementById('lint-dialog');
+    const fix = document.getElementById('lint-fix');
+    const dialog = document.getElementById('replacement-dialog');
+    const approve = document.getElementById('replacement-approved');
+    const save = document.getElementById('replacement-save');
+    const close = async () => {
+      document.getElementById('replacement-cancel').click();
+      await t.until(() => !dialog.open && !document.getElementById('replacement-target').textContent);
+    };
+    const load = async () => {
+      showLintReview(tab);
+      await t.until(() => lintDialog.open && !fix.disabled);
+      fix.click();
+      await t.until(() => dialog.open && !approve.disabled);
+    };
+    await load();
+    t.assert(save.disabled && file.state.writes === 0, 'lint candidate saved before approval');
+    t.assert(tab.savedText === original, 'lint candidate changed original');
+    await close();
+    await load();
+    approve.click();
+    save.click();
+    await t.until(() => !dialog.open && !document.getElementById('replacement-target').textContent);
+    t.assert(tab.savedText === expected, 'lint candidate not saved');
+    t.assert(
+      bytesEqual(file.state.bytes, new Uint8Array([239, 187, 191, ...t.bytes(expected.replace(/\n/g, '\r\n'))])),
+      'lint candidate changed BOM or CRLF',
+    );
+    t.assert(lintRecords.get(tab).stale, 'saved candidate retained old current lint result');
+    t.edit(tab, 'let z = 1;');
+    showLintReview(tab);
+    await t.until(() => document.getElementById('lint-state').dataset.status === 'WARNING');
+    t.assert(fix.disabled, 'dirty lint candidate enabled');
+    document.getElementById('lint-close').click();
+  },
   formatter_review_save: async () => {
     const file = t.file(new Uint8Array([239, 187, 191, ...t.bytes('const x={a:1}\r\n')]), {
       name: 'a.js',

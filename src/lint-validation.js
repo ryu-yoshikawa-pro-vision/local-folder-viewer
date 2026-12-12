@@ -5,6 +5,8 @@ import { syntaxContentHash } from './syntax-validation.js';
 export { supportsLint, lintProfilesFor, LINT_PROFILES } from './lint-profile.js';
 export const MAX_LINT_CHARS = 64 * 1024;
 const MAX_DIAGNOSTICS = 200;
+const CANDIDATE_RULES = new Set(['prefer-const', 'eqeqeq']);
+const candidateFix = (message) => Boolean(message.fix && CANDIDATE_RULES.has(message.ruleId));
 const scope = '固定ルールによる単一ファイルLint。実行・型・参照・プロジェクト設定・外部変更は未検証。';
 
 /** @param {string} text @param {string} ext @param {string} profile @param {AbortSignal} [signal] */
@@ -44,6 +46,7 @@ export async function inspectLint(text, ext, profile, signal) {
       errors,
       warnings,
       diagnosticCount: messages.length,
+      candidateFixCount: fatal ? 0 : messages.filter(candidateFix).length,
       diagnostics: messages.slice(0, MAX_DIAGNOSTICS).map((item) => ({
         ruleId: item.ruleId,
         severity: item.severity === 2 ? 'error' : 'warning',
@@ -62,6 +65,45 @@ export async function inspectLint(text, ext, profile, signal) {
   const contentHash = await syntaxContentHash(text);
   signal?.throwIfAborted();
   return { ...common, ...result, durationMs, contentHash };
+}
+
+/**
+ * Generate only explicitly allowed ESLint automatic fixes; never suggestions or file writes.
+ * @param {string} text
+ * @param {string} ext
+ * @param {string} profile
+ */
+export async function fixLintSource(text, ext, profile) {
+  if (!lintProfilesFor(ext).includes(profile)) throw new Error('未対応の形式・環境です。');
+  if (text.length > MAX_LINT_CHARS) throw new Error('入力の64 Ki文字上限を超えています。');
+  if (text.startsWith('\ufeff')) throw new Error('先頭のBOMと本文を安全に区別できません。');
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  const linter = new Linter({ cwd: '/' });
+  const config = lintConfig(profile);
+  const options = { allowInlineConfig: false };
+  const before = linter.verify(text, config, options);
+  if (before.some((message) => message.fatal)) throw new Error('構文エラーを先に修正してください。');
+  if (!before.some(candidateFix)) return text;
+  const candidate = linter.verifyAndFix(text, config, { ...options, fix: candidateFix });
+  if (!candidate.fixed || candidate.output === text) return text;
+  if (candidate.output.length > MAX_LINT_CHARS || candidate.output.startsWith('\ufeff'))
+    throw new Error('修正候補の形式またはサイズが上限外です。');
+  const after = linter.verify(candidate.output, config, options);
+  // Reject new diagnostic kinds or increased counts, not merely a lower total.
+  const counts = new Map();
+  for (const message of before) {
+    const key = JSON.stringify([message.ruleId, message.severity, message.fatal]);
+    counts.set(key, (counts.get(key) || 0) + 1);
+  }
+  for (const message of after) {
+    const key = JSON.stringify([message.ruleId, message.severity, message.fatal]);
+    const remaining = (counts.get(key) || 0) - 1;
+    if (message.fatal || remaining < 0) throw new Error('修正後のLint診断が悪化しました。');
+    counts.set(key, remaining);
+  }
+  if (after.filter(candidateFix).length >= before.filter(candidateFix).length)
+    throw new Error('修正後に対象診断が減少しませんでした。');
+  return candidate.output;
 }
 
 export function formatLintEvidence(result) {
@@ -84,6 +126,7 @@ export function formatLintEvidence(result) {
     ...(result.diagnosticCount > MAX_DIAGNOSTICS
       ? ['全' + result.diagnosticCount + '件（先頭' + MAX_DIAGNOSTICS + '件表示）']
       : []),
+    '修正候補の対象診断: ' + (result.candidateFixCount ?? '対象外') + '件（prefer-const / eqeqeq）',
     '検証日時: ' + result.checkedAt,
     '解析時間: ' + (result.durationMs == null ? '取得不可' : result.durationMs + ' ms'),
     'SHA-256 (正規化本文 UTF-8): ' + (result.contentHash || '取得不可・対象外'),

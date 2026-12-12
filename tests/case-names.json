@@ -1,5 +1,6 @@
 [
   "lint_fixed_rules",
+  "lint_fix_review_save",
   "lint_performance",
   "formatter_review_save",
   "formatter_performance",

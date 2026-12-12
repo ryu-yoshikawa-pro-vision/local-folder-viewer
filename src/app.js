@@ -76,6 +76,7 @@ import { rasterImagePixels } from './image-limits.js';
 import { formatSource, supportsFormat, MAX_FORMAT_CHARS } from './formatter.js';
 import {
   inspectLint,
+  fixLintSource,
   formatLintEvidence,
   supportsLint,
   lintProfilesFor,
@@ -2958,6 +2959,7 @@ function showLintReview(tab) {
   const output = document.getElementById('lint-report');
   const copy = /** @type {HTMLButtonElement} */ (document.getElementById('lint-copy'));
   const close = document.getElementById('lint-close');
+  const fix = /** @type {HTMLButtonElement} */ (document.getElementById('lint-fix'));
   const trigger = /** @type {HTMLElement | null} */ (document.activeElement);
   const text = tab.draftText;
   const metadata = syntaxMetadata(tab);
@@ -2979,17 +2981,17 @@ function showLintReview(tab) {
       state.textContent = 'STALE — 再検査してください。';
       state.dataset.status = 'STALE';
       output.textContent = '';
-      profile.disabled = copy.disabled = true;
-      copy.onclick = null;
+      profile.disabled = copy.disabled = fix.disabled = true;
+      copy.onclick = fix.onclick = null;
     },
     close() {
       controller.abort();
       if (lintSession !== session) return;
       lintSession = null;
       if (dialog.open) dialog.close();
-      profile.onchange = copy.onclick = close.onclick = dialog.onclose = dialog.oncancel = null;
+      profile.onchange = copy.onclick = fix.onclick = close.onclick = dialog.onclose = dialog.oncancel = null;
       profile.disabled = false;
-      copy.disabled = true;
+      copy.disabled = fix.disabled = true;
       profile.replaceChildren();
       state.textContent = output.textContent = '';
       delete state.dataset.status;
@@ -3011,8 +3013,8 @@ function showLintReview(tab) {
     state.textContent = 'RUNNING — Lint中…';
     state.dataset.status = 'RUNNING';
     output.textContent = '';
-    copy.disabled = true;
-    copy.onclick = null;
+    copy.disabled = fix.disabled = true;
+    copy.onclick = fix.onclick = null;
     renderTabLint(tab);
     try {
       const result = await inspectLint(text, tab.ext, selected, signal);
@@ -3024,6 +3026,12 @@ function showLintReview(tab) {
       output.textContent = lintReportText(record);
       renderTabLint(tab);
       copy.disabled = false;
+      fix.disabled = Boolean(tab.isDirty || !result.candidateFixCount);
+      fix.onclick = () => {
+        if (!current() || fix.disabled || tab.isDirty) return;
+        session.close();
+        void fixSavedTab(tab, selected);
+      };
       copy.onclick = async () => {
         if (!current()) return;
         copy.disabled = true;
@@ -3584,7 +3592,57 @@ async function formatSavedTab(tab, control) {
   }
 }
 
-function openReplacementReview(tab, initialFile) {
+/** @param {TabRecord} tab @param {string} profile */
+async function fixSavedTab(tab, profile) {
+  if (
+    !tab.editable ||
+    tab.disposed ||
+    tab.isDirty ||
+    tab.isSaving ||
+    tab.isReloading ||
+    tab.id !== activeTabId ||
+    !lintProfilesFor(tab.ext).includes(profile) ||
+    document.querySelector('dialog[open]')
+  )
+    return;
+  if (formatPending) {
+    showNotice('別の変更候補を生成中です。完了後に再試行してください。');
+    return;
+  }
+  const epoch = workspaceEpoch;
+  const text = tab.savedText;
+  const bytes = tab.savedBytes;
+  const settings = getSyntaxSettings(tab);
+  formatPending = true;
+  const current = () =>
+    !tab.disposed &&
+    tab.id === activeTabId &&
+    epoch === workspaceEpoch &&
+    !tab.isDirty &&
+    !tab.isSaving &&
+    !tab.isReloading &&
+    tab.savedText === text &&
+    tab.savedBytes === bytes &&
+    lintSettings.get(tab) === profile &&
+    getSyntaxSettings(tab).requested === settings.requested &&
+    getSyntaxSettings(tab).grammar === settings.grammar &&
+    !document.querySelector('dialog[open]');
+  try {
+    const output = await fixLintSource(text, tab.ext, profile);
+    if (!current()) return;
+    if (output === text) {
+      showNotice('対象の自動修正候補はありません。', true);
+      return;
+    }
+    openReplacementReview(tab, new File([output], tab.name, { type: 'text/plain' }), true);
+  } catch (error) {
+    if (current()) showNotice('Lint修正候補を生成できませんでした: ' + error.message);
+  } finally {
+    formatPending = false;
+  }
+}
+
+function openReplacementReview(tab, initialFile, lintCandidate = false) {
   if (
     !tab?.editable ||
     tab.disposed ||
@@ -3614,6 +3672,7 @@ function openReplacementReview(tab, initialFile) {
     {
       valid,
       syntaxSettings: settings,
+      lintCandidate,
       displayPath: getFullDisplayPath(tab.path),
       writable: () => Boolean(entry?.fileHandle && tab.canSave),
       check: async (signal) => {
