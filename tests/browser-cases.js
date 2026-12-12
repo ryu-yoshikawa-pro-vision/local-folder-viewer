@@ -493,7 +493,10 @@ const regressionCases = {
     t.assert(lintRecords.get(tab).stale, 'other tab changed retained evidence');
     const gas = getActiveTab();
     await closeTab(gas.id);
-    t.assert(gas.disposed && !lintRecords.has(gas) && !lintSettings.has(gas), 'closed tab retained lint state');
+    t.assert(
+      gas.disposed && !lintRecords.has(gas) && !lintSettings.has(gas),
+      'closed tab retained lint state',
+    );
     const blocked = await inspectLint('/* eslint-disable no-undef */\nmissing;', 'js', 'script');
     t.assert(blocked.status === 'FAIL', 'inline config bypass');
     let rejected = false;
