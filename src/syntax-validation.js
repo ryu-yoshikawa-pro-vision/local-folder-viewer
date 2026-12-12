@@ -32,7 +32,12 @@ export function summarizeModes(modes, requested, edition) {
   const incomplete = selected.find((item) => item.status === 'ERROR' || item.status === 'NOT RUN');
   const common = { check: 'JavaScript構文', mode: requested, edition, modes: selected };
   if (!selected.length)
-    return { ...common, status: 'NOT RUN', code: 'MODE_UNAVAILABLE', message: '指定形式の解析結果がありません。' };
+    return {
+      ...common,
+      status: 'NOT RUN',
+      code: 'MODE_UNAVAILABLE',
+      message: '指定形式の解析結果がありません。',
+    };
   if (incomplete) return { ...common, ...incomplete, mode: requested, message: incomplete.message };
   if (!passed.length && failed) return { ...common, ...failed, mode: requested };
   if (passed.length !== selected.length)

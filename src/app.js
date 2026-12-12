@@ -1186,7 +1186,7 @@ function updateTreeDirectory(btn) {
  * =========================================================================
  */
 const FOCUSABLE_SELECTOR =
-  'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), summary, iframe, object, embed, audio[controls], video[controls], [contenteditable]:not([contenteditable="false"]), [tabindex], .csv-table-wrap, .table-wrap, .source-pre, .plain-fallback, .md-body pre';
+  'a[href], button, input:not([disabled]), select:not([disabled]), textarea:not([disabled]), summary, iframe, object, embed, audio[controls], video[controls], [contenteditable]:not([contenteditable="false"]), [tabindex], .csv-table-wrap, .table-wrap, .source-pre, .plain-fallback, .md-body pre';
 
 /**
  * Prevent keyboard Tab focus from entering visually-clipped inactive tabs
@@ -2522,7 +2522,9 @@ function syntaxMetadata(tab) {
     snapshot: tab.isDirty ? '未保存の下書き' : '読み込み済みの本文',
     encoding: tab.encoding || '不明',
     newline: 'LFに正規化',
-    originalBytes: tab.canSave ? '読込時の元形式は往復変換可（外部変更未確認）' : '元バイト列との一致は未保証',
+    originalBytes: tab.canSave
+      ? '読込時の元形式は往復変換可（外部変更未確認）'
+      : '元バイト列との一致は未保証',
   };
 }
 
@@ -3480,6 +3482,7 @@ async function setupEditableTextPanel(tab, entry, bytes) {
   const jump = document.createElement('button');
   jump.type = 'button';
   jump.className = 'btn-open-folder syntax-jump';
+  jump.disabled = true;
   jump.textContent = 'エラー箇所へ移動';
   jump.addEventListener('click', () => {
     const record = syntaxRecords.get(tab);
