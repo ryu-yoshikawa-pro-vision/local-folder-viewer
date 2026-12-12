@@ -29,3 +29,41 @@ test('formatter refuses unsupported, invalid and over-limit input', async () => 
     /構文検査/,
   );
 });
+
+test('more formats preserve YAML values, Markdown breaks and JSX/TS syntax in candidates', async () => {
+  const examples = [
+    [
+      'md',
+      '#  Title\n\nline  \nbreak\n\n```js\nconst  a={x:1}\n```\n',
+      /# Title\n.*line  \nbreak\n.*const  a=\{x:1\}/s,
+    ],
+    [
+      'yaml',
+      'a: [1,2]\n---\ntext: |\n  alpha  \n  beta\n',
+      /a: \[1, 2\]\n---\ntext: \|\n  alpha  \n  beta\n/,
+    ],
+    [
+      'ts',
+      'const a=<number>x;\nconst fn=(a:number)=>a*2',
+      /const a = <number>x;\nconst fn = \(a: number\) => a \* 2;/,
+    ],
+    [
+      'tsx',
+      'const id=<T,>(value:T):T=>value;\nconst t=<div>{id(1)}</div>',
+      /const id = <T,>\(value: T\): T => value;\nconst t = <div>\{id\(1\)\}<\/div>;/,
+    ],
+    ['jsx', 'const element=<div>{x+1}</div>', /const element = <div>\{x \+ 1\}<\/div>;/],
+    ['scss', '$color:red;.a{color:$color}', /\$color: red;\n\.a \{\n  color: \$color;/],
+    ['less', '@color:red;.a{color:@color}', /@color: red;\n\.a \{\n  color: @color;/],
+    ['graphql', 'query{me{id name}}', /query \{\n  me \{\n    id\n    name/],
+  ];
+  for (const [ext, input, expected] of examples) {
+    const output = await formatSource(input, ext);
+    assert.match(output, expected);
+    assert.equal(await formatSource(output, ext), output);
+  }
+  for (const ext of ['markdown', 'yml', 'mts', 'cts', 'gql']) assert.equal(supportsFormat(ext), true);
+  for (const ext of ['mdx', 'csv', 'py']) assert.equal(supportsFormat(ext), false);
+  await assert.rejects(formatSource('const value: = 1;', 'ts'), /Unexpected token/);
+  await assert.rejects(formatSource('key: 1\nkey: 2', 'yaml'), /構文検査/);
+});

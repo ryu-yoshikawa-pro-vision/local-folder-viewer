@@ -49,3 +49,38 @@ test('offline reference review lists missing files without executing or fetching
   expect(network).toEqual([]);
   expect(errors).toEqual([]);
 });
+
+test('offline expanded formatting requires approval and yields exact TSX and Markdown bytes', async ({
+  page,
+  context,
+}) => {
+  await context.setOffline(true);
+  await page.goto(new URL('../dist/local-folder-viewer.html', import.meta.url).href);
+  await openZip(page, {
+    'README.md': '#  Title\n\nline  \nbreak\n',
+    'piece.tsx': 'const atom=<b>{1+2}</b>',
+  });
+  const inspect = async (path, original, expected) => {
+    const panel = page.locator(`.tab-panel:not(.is-inactive)[data-file-path="${path}"]`);
+    await panel.getByRole('button', { name: '整形', exact: true }).click();
+    const review = page.getByRole('dialog', { name: '変更内容の確認' });
+    const approval = review.locator('#replacement-approved');
+    const download = review.getByRole('button', { name: '別名でダウンロード' });
+    await expect(approval).toBeEnabled();
+    await expect(download).toBeDisabled();
+    await expect(review.locator('#replacement-save')).toBeDisabled();
+    await approval.check();
+    const [file] = await Promise.all([page.waitForEvent('download'), download.click()]);
+    const data = await file.createReadStream();
+    const buffers = [];
+    for await (const part of data) buffers.push(part);
+    expect(Buffer.concat(buffers).toString('utf8')).toBe(expected);
+    await review.getByRole('button', { name: 'キャンセル' }).click();
+    const raw = panel.getByRole('button', { name: '編集', exact: true });
+    await raw.click();
+    await expect(panel.locator('textarea.editor-textarea')).toHaveValue(original);
+  };
+  await inspect('README.md', '#  Title\n\nline  \nbreak\n', '# Title\n\nline  \nbreak\n');
+  await page.locator('#file-tree').getByRole('button', { name: 'piece.tsx', exact: true }).click();
+  await inspect('piece.tsx', 'const atom=<b>{1+2}</b>', 'const atom = <b>{1 + 2}</b>;\n');
+});

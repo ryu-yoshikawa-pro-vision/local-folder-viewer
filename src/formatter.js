@@ -3,6 +3,9 @@ import * as babel from 'prettier/plugins/babel';
 import * as estree from 'prettier/plugins/estree';
 import * as html from 'prettier/plugins/html';
 import * as postcss from 'prettier/plugins/postcss';
+import * as markdown from 'prettier/plugins/markdown';
+import * as yaml from 'prettier/plugins/yaml';
+import * as graphql from 'prettier/plugins/graphql';
 import { validateSyntax, supportsSyntax } from './syntax-validation.js';
 
 export const MAX_FORMAT_CHARS = 64 * 1024;
@@ -15,6 +18,19 @@ const parsers = new Map([
   ['html', 'html'],
   ['htm', 'html'],
   ['css', 'css'],
+  ['scss', 'scss'],
+  ['less', 'less'],
+  ['jsx', 'babel'],
+  ['ts', 'babel-ts'],
+  ['tsx', 'babel-ts'],
+  ['mts', 'babel-ts'],
+  ['cts', 'babel-ts'],
+  ['md', 'markdown'],
+  ['markdown', 'markdown'],
+  ['yaml', 'yaml'],
+  ['yml', 'yaml'],
+  ['graphql', 'graphql'],
+  ['gql', 'graphql'],
 ]);
 export const supportsFormat = (ext) => parsers.has(ext);
 
@@ -28,6 +44,7 @@ const standard = {
   semi: true,
   embeddedLanguageFormatting: 'off',
   htmlWhitespaceSensitivity: 'strict',
+  proseWrap: 'preserve',
 };
 
 function requireValid(text, ext, settings) {
@@ -52,7 +69,8 @@ export async function formatSource(text, ext, settings = { requested: 'auto', gr
   const output = await prettier.format(text, {
     ...standard,
     parser,
-    plugins: [babel, estree, html, postcss],
+    filepath: `source.${ext}`,
+    plugins: [babel, estree, html, postcss, markdown, yaml, graphql],
   });
   requireValid(output, ext, settings);
   return output;
