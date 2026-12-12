@@ -115,6 +115,15 @@ test('published bundle and ZIP editing @public', async ({ page }, testInfo) => {
   await expect(jsPanel.locator('.tab-syntax summary')).toContainText('PASS');
   await jsPanel.locator('textarea.editor-textarea').fill('const x = ;');
   await expect(jsPanel.locator('.tab-syntax summary')).toContainText('STALE');
+  const longLine = 'const x = ' + ' '.repeat(2000) + ';';
+  const editor = jsPanel.locator('textarea.editor-textarea');
+  await editor.fill(longLine);
+  await syntaxButton.click();
+  await expect(page.locator('#syntax-mode')).toHaveValue('module');
+  await expect(page.locator('#syntax-state')).toHaveText('FAIL');
+  await page.locator('#syntax-jump').click();
+  expect(await editor.evaluate((el) => el.selectionStart)).toBe(longLine.length - 1);
+  expect(await editor.evaluate((el) => el.scrollLeft)).toBeGreaterThan(0);
   await jsPanel.getByRole('button', { name: '破棄', exact: true }).click();
   await page.locator('#btn-confirm-proceed').click();
   await jsPanel.getByRole('button', { name: '閲覧に戻る', exact: true }).click();

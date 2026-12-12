@@ -231,6 +231,13 @@ const regressionCases = {
       'candidate evidence not transferred',
     );
     t.assert(!tab.bodyEl.querySelector('.syntax-jump').disabled, 'jump disabled after save');
+    t.edit(tab, 'const y = ;');
+    showSyntaxReview(tab);
+    await t.until(() => state.textContent === 'FAIL');
+    document.getElementById('syntax-close').click();
+    const saved = await saveTabToDisk(tab);
+    t.assert(saved.ok && !syntaxRecords.get(tab).stale, 'ordinary save lost current evidence');
+    t.assert(!tab.bodyEl.querySelector('.syntax-jump').disabled, 'jump disabled after ordinary save');
     await closeTab(tab.id);
     t.assert(!syntaxRecords.has(tab) && !syntaxSettings.has(tab), 'closed tab retained evidence');
   },

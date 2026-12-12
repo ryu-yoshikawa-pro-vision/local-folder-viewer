@@ -2569,7 +2569,12 @@ function renderTabSyntax(tab) {
   const running =
     syntaxSession?.tab === tab && document.getElementById('syntax-state').dataset.status === 'RUNNING';
   host.hidden = !record && !running;
-  if (!record && !running) return;
+  if (!record && !running) {
+    host.querySelector('summary').textContent = '';
+    host.querySelector('pre').textContent = '';
+    delete host.dataset.status;
+    return;
+  }
   const busy = tab.isSaving || tab.isReloading || running;
   const recheck = /** @type {HTMLButtonElement} */ (host.querySelector('.syntax-recheck'));
   const copy = /** @type {HTMLButtonElement} */ (host.querySelector('.syntax-inline-copy'));

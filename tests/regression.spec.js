@@ -11,6 +11,7 @@ const performanceCases = new Set([
   'aggregate_preview_performance',
   'replacement_performance',
   'syntax_validation_performance',
+  'syntax_validation_lifecycle',
 ]);
 for (const name of cases) {
   const details = performanceCases.has(name) ? { tag: '@performance' } : {};

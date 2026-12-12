@@ -49,6 +49,9 @@ test('unsupported and oversized sources never pass', () => {
   assert.equal(validateSyntax(' '.repeat(256 * 1024 + 1), 'js').status, 'NOT RUN');
   assert.equal(validateSyntax(' '.repeat(65536), 'yaml').status, 'WARNING');
   assert.equal(validateSyntax(' '.repeat(65537), 'yaml').status, 'NOT RUN');
+  for (const n of [1024 * 1024 - 1, 1024 * 1024]) {
+    assert.equal(validateSyntax('0' + ' '.repeat(n - 1), 'json').status, 'PASS');
+  }
   assert.equal(validateSyntax(' '.repeat(1024 * 1024 + 1), 'json').status, 'NOT RUN');
   assert.equal(validateSyntax(' '.repeat(2 * 1024 * 1024 + 1), 'csv').status, 'NOT RUN');
 });
@@ -79,7 +82,9 @@ test('JSON, YAML and table checks preserve distinct outcomes', () => {
   assert.equal(validateSyntax('"a\nb",c\n1,2', 'csv').status, 'PASS');
   assert.equal(validateSyntax('"unclosed', 'csv').status, 'FAIL');
   assert.equal(validateSyntax('a"b', 'csv').column, 2);
+  assert.equal(validateSyntax('x\n'.repeat(100000), 'csv').status, 'PASS');
   assert.equal(validateSyntax('x\n'.repeat(100001), 'csv').status, 'NOT RUN');
+  assert.equal(validateSyntax(','.repeat(999), 'csv').status, 'PASS');
   assert.equal(validateSyntax(','.repeat(1000), 'csv').status, 'NOT RUN');
 });
 
