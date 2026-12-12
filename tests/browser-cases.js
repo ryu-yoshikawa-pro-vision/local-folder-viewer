@@ -283,7 +283,34 @@ const regressionCases = {
     t.assert(saved.ok && !syntaxRecords.get(tab).stale, 'ordinary save lost current evidence');
     t.assert(!tab.bodyEl.querySelector('.syntax-jump').disabled, 'jump disabled after ordinary save');
     await closeTab(tab.id);
-    t.assert(!syntaxRecords.has(tab) && !syntaxSettings.has(tab), 'closed tab retained evidence');
+    t.assert(
+      tab.disposed && !syntaxRecords.has(tab) && !syntaxSettings.has(tab),
+      'closed tab retained evidence',
+    );
+
+    // The clipboard invalidation scenario deliberately leaves b.js dirty.
+    // Exercise the normal discard confirmation before the next GC sample/iteration.
+    const remaining = [...openTabs];
+    t.assert(
+      remaining.length === 1 && remaining[0].path === 'b.js' && remaining[0].isDirty,
+      'expected dirty clipboard test tab',
+    );
+    const closing = closeAllTabs();
+    await t.confirm(true);
+    await closing;
+    t.assert(openTabs.length === 0 && activeTabId === null, 'test tabs were not closed');
+    for (const closed of remaining) {
+      t.assert(
+        closed.disposed && !syntaxRecords.has(closed) && !syntaxSettings.has(closed),
+        'closed tab retained evidence',
+      );
+    }
+    t.assert(!document.querySelector('dialog[open]') && !syntaxSession, 'test dialog/session left open');
+    t.assert(!clipboardBusy && !syntaxCopyPending, 'clipboard operation left pending');
+    t.assert(
+      !pendingConfirmResolver && confirmBarEl.classList.contains('hidden'),
+      'discard confirmation left pending',
+    );
   },
   syntax_validation_encoding: async () => {
     const bom = t.file(new Uint8Array([239, 187, 191, ...t.bytes('const x = 1;\r\n')]), {
