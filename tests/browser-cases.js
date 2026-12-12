@@ -376,6 +376,36 @@ const regressionCases = {
       observer.disconnect();
     }
   },
+  formatter_review_save: async () => {
+    const file = t.file(new Uint8Array([239, 187, 191, ...t.bytes('const x={a:1}\r\n')]), {
+      name: 'a.js',
+    });
+    await t.ws([file.entry], { writable: true });
+    const tab = getActiveTab();
+    const dialog = document.getElementById('replacement-dialog');
+    const approve = document.getElementById('replacement-approved');
+    const save = document.getElementById('replacement-save');
+    const load = async () => {
+      tab.headerEl.querySelector('[aria-label="整形"]').click();
+      await t.until(() => dialog.open && !approve.disabled);
+    };
+    await load();
+    t.assert(save.disabled && file.state.writes === 0 && tab.draftText === 'const x={a:1}\n', 'premature format');
+    document.getElementById('replacement-cancel').click();
+    await t.until(() => !dialog.open && !document.getElementById('replacement-target').textContent);
+    t.assert(file.state.writes === 0, 'cancel wrote formatter candidate');
+    await load();
+    approve.click();
+    save.click();
+    await t.until(() => !dialog.open && !document.getElementById('replacement-target').textContent);
+    t.assert(tab.savedText === 'const x = { a: 1 };\n', 'format not saved');
+    t.assert(
+      bytesEqual(file.state.bytes, new Uint8Array([239, 187, 191, ...t.bytes('const x = { a: 1 };\r\n')])),
+      'formatter changed BOM or CRLF',
+    );
+    t.edit(tab, 'const x=2;');
+    t.assert(tab.headerEl.querySelector('[aria-label="整形"]').disabled, 'dirty format enabled');
+  },
   replacement_review_save: async () => {
     const file = t.file(new Uint8Array([239, 187, 191, ...t.bytes('old\r\n')]));
     await t.ws([file.entry], { writable: true });

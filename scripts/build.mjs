@@ -18,6 +18,7 @@ const specs = [
   ['yaml', null, 'LICENSE'],
   ['acorn', null, 'LICENSE'],
   ['diff', null, 'LICENSE'],
+  ['prettier', null, 'LICENSE'],
 ];
 const scripts = [];
 const notices = [];

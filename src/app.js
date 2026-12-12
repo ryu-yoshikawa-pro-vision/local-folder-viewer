@@ -73,6 +73,7 @@ import {
   syntaxOffset,
 } from './syntax-validation.js';
 import { rasterImagePixels } from './image-limits.js';
+import { formatSource, supportsFormat, MAX_FORMAT_CHARS } from './formatter.js';
 import { iconSvg, setActionIcon, setIconTooltip, initActionTooltips } from './action-icons.js';
 
 /**
@@ -2897,6 +2898,23 @@ function renderEditableTabHeader(tab) {
   if (!supportsSyntax(tab.ext)) setIconTooltip(validateBtn, 'この拡張子の構文検査には未対応です。');
   validateBtn.addEventListener('click', () => showSyntaxReview(tab));
   metaEl.appendChild(validateBtn);
+  const formatBtn = document.createElement('button');
+  formatBtn.type = 'button';
+  formatBtn.className = 'btn-action';
+  const formatReason = !supportsFormat(tab.ext)
+    ? 'この拡張子の整形には未対応です。'
+    : tab.isDirty
+      ? '未保存編集を保存または破棄してから整形してください。'
+      : tab.savedText.length > MAX_FORMAT_CHARS
+        ? '整形入力の64 Ki文字上限を超えています。'
+        : '標準設定で整形し、変更候補の差分を確認する';
+  setActionIcon(formatBtn, 'format', '整形', formatReason);
+  formatBtn.disabled = Boolean(
+    tab.isDirty || tab.isSaving || tab.isReloading || !supportsFormat(tab.ext) ||
+    tab.savedText.length > MAX_FORMAT_CHARS,
+  );
+  formatBtn.addEventListener('click', () => formatSavedTab(tab, formatBtn));
+  metaEl.appendChild(formatBtn);
   if (!hasHandle || tab.isDirty) {
     const downloadBtn = document.createElement('button');
     downloadBtn.type = 'button';
@@ -3289,6 +3307,59 @@ async function revertTabDraft(tab) {
 }
 
 /** @param {TabRecord} tab @param {File} [initialFile] */
+let formatPending = false;
+
+/** @param {TabRecord} tab @param {HTMLButtonElement} [control] */
+async function formatSavedTab(tab, control) {
+  if (
+    !tab?.editable ||
+    tab.disposed ||
+    tab.isDirty ||
+    tab.isSaving ||
+    tab.isReloading ||
+    tab.id !== activeTabId ||
+    !supportsFormat(tab.ext) ||
+    document.querySelector('dialog[open]')
+  )
+    return;
+  if (formatPending) {
+    showNotice('整形処理中です。完了後に再試行してください。');
+    return;
+  }
+  const epoch = workspaceEpoch;
+  const text = tab.savedText;
+  const bytes = tab.savedBytes;
+  const settings = getSyntaxSettings(tab);
+  formatPending = true;
+  if (control) control.disabled = true;
+  const current = () =>
+    !tab.disposed &&
+    tab.id === activeTabId &&
+    epoch === workspaceEpoch &&
+    !tab.isDirty &&
+    !tab.isSaving &&
+    !tab.isReloading &&
+    tab.savedText === text &&
+    tab.savedBytes === bytes &&
+    getSyntaxSettings(tab).requested === settings.requested &&
+    getSyntaxSettings(tab).grammar === settings.grammar &&
+    !document.querySelector('dialog[open]');
+  try {
+    const output = await formatSource(text, tab.ext, settings);
+    if (!current()) return;
+    if (output === text) {
+      showNotice('標準設定で整形済みです。変更はありません。', true);
+      return;
+    }
+    openReplacementReview(tab, new File([output], tab.name, { type: 'text/plain' }));
+  } catch (error) {
+    if (current()) showNotice('整形できませんでした: ' + error.message);
+  } finally {
+    formatPending = false;
+    if (control?.isConnected) control.disabled = false;
+  }
+}
+
 function openReplacementReview(tab, initialFile) {
   if (
     !tab?.editable ||
