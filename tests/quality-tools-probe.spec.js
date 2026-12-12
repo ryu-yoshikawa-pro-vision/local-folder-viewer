@@ -2,7 +2,8 @@ import { test, expect } from '@playwright/test';
 import { build } from 'esbuild';
 import { createHash } from 'node:crypto';
 import { mkdir, writeFile } from 'node:fs/promises';
-import { dirname } from 'node:path';
+import { dirname, resolve } from 'node:path';
+import { createRequire } from 'node:module';
 import { pathToFileURL } from 'node:url';
 
 const prettierSource = `
@@ -62,8 +63,8 @@ function run() {
   };
   const input = 'let unused = 1; Logger.log(missing);';
   const started = performance.now();
-  const messages = linter.verify(input, config);
-  const fixed = linter.verifyAndFix(input, config);
+  const messages = linter.verify(input, config, { noInlineConfig: true });
+  const fixed = linter.verifyAndFix(input, config, { noInlineConfig: true });
   return {
     rules: messages.map((message) => message.ruleId),
     fixed: fixed.fixed,
@@ -77,7 +78,7 @@ globalThis.probe = Promise.resolve().then(run).then(
 );
 `;
 
-async function bundleProbe(source, alias = undefined) {
+async function bundleProbe(source, alias = undefined, extra = {}) {
   const result = await build({
     stdin: { contents: source, resolveDir: process.cwd(), sourcefile: 'quality-probe.js' },
     platform: 'browser',
@@ -88,14 +89,15 @@ async function bundleProbe(source, alias = undefined) {
     write: false,
     logLevel: 'silent',
     alias,
+    ...extra,
   });
   return result.outputFiles[0].text.replace(/<\/script/gi, '<\\/script').replace(/\r\n?/g, '\n');
 }
 
-async function runOfflineProbe(page, testInfo, source) {
+async function runOfflineProbe(page, testInfo, source, name = 'quality-probe') {
   const hash = createHash('sha256').update(source).digest('base64');
   const csp = `default-src 'none'; script-src 'sha256-${hash}'; style-src 'unsafe-inline'; img-src blob:; font-src 'none'; connect-src 'none'; object-src 'none'; frame-src 'none'; base-uri 'none'; form-action 'none'; worker-src 'none'`;
-  const path = testInfo.outputPath('quality-probe.html');
+  const path = testInfo.outputPath(name + '.html');
   await mkdir(dirname(path), { recursive: true });
   await writeFile(
     path,
@@ -181,4 +183,96 @@ test('ESLint path polyfill and strict CSP feasibility', async ({ page }, testInf
       JSON.stringify({ bytes: Buffer.byteLength(source), ...result }),
   );
   if (supported) expect(result.value.output).toContain('const unused');
+});
+
+test('ESLint process polyfill and prevalidated fixed rules under strict CSP', async ({ page }, testInfo) => {
+  const alias = { 'node:path': 'path-browserify' };
+  const inject = [resolve('scripts/eslint-probe-process.mjs')];
+  const raw = await bundleProbe(lintSource, alias, { inject });
+  const ordinary = await runOfflineProbe(page, testInfo, raw);
+  console.log('QUALITY_PROBE eslint-process ' + JSON.stringify(ordinary));
+
+  // Capture the *actual* Node ESLint schema validation of the fixed test profile.
+  // All unknown schemas/options must fail closed; this is not general Ajv replacement.
+  const require = createRequire(import.meta.url);
+  const ajvPath = resolve(dirname(require.resolve('eslint/universal')), 'shared/ajv.js');
+  const createAjv = require(ajvPath);
+  const records = new Map();
+  require.cache[ajvPath].exports = (...args) => {
+    const ajv = createAjv(...args);
+    const compile = ajv.compile.bind(ajv);
+    ajv.compile = (schema) => {
+      const validator = compile(schema);
+      const wrapped = (data) => {
+        const input = JSON.stringify(data);
+        const valid = validator(data);
+        wrapped.errors = validator.errors;
+        if (valid) {
+          const key = JSON.stringify([schema, input]);
+          records.set(key, JSON.stringify(data));
+        }
+        return valid;
+      };
+      return wrapped;
+    };
+    return ajv;
+  };
+  let expected;
+  try {
+    const { Linter } = require('eslint/universal');
+    const linter = new Linter({ cwd: '/' });
+    const config = {
+      languageOptions: { ecmaVersion: 2022, sourceType: 'script', globals: { Logger: 'readonly' } },
+      rules: { 'no-undef': 'error', 'no-unused-vars': 'warn', 'prefer-const': 'warn' },
+    };
+    const input = 'let unused = 1; Logger.log(missing);';
+    const options = { noInlineConfig: true };
+    expected = {
+      rules: linter.verify(input, config, options).map((message) => message.ruleId),
+      ...linter.verifyAndFix(input, config, options),
+    };
+  } finally {
+    require.cache[ajvPath].exports = createAjv;
+  }
+  expect(records.size).toBeGreaterThanOrEqual(3);
+  const adapter = `
+    const records = new Map(${JSON.stringify([...records])});
+    module.exports = () => ({
+      compile(schema) {
+        const validate = (data) => {
+          const key = JSON.stringify([schema, JSON.stringify(data)]);
+          if (!records.has(key)) throw new Error('Unvalidated ESLint rule options');
+          const checked = JSON.parse(records.get(key));
+          data.splice(0, data.length, ...checked);
+          validate.errors = null;
+          return true;
+        };
+        return validate;
+      },
+    });
+  `;
+  const plugin = {
+    name: 'prevalidated-rule-options-probe',
+    setup(build) {
+      build.onResolve({ filter: /\\.\\.\\/shared\\/ajv$/ }, (args) =>
+        args.importer.endsWith('/eslint/lib/config/config.js')
+          ? { path: 'fixed-rule-options', namespace: 'quality-probe' }
+          : undefined,
+      );
+      build.onLoad({ filter: /.*/, namespace: 'quality-probe' }, () => ({
+        contents: adapter,
+        loader: 'js',
+      }));
+    },
+  };
+  const adapted = await bundleProbe(lintSource, alias, { inject, plugins: [plugin] });
+  const result = await runOfflineProbe(page, testInfo, adapted, 'quality-prevalidated');
+  console.log(
+    'QUALITY_PROBE eslint-prevalidated ' +
+      JSON.stringify({ bytes: Buffer.byteLength(adapted), validatedTuples: records.size, ...result }),
+  );
+  if (!result.ok || result.pageErrors.length || result.cspErrors.length) return;
+  expect(result.value.rules).toEqual(expected.rules);
+  expect(result.value.fixed).toBe(expected.fixed);
+  expect(result.value.output).toBe(expected.output);
 });
