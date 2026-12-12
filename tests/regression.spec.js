@@ -12,6 +12,7 @@ const performanceCases = new Set([
   'replacement_performance',
   'syntax_validation_performance',
   'syntax_validation_lifecycle',
+  'formatter_performance',
 ]);
 for (const name of cases) {
   const details = performanceCases.has(name) ? { tag: '@performance' } : {};
@@ -46,6 +47,7 @@ for (const name of cases) {
       'replacement_performance',
       'syntax_validation_performance',
       'syntax_validation_lifecycle',
+      'formatter_performance',
     ].includes(name)
       ? await page.context().newCDPSession(page)
       : null;
@@ -79,9 +81,12 @@ for (const name of cases) {
         expect(values.Nodes - initialNodes).toBeLessThan(500);
       }
       if (
-        ['replacement_performance', 'syntax_validation_performance', 'syntax_validation_lifecycle'].includes(
-          name,
-        ) &&
+        [
+          'replacement_performance',
+          'syntax_validation_performance',
+          'syntax_validation_lifecycle',
+          'formatter_performance',
+        ].includes(name) &&
         strict
       ) {
         if (label === 'after') firstReviewHeap = values.JSHeapUsedSize;

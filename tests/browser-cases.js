@@ -376,6 +376,28 @@ const regressionCases = {
       observer.disconnect();
     }
   },
+  formatter_performance: async () => {
+    const input = 'const values=[' + '1,'.repeat(30000) + '];';
+    const tasks = [];
+    const observer = new PerformanceObserver((list) =>
+      tasks.push(...list.getEntries().map((entry) => entry.duration)),
+    );
+    observer.observe({ entryTypes: ['longtask'] });
+    try {
+      const started = performance.now();
+      const output = await formatSource(input, 'js');
+      const elapsed = Math.round(performance.now() - started);
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      t.assert(output !== input && output.startsWith('const values = ['), 'formatter output invalid');
+      t.assert((await inspectSyntax(output, 'js')).status === 'PASS', 'formatted large JS invalid');
+      t.assert(elapsed < 1000, 'formatter exceeds initial wall-time regression budget');
+      console.log(
+        'LFV_PERF formatter chars=' + input.length + ' ms=' + elapsed + ' longtasks=' + JSON.stringify(tasks),
+      );
+    } finally {
+      observer.disconnect();
+    }
+  },
   formatter_review_save: async () => {
     const file = t.file(new Uint8Array([239, 187, 191, ...t.bytes('const x={a:1}\r\n')]), {
       name: 'a.js',
@@ -390,7 +412,10 @@ const regressionCases = {
       await t.until(() => dialog.open && !approve.disabled);
     };
     await load();
-    t.assert(save.disabled && file.state.writes === 0 && tab.draftText === 'const x={a:1}\n', 'premature format');
+    t.assert(
+      save.disabled && file.state.writes === 0 && tab.draftText === 'const x={a:1}\n',
+      'premature format',
+    );
     document.getElementById('replacement-cancel').click();
     await t.until(() => !dialog.open && !document.getElementById('replacement-target').textContent);
     t.assert(file.state.writes === 0, 'cancel wrote formatter candidate');

@@ -2910,7 +2910,10 @@ function renderEditableTabHeader(tab) {
         : '標準設定で整形し、変更候補の差分を確認する';
   setActionIcon(formatBtn, 'format', '整形', formatReason);
   formatBtn.disabled = Boolean(
-    tab.isDirty || tab.isSaving || tab.isReloading || !supportsFormat(tab.ext) ||
+    tab.isDirty ||
+    tab.isSaving ||
+    tab.isReloading ||
+    !supportsFormat(tab.ext) ||
     tab.savedText.length > MAX_FORMAT_CHARS,
   );
   formatBtn.addEventListener('click', () => formatSavedTab(tab, formatBtn));
@@ -3351,6 +3354,7 @@ async function formatSavedTab(tab, control) {
       showNotice('標準設定で整形済みです。変更はありません。', true);
       return;
     }
+    if (output.startsWith('\ufeff')) throw new Error('先頭のBOMと本文を安全に区別できません。');
     openReplacementReview(tab, new File([output], tab.name, { type: 'text/plain' }));
   } catch (error) {
     if (current()) showNotice('整形できませんでした: ' + error.message);

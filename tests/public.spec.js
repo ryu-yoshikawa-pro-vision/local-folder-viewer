@@ -94,7 +94,10 @@ test('published bundle and ZIP editing @public', async ({ page }, testInfo) => {
     page.locator('.tab-panel:not(.is-inactive)').getByRole('button', { name: '構文検査', exact: true }),
   ).toBeDisabled();
   await page.getByRole('button', { name: 'format.js', exact: true }).click();
-  await page.getByRole('button', { name: '整形', exact: true }).click();
+  await page
+    .locator('.tab-panel[data-file-path="demo/format.js"]:not(.is-inactive)')
+    .getByRole('button', { name: '整形', exact: true })
+    .click();
   await expect(page.locator('#replacement-approved')).toBeEnabled();
   await expect(page.locator('#replacement-output')).toContainText('const·x·=·{·a:·1·};');
   await expect(page.locator('#replacement-save')).toBeDisabled();
@@ -239,6 +242,17 @@ test('published bundle and ZIP editing @public', async ({ page }, testInfo) => {
     buffer: await zip.generateAsync({ type: 'nodebuffer' }),
   });
   await expect(local.locator('.md-body h1')).toHaveText('Sample');
+  await local.getByRole('button', { name: 'format.js', exact: true }).click();
+  await local
+    .locator('.tab-panel[data-file-path="demo/format.js"]:not(.is-inactive)')
+    .getByRole('button', { name: '整形', exact: true })
+    .click();
+  await expect(local.locator('#replacement-approved')).toBeEnabled();
+  await local.locator('#replacement-approved').check();
+  const offlineFormat = local.waitForEvent('download');
+  await local.locator('#replacement-download').click();
+  expect(readFileSync(await (await offlineFormat).path(), 'utf8')).toBe('const x = { a: 1 };\n');
+  await local.locator('#replacement-cancel').click();
   await local.getByRole('button', { name: 'app.js', exact: true }).click();
   await local
     .locator('.tab-panel[data-file-path="demo/app.js"]:not(.is-inactive)')
