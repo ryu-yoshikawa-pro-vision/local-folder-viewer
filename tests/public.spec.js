@@ -90,9 +90,24 @@ test('published bundle and ZIP editing @public', async ({ page }, testInfo) => {
   await expect(refresh).toHaveAttribute('data-tooltip', /ZIPは再選択/);
   await expect(page.locator('.md-body strong')).toHaveText('bold');
   await page.getByRole('button', { name: 'app.js', exact: true }).click();
-  await page.getByRole('button', { name: '構文検査', exact: true }).click();
+  const jsPanel = page.locator('.tab-panel[data-file-path="demo/app.js"]:not(.is-inactive)');
+  const syntaxButton = jsPanel.getByRole('button', { name: '構文検査', exact: true });
+  await syntaxButton.click();
   await expect(page.locator('#syntax-report')).toContainText('FAIL');
-  await page.getByRole('button', { name: '閉じる', exact: true }).last().click();
+  await expect(page.locator('#syntax-report')).toContainText(/SHA-256.*[a-f0-9]{64}/);
+  await page.locator('#syntax-close').click();
+  await expect(syntaxButton).toBeFocused();
+  await jsPanel.getByRole('button', { name: '編集', exact: true }).click();
+  await jsPanel.locator('textarea.editor-textarea').fill('export const value = 1;');
+  await syntaxButton.click();
+  await expect(page.locator('#syntax-state')).toHaveText('WARNING');
+  await page.locator('#syntax-mode').selectOption('module');
+  await expect(page.locator('#syntax-state')).toHaveText('PASS');
+  await expect(page.locator('#syntax-report')).toContainText('未保存の下書き');
+  await page.locator('#syntax-close').click();
+  await jsPanel.getByRole('button', { name: '破棄', exact: true }).click();
+  await page.locator('#btn-confirm-proceed').click();
+  await jsPanel.getByRole('button', { name: '閲覧に戻る', exact: true }).click();
   await expect(page.locator('#syntax-dialog')).toBeHidden();
   await page.getByRole('button', { name: 'data.csv', exact: true }).click();
   await expect(page.locator('.csv-table tbody tr')).toHaveCount(1);
@@ -112,6 +127,8 @@ test('published bundle and ZIP editing @public', async ({ page }, testInfo) => {
     buffer: Buffer.from('h\nreplacement\n'),
   });
   await expect(page.locator('#replacement-output')).toContainText('replacement');
+  await expect(page.locator('#replacement-status')).toContainText('PASS');
+  await expect(page.locator('#replacement-validation')).toContainText(/SHA-256.*[a-f0-9]{64}/);
   const reviewDialog = page.locator('#replacement-dialog');
   const settings = page.locator('#replacement-settings');
   await expect(settings.locator('summary')).toBeVisible();
@@ -264,6 +281,10 @@ test.describe('touch controls', () => {
     await expect(panel.locator('.csv-table')).toBeVisible();
     await expect(page.locator('#sidebar')).not.toHaveClass(/is-open/);
     const header = panel.locator('.file-header');
+    await header.getByRole('button', { name: '構文検査', exact: true }).tap();
+    await expect(page.locator('#syntax-state')).toHaveText('PASS');
+    expect(await page.locator('#syntax-dialog').evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
+    await page.locator('#syntax-close').tap();
     await header.getByRole('button', { name: 'ファイルを取り込む', exact: true }).tap();
     const candidateName = '修正後のファイル'.repeat(8) + '.csv';
     await page.locator('#replacement-input').setInputFiles({

@@ -117,6 +117,31 @@ const t = {
 };
 
 const regressionCases = {
+  syntax_validation_performance: async () => {
+    const inputs = [
+      ['mjs', 'const values = [' + '1,'.repeat(100000) + '];'],
+      ['js', 'const values = [' + '1,'.repeat(100000) + ']; @'],
+      ['yaml', 'a: [' + '1,'.repeat(30000) + ']'],
+      ['json', '[' + '1,'.repeat(450000) + '1]'],
+      ['csv', 'a,b\n' + '1,2\n'.repeat(90000)],
+      ['mjs', '('.repeat(20000) + '0' + ')'.repeat(20000)],
+    ];
+    const tasks = [];
+    const observer = new PerformanceObserver((list) => tasks.push(...list.getEntries().map((entry) => entry.duration)));
+    observer.observe({ entryTypes: ['longtask'] });
+    try {
+      for (const [ext, text] of inputs) {
+        const result = await inspectSyntax(text, ext);
+        t.assert(result.contentHash?.length === 64, 'missing snapshot hash');
+        t.assert(result.durationMs < 2000, 'syntax validation exceeds broad regression budget');
+        console.log('LFV_PERF syntax=' + ext + ' chars=' + text.length + ' ms=' + result.durationMs + ' ' + result.status);
+      }
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      console.log('LFV_PERF syntax-long-tasks=' + JSON.stringify(tasks));
+    } finally {
+      observer.disconnect();
+    }
+  },
   replacement_review_save: async () => {
     const file = t.file(new Uint8Array([239, 187, 191, ...t.bytes('old\r\n')]));
     await t.ws([file.entry], { writable: true });

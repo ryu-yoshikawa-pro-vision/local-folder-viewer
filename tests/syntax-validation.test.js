@@ -1,31 +1,64 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { validateSyntax } from '../src/syntax-validation.js';
+import { createHash } from 'node:crypto';
+import { inspectSyntax, syntaxContentHash, validateSyntax } from '../src/syntax-validation.js';
 import { prepareReplacement } from '../src/replacement-validation.js';
 
-test('JavaScript parser validates without executing source', () => {
+test('JavaScript parser validates without executing source and uses explicit grammar', () => {
   assert.equal(validateSyntax('throw new Error("must not run");', 'js').status, 'PASS');
   assert.equal(validateSyntax('export const value = 1;', 'mjs').status, 'PASS');
-  assert.equal(validateSyntax('const value = ;', 'js').status, 'FAIL');
-  assert.match(validateSyntax('const value = ;', 'js').message, /1:/);
+  assert.equal(validateSyntax('export const value = 1;', 'js').status, 'WARNING');
+  assert.equal(validateSyntax('export const value = 1;', 'js', 'module').status, 'PASS');
+  assert.equal(validateSyntax('export const value = 1;', 'js', 'script').status, 'FAIL');
   assert.equal(validateSyntax('export const value = 1;', 'gs').status, 'FAIL');
   assert.equal(validateSyntax('return 1;', 'cjs').status, 'PASS');
+  assert.equal(validateSyntax('const x = ;', 'js').status, 'FAIL');
+  const error = validateSyntax('\nconst x = ;', 'mjs');
+  assert.equal(error.line, 2);
+  assert.equal(error.column, 11);
 });
 
 test('unsupported and oversized sources never pass', () => {
   assert.equal(validateSyntax('x', 'ts').status, 'NOT RUN');
+  for (const n of [256 * 1024 - 1, 256 * 1024]) {
+    assert.equal(validateSyntax(' '.repeat(n), 'mjs').status, 'PASS');
+  }
   assert.equal(validateSyntax(' '.repeat(256 * 1024 + 1), 'js').status, 'NOT RUN');
+  assert.equal(validateSyntax(' '.repeat(65536), 'yaml').status, 'WARNING');
   assert.equal(validateSyntax(' '.repeat(65537), 'yaml').status, 'NOT RUN');
+  assert.equal(validateSyntax(' '.repeat(1024 * 1024 + 1), 'json').status, 'NOT RUN');
+  assert.equal(validateSyntax(' '.repeat(2 * 1024 * 1024 + 1), 'csv').status, 'NOT RUN');
 });
 
 test('JSON, YAML and table checks preserve distinct outcomes', () => {
   assert.equal(validateSyntax('{"a":1}', 'json').status, 'PASS');
   assert.equal(validateSyntax('{', 'json').status, 'FAIL');
+  assert.equal(validateSyntax('', 'json').status, 'FAIL');
+  assert.equal(validateSyntax('{"a":1,}', 'json').status, 'FAIL');
   assert.equal(validateSyntax('a: 1\na: 2', 'yaml').status, 'FAIL');
   assert.equal(validateSyntax('a: 1', 'yaml').status, 'PASS');
+  assert.equal(validateSyntax('', 'yaml').status, 'WARNING');
   assert.equal(validateSyntax('a,b\n1,2', 'csv').status, 'PASS');
   assert.equal(validateSyntax('a,b\n1', 'csv').status, 'WARNING');
-  assert.equal(validateSyntax('"unclosed', 'csv').status, 'ERROR');
+  assert.equal(validateSyntax('', 'csv').status, 'WARNING');
+  assert.equal(validateSyntax('a\tb\n1\t2', 'tsv').status, 'PASS');
+  assert.equal(validateSyntax('"a\nb",c\n1,2', 'csv').status, 'PASS');
+  assert.equal(validateSyntax('"unclosed', 'csv').status, 'FAIL');
+  assert.equal(validateSyntax('a"b', 'csv').column, 2);
+  assert.equal(validateSyntax('x\n'.repeat(100001), 'csv').status, 'NOT RUN');
+  assert.equal(validateSyntax(','.repeat(1000), 'csv').status, 'NOT RUN');
+});
+
+test('snapshot evidence is exact and abort is cooperative', async () => {
+  const text = '\ufeff日本語\n';
+  const expected = createHash('sha256').update(text, 'utf8').digest('hex');
+  assert.equal(await syntaxContentHash(text), expected);
+  assert.equal(await syntaxContentHash('\ud800'), null);
+  const report = await inspectSyntax(text, 'mjs');
+  assert.equal(report.contentHash, expected);
+  assert.notEqual(await syntaxContentHash(text + ' '), report.contentHash);
+  assert.ok(Number.isFinite(report.durationMs));
+  await assert.rejects(inspectSyntax(text, 'mjs', 'auto', AbortSignal.abort()), { name: 'AbortError' });
 });
 
 test('replacement reports the candidate and uses the target extension', async () => {
@@ -40,6 +73,8 @@ test('replacement reports the candidate and uses the target extension', async ()
   };
   const result = await prepareReplacement(new File(['const x = ;'], 'candidate.txt'), target);
   assert.equal(result.validation.status, 'FAIL');
+  assert.equal(result.validation.code, 'JS_SYNTAX');
   assert.ok(result.warnings.some((warning) => warning.includes('Unexpected token')));
+  assert.equal(result.validation.contentHash, await syntaxContentHash('const x = ;'));
   assert.equal(target.savedText, 'const x = 1;');
 });

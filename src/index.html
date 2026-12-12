@@ -191,13 +191,20 @@
 
     <dialog id="syntax-dialog" aria-labelledby="syntax-title">
       <h2 id="syntax-title">構文検査結果</h2>
-      <pre id="syntax-report"></pre>
+      <label id="syntax-mode-label" hidden>
+        JavaScriptの解析形式
+        <select id="syntax-mode">
+          <option value="auto">自動（module / script）</option>
+          <option value="module">ES Modules</option>
+          <option value="script">通常のスクリプト</option>
+        </select>
+      </label>
+      <p id="syntax-state" role="status"></p>
+      <pre id="syntax-report" tabindex="0"></pre>
       <p id="syntax-feedback" role="status"></p>
       <div class="replacement-controls">
-        <button type="button" id="syntax-copy" class="btn-open-folder">結果をコピー</button>
-        <form method="dialog">
-          <button type="submit" class="btn-open-folder" autofocus>閉じる</button>
-        </form>
+        <button type="button" id="syntax-copy" class="btn-open-folder" disabled>結果をコピー</button>
+        <button type="button" id="syntax-close" class="btn-open-folder" autofocus>閉じる</button>
       </div>
     </dialog>
     <dialog id="replacement-dialog" aria-labelledby="replacement-title">
@@ -224,6 +231,10 @@
         </div>
       </header>
       <p id="replacement-status" role="status"></p>
+      <details>
+        <summary>構文検査の証跡</summary>
+        <pre id="replacement-validation"></pre>
+      </details>
       <ul id="replacement-warnings"></ul>
       <p id="replacement-stale" role="alert" hidden>
         元ファイルが変更されたため、現在の差分では保存できません。
@@ -279,7 +290,7 @@
       <footer class="replacement-footer">
         <label class="replacement-approval">
           <input type="checkbox" id="replacement-approved" />
-          保存先・すべての変更箇所・警告を確認しました。
+          <span id="replacement-approval-label">保存先・すべての変更箇所・警告を確認しました。</span>
         </label>
         <p id="replacement-feedback" role="status"></p>
         <div class="replacement-controls replacement-actions">

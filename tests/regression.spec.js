@@ -10,6 +10,7 @@ const performanceCases = new Set([
   'nested_tree_expansion_yields',
   'aggregate_preview_performance',
   'replacement_performance',
+  'syntax_validation_performance',
 ]);
 for (const name of cases) {
   const details = performanceCases.has(name) ? { tag: '@performance' } : {};
@@ -38,7 +39,7 @@ for (const name of cases) {
     await page.evaluate((enabled) => {
       window.__lfvPerfStrict = enabled;
     }, strict);
-    const cdp = ['performance_profile', 'memory_lifecycle', 'replacement_performance'].includes(name)
+    const cdp = ['performance_profile', 'memory_lifecycle', 'replacement_performance', 'syntax_validation_performance'].includes(name)
       ? await page.context().newCDPSession(page)
       : null;
     let initialNodes;
@@ -70,7 +71,7 @@ for (const name of cases) {
         // GC'd native node count may vary slightly with Chromium internals; catch substantial retained previews.
         expect(values.Nodes - initialNodes).toBeLessThan(500);
       }
-      if (name === 'replacement_performance' && strict) {
+      if (['replacement_performance', 'syntax_validation_performance'].includes(name) && strict) {
         if (label === 'after') firstReviewHeap = values.JSHeapUsedSize;
         else if (label.startsWith('after-repeat-'))
           expect(values.JSHeapUsedSize - firstReviewHeap).toBeLessThan(8 * 1024 * 1024);

@@ -1,5 +1,5 @@
 import { prepareReplacement, prepareReplacementText } from './replacement-validation.js';
-import { formatSyntaxResult } from './syntax-validation.js';
+import { formatSyntaxEvidence, formatSyntaxResult } from './syntax-validation.js';
 import { replacementCharacters, replacementPage, replacementPages, replacementPatch } from './diff.js';
 import { downloadBytes, encodeTextForDisk } from './file-system.js';
 
@@ -82,6 +82,8 @@ export function showReplacementReview(target, actions, initialFile) {
   const status = get('status');
   const feedback = get('feedback');
   const warningList = get('warnings');
+  const validationReport = get('validation');
+  const approvalLabel = get('approval-label');
   const listeners = new AbortController();
   const reading = new AbortController();
   let candidate = null;
@@ -112,6 +114,10 @@ export function showReplacementReview(target, actions, initialFile) {
     warning.textContent = checkError || '元ファイルが変更されたため、現在の差分では保存できません。';
     download.disabled = !available || !approved.checked;
     approved.disabled = !available;
+    approvalLabel.textContent =
+      candidate && ['FAIL', 'ERROR', 'NOT RUN'].includes(candidate.validation.status)
+        ? '保存先・すべての変更箇所・警告と、検証の不合格または未完了を確認しました。'
+        : '保存先・すべての変更箇所・警告を確認しました。';
     previous.disabled = !ready || page === 0;
     next.disabled = !ready || page >= pageCount() - 1;
     first.disabled = previous.disabled;
@@ -260,6 +266,7 @@ export function showReplacementReview(target, actions, initialFile) {
         format
       : '変更はありません。';
     status.textContent += ' / ' + formatSyntaxResult(candidate.validation);
+    validationReport.textContent = formatSyntaxEvidence(candidate.validation);
     for (const warning of candidate.warnings) {
       const li = document.createElement('li');
       li.textContent = warning;
@@ -296,7 +303,8 @@ export function showReplacementReview(target, actions, initialFile) {
     feedback.textContent = '';
     get('position').textContent = '';
     get('source').textContent = retained ? retained.name : file.name;
-    status.textContent = '読み込み・差分計算中…';
+    validationReport.textContent = '';
+    status.textContent = '読み込み・検証・差分計算中…';
     sync();
     try {
       const prepared = retained
@@ -338,6 +346,7 @@ export function showReplacementReview(target, actions, initialFile) {
     warningList.replaceChildren();
     get('source').textContent = '';
     get('target').textContent = '';
+    validationReport.textContent = '';
     status.textContent = '';
     feedback.textContent = '';
     get('position').textContent = '';
@@ -410,7 +419,7 @@ export function showReplacementReview(target, actions, initialFile) {
       '未確認事項は明記し、保存可能・修正必要・判断不能のいずれかを示してください。\n対象: ' +
       actions.displayPath +
       '\n構文検査: ' +
-      formatSyntaxResult(current.validation) +
+      formatSyntaxEvidence(current.validation) +
       '\n警告: ' +
       (current.warnings.join(' / ') || 'なし') +
       (checkError ? ' / ' + checkError : stale || !actions.valid() ? ' / 対象変更あり（古い差分）' : '') +

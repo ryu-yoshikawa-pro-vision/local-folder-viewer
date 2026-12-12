@@ -2187,6 +2187,33 @@ button {
 }
 
 #syntax-report {
+  max-height: 55dvh;
+  overflow: auto;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
+  font-size: 13px;
 }
+
+#syntax-state {
+  font-weight: 700;
+  color: var(--accent);
+}
+
+#syntax-state[data-status='FAIL'],
+#syntax-state[data-status='ERROR'] {
+  color: var(--danger);
+}
+
+#syntax-state[data-status='WARNING'],
+#syntax-state[data-status='NOT RUN'],
+#syntax-state[data-status='STALE'] {
+  color: var(--ink-secondary);
+}
+
+#replacement-validation {
+  margin: 4px 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-size: 12px;
+}
+

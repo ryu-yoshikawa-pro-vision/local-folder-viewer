@@ -64,7 +64,7 @@ import {
 } from './utils.js';
 import { parseFrontmatter } from './parsers.js';
 import { showReplacementReview } from './replacement.js';
-import { formatSyntaxResult, validateSyntax } from './syntax-validation.js';
+import { formatSyntaxEvidence, inspectSyntax } from './syntax-validation.js';
 import { rasterImagePixels } from './image-limits.js';
 import { iconSvg, setActionIcon, setIconTooltip, initActionTooltips } from './action-icons.js';
 
@@ -2499,34 +2499,70 @@ function downloadDraft(tab) {
 
 function showSyntaxReview(tab) {
   const dialog = /** @type {HTMLDialogElement} */ (document.getElementById('syntax-dialog'));
-  if (dialog.open || tab.disposed) return;
+  if (document.querySelector('dialog[open]') || tab.disposed || tab.isSaving || tab.isReloading) return;
   const output = document.getElementById('syntax-report');
+  const state = document.getElementById('syntax-state');
   const feedback = document.getElementById('syntax-feedback');
   const copy = /** @type {HTMLButtonElement} */ (document.getElementById('syntax-copy'));
-  const result = validateSyntax(tab.draftText, tab.ext);
-  const report = [
-    '対象: ' + tab.path,
-    '内容: ' + (tab.isDirty ? '未保存の下書き' : '読み込み済みの本文'),
-    '検証日時: ' + new Date().toISOString(),
-    formatSyntaxResult(result),
-    '対象は表示中のスナップショットのみ。実行・Lint・型・参照・外部変更は未検証。',
-  ].join('\n');
-  output.textContent = report;
-  feedback.textContent = '';
-  copy.onclick = async () => {
-    const copied = await copyText(report, null);
-    if (dialog.open && copy.onclick) feedback.textContent = copied ? 'コピーしました。' : 'コピーできませんでした。';
+  const mode = /** @type {HTMLSelectElement} */ (document.getElementById('syntax-mode'));
+  const close = document.getElementById('syntax-close');
+  const text = tab.draftText;
+  const path = getFullDisplayPath(tab.path);
+  const kind = tab.isDirty ? '未保存の下書き' : '読み込み済みの本文';
+  const trigger = /** @type {HTMLElement | null} */ (document.activeElement);
+  const session = new AbortController();
+  let generation = 0;
+  const current = (run) => dialog.open && !session.signal.aborted && generation === run;
+  mode.value = 'auto';
+  document.getElementById('syntax-mode-label').hidden = tab.ext !== 'js';
+  const run = async () => {
+    const id = ++generation;
+    copy.disabled = true;
+    copy.onclick = null;
+    output.textContent = '';
+    feedback.textContent = '';
+    state.textContent = 'RUNNING — 構文検査中…';
+    state.dataset.status = 'RUNNING';
+    try {
+      const result = await inspectSyntax(text, tab.ext, mode.value, session.signal);
+      if (!current(id)) return;
+      const stale = tab.disposed || tab.draftText !== text;
+      const report = [
+        '対象: ' + path,
+        '内容: ' + kind,
+        stale ? 'STALE — 対象の状態が変わりました。' : '対象は開始時のスナップショット。',
+        formatSyntaxEvidence(result),
+      ].join('\n');
+      state.textContent = stale ? 'STALE — 再検査してください。' : result.status;
+      state.dataset.status = stale ? 'STALE' : result.status;
+      output.textContent = report;
+      copy.disabled = false;
+      copy.onclick = async () => {
+        const copied = await copyText(report, null);
+        if (current(id)) feedback.textContent = copied ? 'コピーしました。' : 'コピーできませんでした。';
+      };
+    } catch (_) {
+      if (!current(id)) return;
+      state.textContent = 'ERROR — 検査を完了できませんでした。';
+      state.dataset.status = 'ERROR';
+    }
   };
-  dialog.addEventListener(
-    'close',
-    () => {
-      output.textContent = '';
-      feedback.textContent = '';
-      copy.onclick = null;
-    },
-    { once: true },
-  );
+  mode.onchange = run;
+  close.onclick = () => dialog.close();
+  dialog.onclose = () => {
+    if (dialog.open) return;
+    session.abort();
+    output.textContent = '';
+    state.textContent = '';
+    feedback.textContent = '';
+    copy.onclick = null;
+    copy.disabled = true;
+    mode.onchange = null;
+    close.onclick = null;
+    if (trigger?.isConnected) trigger.focus({ preventScroll: true });
+  };
   dialog.showModal();
+  void run();
 }
 
 function renderEditableTabHeader(tab) {
@@ -2569,6 +2605,7 @@ function renderEditableTabHeader(tab) {
   validateBtn.type = 'button';
   validateBtn.className = 'btn-action';
   setActionIcon(validateBtn, 'code', '構文検査', '現在のファイルまたは下書きを実行せず検査する');
+  validateBtn.disabled = Boolean(tab.isSaving || tab.isReloading);
   validateBtn.addEventListener('click', () => showSyntaxReview(tab));
   metaEl.appendChild(validateBtn);
   if (!hasHandle || tab.isDirty) {
@@ -3847,7 +3884,7 @@ async function handleDroppedData(dataTransfer) {
       !handles.some((handle) => handle?.kind === 'directory') &&
       !legacyEntries.some((entry) => entry.isDirectory)
     ) {
-      if (document.querySelector('#replacement-dialog[open]')) return;
+      if (document.querySelector('dialog[open]')) return;
       if (getActiveTab() !== target || target.disposed) {
         showNotice('表示中のファイルが変わりました。対象を開いてから再度ドロップしてください。');
       } else if (target.isDirty || target.isSaving || target.isReloading) {
