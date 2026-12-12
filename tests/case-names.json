@@ -12,6 +12,7 @@
   "replacement_review_unchanged_backup",
   "replacement_performance",
   "syntax_validation_performance",
+  "syntax_validation_lifecycle",
   "replacement_near_tab_budget",
   "startup_csp",
   "encoding_roundtrip",

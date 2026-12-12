@@ -39,7 +39,12 @@ for (const name of cases) {
     await page.evaluate((enabled) => {
       window.__lfvPerfStrict = enabled;
     }, strict);
-    const cdp = ['performance_profile', 'memory_lifecycle', 'replacement_performance', 'syntax_validation_performance'].includes(name)
+    const cdp = [
+      'performance_profile',
+      'memory_lifecycle',
+      'replacement_performance',
+      'syntax_validation_performance',
+    ].includes(name)
       ? await page.context().newCDPSession(page)
       : null;
     let initialNodes;

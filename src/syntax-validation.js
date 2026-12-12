@@ -25,6 +25,7 @@ function validateJavaScript(text, ext, mode) {
   const check = 'JavaScript構文';
   if (text.length > MAX_JS_CHARS)
     return { status: 'NOT RUN', check, code: 'INPUT_LIMIT', message: '256 Ki文字の解析上限を超えています。' };
+  /** @type {('module' | 'script')[]} */
   const modes =
     ext === 'mjs'
       ? ['module']
@@ -39,7 +40,12 @@ function validateJavaScript(text, ext, mode) {
       passed.push(sourceType);
     } catch (error) {
       if (!(error instanceof SyntaxError))
-        return { status: 'ERROR', check, code: 'PARSER_ERROR', message: '構文解析器が処理を完了できませんでした。' };
+        return {
+          status: 'ERROR',
+          check,
+          code: 'PARSER_ERROR',
+          message: '構文解析器が処理を完了できませんでした。',
+        };
       const loc = /** @type {SyntaxError & { loc?: {line: number, column: number} }} */ (error).loc;
       failure ||= {
         message: error.message.slice(0, 300),
@@ -47,8 +53,7 @@ function validateJavaScript(text, ext, mode) {
       };
     }
   }
-  if (!passed.length)
-    return { status: 'FAIL', check, code: 'JS_SYNTAX', mode: modes.join('/'), ...failure };
+  if (!passed.length) return { status: 'FAIL', check, code: 'JS_SYNTAX', mode: modes.join('/'), ...failure };
   if (passed.length !== modes.length)
     return {
       status: 'WARNING',
@@ -97,7 +102,12 @@ export function validateSyntax(text, ext, mode = 'auto') {
   if (ext === 'yaml' || ext === 'yml') {
     const check = 'YAML構文';
     if (text.length > 65536)
-      return { status: 'NOT RUN', check, code: 'INPUT_LIMIT', message: '大容量のためYAML構文を検証していません。' };
+      return {
+        status: 'NOT RUN',
+        check,
+        code: 'INPUT_LIMIT',
+        message: '大容量のためYAML構文を検証していません。',
+      };
     try {
       const doc = parseDocument(text, { uniqueKeys: true, schema: 'core' });
       const issue = doc.errors[0] || doc.warnings[0];
@@ -112,7 +122,12 @@ export function validateSyntax(text, ext, mode = 'auto') {
         };
       }
       if (!text.trim())
-        return { status: 'WARNING', check, code: 'EMPTY_INPUT', message: '空のYAMLです。内容の妥当性は未検証。' };
+        return {
+          status: 'WARNING',
+          check,
+          code: 'EMPTY_INPUT',
+          message: '空のYAMLです。内容の妥当性は未検証。',
+        };
       return { status: 'PASS', check, code: 'SYNTAX_OK', message: 'YAMLの構文は正常です。' };
     } catch (_) {
       return { status: 'ERROR', check, code: 'PARSER_ERROR', message: 'YAMLを解析できません。' };

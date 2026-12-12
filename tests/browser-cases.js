@@ -117,6 +117,81 @@ const t = {
 };
 
 const regressionCases = {
+  syntax_validation_lifecycle: async () => {
+    const file = t.file('const x = 1;', { name: 'a.js' });
+    await t.ws([file.entry, t.entry('b.js', 'const b = 2;')], { writable: true });
+    await openFile('a.js');
+    const tab = getActiveTab();
+    const dialog = document.getElementById('syntax-dialog');
+    const output = document.getElementById('syntax-report');
+    const state = document.getElementById('syntax-state');
+    const feedback = document.getElementById('syntax-feedback');
+    const copy = document.getElementById('syntax-copy');
+    const desc = Object.getOwnPropertyDescriptor(navigator, 'clipboard');
+    const gate = t.gate();
+    let copied = '';
+    try {
+      Object.defineProperty(navigator, 'clipboard', {
+        configurable: true,
+        value: {
+          writeText: async (value) => {
+            copied = value;
+            await gate.promise;
+          },
+        },
+      });
+      showSyntaxReview(tab);
+      await t.until(() => !copy.disabled);
+      t.assert(state.textContent === 'PASS', 'valid source not passed');
+      copy.click();
+      await t.until(() => copied.includes('SHA-256'));
+      t.assert(copied === output.textContent, 'clipboard does not match report');
+      dialog.close();
+      await t.until(() => !output.textContent);
+      await openFile('b.js');
+      showSyntaxReview(getActiveTab());
+      await t.until(() => !copy.disabled);
+      gate.resolve();
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      t.assert(!feedback.textContent, 'stale clipboard feedback');
+      dialog.close();
+      await t.until(() => !output.textContent);
+    } finally {
+      gate.resolve();
+      if (desc) Object.defineProperty(navigator, 'clipboard', desc);
+      else delete navigator.clipboard;
+      if (dialog.open) dialog.close();
+    }
+    await openFile('a.js');
+    const review = document.getElementById('replacement-dialog');
+    const input = document.getElementById('replacement-input');
+    const approve = document.getElementById('replacement-approved');
+    const save = document.getElementById('replacement-save');
+    const load = async () => {
+      openReplacementReview(tab);
+      const data = new DataTransfer();
+      data.items.add(new File(['const x = ;'], 'a.js'));
+      input.files = data.files;
+      input.dispatchEvent(new Event('change'));
+      await t.until(() => !approve.disabled);
+      t.assert(save.disabled && file.state.writes === 0, 'premature write');
+      t.assert(document.getElementById('replacement-status').textContent.includes('FAIL'), 'missing FAIL');
+      t.assert(
+        document.getElementById('replacement-approval-label').textContent.includes('不合格'),
+        'missing explicit approval',
+      );
+    };
+    await load();
+    document.getElementById('replacement-cancel').click();
+    await t.until(() => !review.open && !document.getElementById('replacement-target').textContent);
+    t.assert(file.state.writes === 0, 'cancel wrote source');
+    await load();
+    approve.click();
+    t.assert(!save.disabled, 'intentional invalid fixture cannot be approved');
+    save.click();
+    await t.until(() => !review.open && !document.getElementById('replacement-target').textContent);
+    t.assert(t.text(file.state.bytes) === 'const x = ;', 'approved bytes not saved');
+  },
   syntax_validation_performance: async () => {
     const inputs = [
       ['mjs', 'const values = [' + '1,'.repeat(100000) + '];'],
@@ -127,14 +202,25 @@ const regressionCases = {
       ['mjs', '('.repeat(20000) + '0' + ')'.repeat(20000)],
     ];
     const tasks = [];
-    const observer = new PerformanceObserver((list) => tasks.push(...list.getEntries().map((entry) => entry.duration)));
+    const observer = new PerformanceObserver((list) =>
+      tasks.push(...list.getEntries().map((entry) => entry.duration)),
+    );
     observer.observe({ entryTypes: ['longtask'] });
     try {
       for (const [ext, text] of inputs) {
         const result = await inspectSyntax(text, ext);
         t.assert(result.contentHash?.length === 64, 'missing snapshot hash');
         t.assert(result.durationMs < 2000, 'syntax validation exceeds broad regression budget');
-        console.log('LFV_PERF syntax=' + ext + ' chars=' + text.length + ' ms=' + result.durationMs + ' ' + result.status);
+        console.log(
+          'LFV_PERF syntax=' +
+            ext +
+            ' chars=' +
+            text.length +
+            ' ms=' +
+            result.durationMs +
+            ' ' +
+            result.status,
+        );
       }
       await new Promise((resolve) => setTimeout(resolve, 0));
       console.log('LFV_PERF syntax-long-tasks=' + JSON.stringify(tasks));

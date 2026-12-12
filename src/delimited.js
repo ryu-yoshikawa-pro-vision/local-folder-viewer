@@ -29,8 +29,7 @@ function scanDelimitedTable(text, delimiter, onRow) {
   };
   const pushRow = () => {
     pushField();
-    if (rowCount >= MAX_CSV_ROWS)
-      throw new DelimitedError('LIMIT', '解析行数が上限を超えています。', offset);
+    if (rowCount >= MAX_CSV_ROWS) throw new DelimitedError('LIMIT', '解析行数が上限を超えています。', offset);
     rowCount++;
     onRow(row);
     row = [];

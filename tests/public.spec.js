@@ -209,6 +209,14 @@ test('published bundle and ZIP editing @public', async ({ page }, testInfo) => {
     buffer: await zip.generateAsync({ type: 'nodebuffer' }),
   });
   await expect(local.locator('.md-body h1')).toHaveText('Sample');
+  await local.getByRole('button', { name: 'app.js', exact: true }).click();
+  await local
+    .locator('.tab-panel[data-file-path="demo/app.js"]:not(.is-inactive)')
+    .getByRole('button', { name: '構文検査', exact: true })
+    .click();
+  await expect(local.locator('#syntax-state')).toHaveText('FAIL');
+  await local.locator('#syntax-close').click();
+  await local.getByRole('button', { name: 'README.md', exact: true }).click();
   await local
     .locator('.tab-panel:not(.is-inactive)')
     .getByRole('button', { name: 'ファイルを取り込む', exact: true })
@@ -283,7 +291,9 @@ test.describe('touch controls', () => {
     const header = panel.locator('.file-header');
     await header.getByRole('button', { name: '構文検査', exact: true }).tap();
     await expect(page.locator('#syntax-state')).toHaveText('PASS');
-    expect(await page.locator('#syntax-dialog').evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
+    expect(await page.locator('#syntax-dialog').evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(
+      true,
+    );
     await page.locator('#syntax-close').tap();
     await header.getByRole('button', { name: 'ファイルを取り込む', exact: true }).tap();
     const candidateName = '修正後のファイル'.repeat(8) + '.csv';
