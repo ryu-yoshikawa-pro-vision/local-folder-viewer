@@ -12,6 +12,9 @@ test('JavaScript parser validates without executing source and uses explicit gra
   assert.equal(validateSyntax('export const value = 1;', 'js', 'script').status, 'FAIL');
   assert.equal(validateSyntax('export const value = 1;', 'gs').status, 'FAIL');
   assert.equal(validateSyntax('return 1;', 'cjs').status, 'PASS');
+  assert.equal(validateSyntax('return 1;', 'js').status, 'WARNING');
+  assert.equal(validateSyntax('return 1;', 'js', 'commonjs').status, 'PASS');
+  assert.equal(validateSyntax('const target = new.target;', 'cjs').status, 'PASS');
   assert.equal(validateSyntax('const x = ;', 'js').status, 'FAIL');
   const error = validateSyntax('\nconst x = ;', 'mjs');
   assert.equal(error.line, 2);

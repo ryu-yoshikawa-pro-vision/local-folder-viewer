@@ -43,7 +43,7 @@ Chromeを主な対応ブラウザとする。File System Access APIが使える�
 
 ## 構文検査
 
-ファイルの「構文検査」から読み込み済み本文または未保存の下書きを検査できます。取り込み時も保存先の拡張子で候補を検査し、差分確認画面とAIレビュー用コピーに結果を表示します。JavaScript（js、mjs、cjs、gs）、JSON、YAML、CSV/TSVに対応します。JavaScriptはAcornによるECMAScript 2022構文解析で、コードを実行しません。jsの自動判定はmodule/scriptの両方で成功すればPASS、一方だけならWARNING、両方で失敗すればFAILです。単独検査では形式を指定できます。プロジェクト設定やGAS実環境との互換性は確認しません。
+ファイルの「構文検査」から読み込み済み本文または未保存の下書きを検査できます。取り込み時も保存先の拡張子で候補を検査し、差分確認画面とAIレビュー用コピーに結果を表示します。JavaScript（js、mjs、cjs、gs）、JSON、YAML、CSV/TSVに対応します。JavaScriptはAcornによるECMAScript 2022構文解析で、コードを実行しません。jsの自動判定はmodule/script/CommonJSの全形式で成功すればPASS、一部だけならWARNING、全形式で失敗すればFAILです。単独検査では形式を指定できます。プロジェクト設定やGAS実環境との互換性は確認しません。
 
 入力上限はJavaScript 256 Ki文字、YAML 65,536文字、JSON 1 Mi文字、CSV/TSV 2 Mi文字（UTF-16コード単位）です。表の既存解析上限も適用します。未対応・入力上限超過・Acornのスタック上限はNOT RUN、構文不正はFAIL、解析器異常はERROR、列数不一致や空の表・YAMLはWARNINGです。結果には診断コード、取得可能な行・列（1始まり）、解析モード、日時、解析時間、正規化本文UTF-8のSHA-256（取得できない場合は明示）を含めます。PASSは当該検査のみの合格であり、実行・型・参照・Lintの合格を保証しません。
 

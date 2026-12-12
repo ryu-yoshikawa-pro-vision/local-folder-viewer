@@ -25,18 +25,19 @@ function validateJavaScript(text, ext, mode) {
   const check = 'JavaScript構文';
   if (text.length > MAX_JS_CHARS)
     return { status: 'NOT RUN', check, code: 'INPUT_LIMIT', message: '256 Ki文字の解析上限を超えています。' };
-  /** @type {('module' | 'script')[]} */
-  const modes =
-    ext === 'mjs'
-      ? ['module']
-      : ext === 'js' && mode === 'auto'
-        ? ['module', 'script']
-        : [ext === 'js' && mode === 'module' ? 'module' : 'script'];
+  /** @type {('module' | 'script' | 'commonjs')[]} */
+  let modes = ['script'];
+  if (ext === 'mjs') modes = ['module'];
+  else if (ext === 'cjs') modes = ['commonjs'];
+  else if (ext === 'js') {
+    if (mode === 'module' || mode === 'script' || mode === 'commonjs') modes = [mode];
+    else modes = ['module', 'script', 'commonjs'];
+  }
   const passed = [];
   let failure;
   for (const sourceType of modes) {
     try {
-      parse(text, { ecmaVersion: 2022, sourceType, allowReturnOutsideFunction: ext === 'cjs' });
+      parse(text, { ecmaVersion: 2022, sourceType });
       passed.push(sourceType);
     } catch (error) {
       // Acorn 8.19.0 converts stack exhaustion to a SyntaxError; it is not a grammar failure.
@@ -68,7 +69,7 @@ function validateJavaScript(text, ext, mode) {
       check,
       code: 'JS_MODE_AMBIGUOUS',
       mode: passed.join('/'),
-      message: '一方の実行形式でのみ解析成功。実行形式を確認してください。',
+      message: '一部の実行形式でのみ解析成功。実行形式を確認してください。',
     };
   return {
     status: 'PASS',
