@@ -55,7 +55,7 @@ globalThis.probe = run().then(
 const lintSource = `
 import { Linter } from 'eslint/universal';
 function run() {
-  const linter = new Linter();
+  const linter = new Linter({ cwd: '/' });
   const config = {
     languageOptions: { ecmaVersion: 2022, sourceType: 'script', globals: { Logger: 'readonly' } },
     rules: { 'no-undef': 'error', 'no-unused-vars': 'warn', 'prefer-const': 'warn' },
@@ -77,7 +77,7 @@ globalThis.probe = Promise.resolve().then(run).then(
 );
 `;
 
-async function bundleProbe(source) {
+async function bundleProbe(source, alias = undefined) {
   const result = await build({
     stdin: { contents: source, resolveDir: process.cwd(), sourcefile: 'quality-probe.js' },
     platform: 'browser',
@@ -87,6 +87,7 @@ async function bundleProbe(source) {
     minify: true,
     write: false,
     logLevel: 'silent',
+    alias,
   });
   return result.outputFiles[0].text.replace(/<\/script/gi, '<\\/script').replace(/\r\n?/g, '\n');
 }
@@ -102,7 +103,11 @@ async function runOfflineProbe(page, testInfo, source) {
   );
   const outgoing = [];
   const errors = [];
+  const cspErrors = [];
   page.on('pageerror', (error) => errors.push(error.message));
+  page.on('console', (message) => {
+    if (/Content Security Policy|unsafe-eval/i.test(message.text())) cspErrors.push(message.text());
+  });
   await page.route(/^https?:/, async (route) => {
     outgoing.push(route.request().url());
     await route.abort();
@@ -112,13 +117,14 @@ async function runOfflineProbe(page, testInfo, source) {
   const result = await page.evaluate(() => globalThis.probe);
   expect(outgoing).toEqual([]);
   expect(errors).toEqual([]);
-  return result;
+  return { ...result, cspErrors };
 }
 
 test('Prettier standalone offline feasibility', async ({ page }, testInfo) => {
   const source = await bundleProbe(prettierSource);
   const result = await runOfflineProbe(page, testInfo, source);
   expect(result.ok, result.error).toBe(true);
+  expect(result.cspErrors).toEqual([]);
   expect(result.value.results).toHaveLength(9);
   expect(result.value.results.every((item) => item.changed && item.idempotent)).toBe(true);
   expect(result.value.results[0].output).toBe('const x = { a: 1 };\n');
@@ -144,4 +150,27 @@ test('ESLint universal browser feasibility', async ({ page }, testInfo) => {
   expect(result.value.rules).toContain('no-unused-vars');
   expect(result.value.fixed).toBe(true);
   expect(result.value.output).toContain('const unused');
+});
+
+test('ESLint path polyfill and strict CSP feasibility', async ({ page }, testInfo) => {
+  let source;
+  try {
+    source = await bundleProbe(lintSource, { 'node:path': 'path-browserify' });
+  } catch (error) {
+    console.log('QUALITY_PROBE eslint-path BLOCKED ' + String(error));
+    return;
+  }
+  const result = await runOfflineProbe(page, testInfo, source);
+  const supported =
+    result.ok &&
+    result.cspErrors.length === 0 &&
+    result.value.rules.includes('no-undef') &&
+    result.value.rules.includes('no-unused-vars') &&
+    result.value.fixed;
+  console.log(
+    'QUALITY_PROBE eslint-path ' +
+      (supported ? 'SUPPORTED ' : 'BLOCKED ') +
+      JSON.stringify({ bytes: Buffer.byteLength(source), ...result }),
+  );
+  if (supported) expect(result.value.output).toContain('const unused');
 });
