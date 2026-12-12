@@ -16,6 +16,9 @@ test('JavaScript parser validates without executing source and uses explicit gra
   const error = validateSyntax('\nconst x = ;', 'mjs');
   assert.equal(error.line, 2);
   assert.equal(error.column, 11);
+  const deep = validateSyntax('('.repeat(20000) + '0' + ')'.repeat(20000), 'mjs');
+  assert.equal(deep.status, 'NOT RUN');
+  assert.equal(deep.code, 'PARSER_STACK_LIMIT');
 });
 
 test('unsupported and oversized sources never pass', () => {

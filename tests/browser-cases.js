@@ -210,7 +210,9 @@ const regressionCases = {
       for (const [ext, text] of inputs) {
         const result = await inspectSyntax(text, ext);
         t.assert(result.contentHash?.length === 64, 'missing snapshot hash');
-        t.assert(result.durationMs < 2000, 'syntax validation exceeds broad regression budget');
+        t.assert(result.durationMs < 500, 'syntax validation exceeds regression budget');
+        if (text.startsWith('('.repeat(100)))
+          t.assert(result.status === 'NOT RUN', 'parser stack limit misclassified');
         console.log(
           'LFV_PERF syntax=' +
             ext +
@@ -223,6 +225,7 @@ const regressionCases = {
         );
       }
       await new Promise((resolve) => setTimeout(resolve, 0));
+      t.assert(tasks.every((duration) => duration < 500), 'syntax long task exceeds regression budget');
       console.log('LFV_PERF syntax-long-tasks=' + JSON.stringify(tasks));
     } finally {
       observer.disconnect();

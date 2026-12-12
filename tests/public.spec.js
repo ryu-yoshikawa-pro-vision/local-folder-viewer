@@ -216,7 +216,7 @@ test('published bundle and ZIP editing @public', async ({ page }, testInfo) => {
     .click();
   await expect(local.locator('#syntax-state')).toHaveText('FAIL');
   await local.locator('#syntax-close').click();
-  await local.getByRole('button', { name: 'README.md', exact: true }).click();
+  await local.locator('#tab-strip').getByRole('button', { name: 'README.md', exact: true }).click();
   await local
     .locator('.tab-panel:not(.is-inactive)')
     .getByRole('button', { name: 'ファイルを取り込む', exact: true })

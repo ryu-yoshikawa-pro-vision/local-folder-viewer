@@ -39,6 +39,14 @@ function validateJavaScript(text, ext, mode) {
       parse(text, { ecmaVersion: 2022, sourceType, allowReturnOutsideFunction: ext === 'cjs' });
       passed.push(sourceType);
     } catch (error) {
+      // Acorn 8.19.0 converts stack exhaustion to a SyntaxError; it is not a grammar failure.
+      if (error instanceof SyntaxError && error.message.startsWith('Not enough stack space to parse input'))
+        return {
+          status: 'NOT RUN',
+          check,
+          code: 'PARSER_STACK_LIMIT',
+          message: '解析器のスタック上限に達したため、構文の正否を判定できません。',
+        };
       if (!(error instanceof SyntaxError))
         return {
           status: 'ERROR',
