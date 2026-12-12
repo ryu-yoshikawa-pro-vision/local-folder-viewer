@@ -84,7 +84,11 @@ export async function fixLintSource(text, ext, profile) {
   const before = linter.verify(text, config, options);
   if (before.some((message) => message.fatal)) throw new Error('構文エラーを先に修正してください。');
   if (!before.some(candidateFix)) return text;
-  const candidate = linter.verifyAndFix(text, config, { ...options, fix: candidateFix });
+  const fixConfig = {
+    ...config,
+    rules: Object.fromEntries(Object.entries(config.rules).filter(([name]) => CANDIDATE_RULES.has(name))),
+  };
+  const candidate = linter.verifyAndFix(text, fixConfig, { ...options, fix: true });
   if (!candidate.fixed || candidate.output === text) return text;
   if (candidate.output.length > MAX_LINT_CHARS || candidate.output.startsWith('\ufeff'))
     throw new Error('修正候補の形式またはサイズが上限外です。');

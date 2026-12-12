@@ -535,14 +535,38 @@ const regressionCases = {
     await load();
     t.assert(save.disabled && file.state.writes === 0, 'lint candidate saved before approval');
     t.assert(tab.savedText === original, 'lint candidate changed original');
+    const input = document.getElementById('replacement-input');
+    const dropped = new DataTransfer();
+    dropped.items.add(new File(['const replaced = 1;'], 'a.js'));
+    t.assert(input.disabled, 'generated candidate file picker enabled');
+    dialog.dispatchEvent(new DragEvent('drop', { dataTransfer: dropped, bubbles: true, cancelable: true }));
+    t.assert(
+      !document.getElementById('replacement-output').textContent.includes('replaced'),
+      'generated candidate could be replaced by drop',
+    );
     await close();
+    await load();
+    approve.click();
+    const originalBytes = file.state.bytes.slice();
+    file.state.bytes = t.bytes('external\n');
+    save.click();
+    const feedback = document.getElementById('replacement-feedback');
+    await t.until(() => feedback.textContent.includes('Lint修正候補を再生成'));
+    const recompare = document.getElementById('replacement-recompare');
+    t.assert(save.disabled && recompare.disabled && recompare.hidden, 'stale generated candidate can save');
+    t.assert(file.state.writes === 0 && t.text(file.state.bytes) === 'external\n', 'conflict overwrote disk');
+    await close();
+    file.state.bytes = originalBytes;
     await load();
     approve.click();
     save.click();
     await t.until(() => !dialog.open && !document.getElementById('replacement-target').textContent);
     t.assert(tab.savedText === expected, 'lint candidate not saved');
     t.assert(
-      bytesEqual(file.state.bytes, new Uint8Array([239, 187, 191, ...t.bytes(expected.replace(/\n/g, '\r\n'))])),
+      bytesEqual(
+        file.state.bytes,
+        new Uint8Array([239, 187, 191, ...t.bytes(expected.replace(/\n/g, '\r\n'))]),
+      ),
       'lint candidate changed BOM or CRLF',
     );
     t.assert(lintRecords.get(tab).stale, 'saved candidate retained old current lint result');

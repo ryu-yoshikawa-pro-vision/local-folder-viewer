@@ -374,7 +374,9 @@ export function showReplacementReview(target, actions, initialFile) {
   get('access').textContent = actions.writable()
     ? '上書き保存可能（保存時に権限を確認）'
     : '読み取り専用：別名でダウンロードできます。';
-  status.textContent = '修正後のファイル全文を選択、またはドロップしてください。';
+  status.textContent = actions.lintCandidate
+    ? 'Lintの修正候補を生成しました。変更内容を確認してください。'
+    : '修正後のファイル全文を選択、またはドロップしてください。';
   get('settings').removeAttribute('open');
   get('evidence').removeAttribute('open');
   mode.value = 'page';
@@ -387,13 +389,13 @@ export function showReplacementReview(target, actions, initialFile) {
   on(input, 'change', () => {
     const file = input.files?.[0];
     input.value = '';
-    load(file);
+    if (!actions.lintCandidate) load(file);
   });
   for (const type of ['dragenter', 'dragover', 'dragleave', 'drop']) {
     on(dialog, type, (event) => {
       event.preventDefault();
       event.stopPropagation();
-      if (type === 'drop' && !busy && !loading) {
+      if (type === 'drop' && !actions.lintCandidate && !busy && !loading) {
         const files = event.dataTransfer?.files;
         if (files?.length === 1) load(files[0]);
         else feedback.textContent = 'ファイルを1つ選択してください。';
