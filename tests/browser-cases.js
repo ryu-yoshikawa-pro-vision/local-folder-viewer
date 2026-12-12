@@ -598,6 +598,37 @@ const regressionCases = {
     await t.until(() => !dialog.open && !document.getElementById('replacement-target').textContent);
     t.assert(file.state.writes === 0, 'cancel wrote formatter candidate');
     await load();
+    const original = file.state.bytes.slice();
+    const external = t.bytes('const outside = true;\n');
+    file.state.bytes = external;
+    approve.click();
+    save.click();
+    const feedback = document.getElementById('replacement-feedback');
+    await t.until(() => !document.getElementById('replacement-stale').hidden);
+    const recompare = document.getElementById('replacement-recompare');
+    t.assert(
+      recompare.disabled && recompare.hidden,
+      'stale format candidate can be reapproved by recomparing',
+    );
+    t.assert(
+      save.disabled && file.state.writes === 0 && bytesEqual(file.state.bytes, external),
+      'format overwrote external edit',
+    );
+    t.assert(
+      approve.disabled && document.getElementById('replacement-download').disabled,
+      'stale format could be reused',
+    );
+    t.assert(feedback.textContent.includes('整形候補を再生成'), 'specific regeneration help missing');
+    document.getElementById('replacement-cancel').click();
+    await t.until(() => !dialog.open && !document.getElementById('replacement-target').textContent);
+    file.state.bytes = original;
+    await load();
+    const picker = document.getElementById('replacement-input');
+    t.assert(
+      picker.disabled && picker.closest('label').classList.contains('hidden'),
+      'candidate picker shown',
+    );
+
     approve.click();
     save.click();
     await t.until(() => !dialog.open && !document.getElementById('replacement-target').textContent);

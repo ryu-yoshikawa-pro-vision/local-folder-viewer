@@ -3753,7 +3753,7 @@ async function formatSavedTab(tab, control) {
       return;
     }
     if (output.startsWith('\ufeff')) throw new Error('先頭のBOMと本文を安全に区別できません。');
-    openReplacementReview(tab, new File([output], tab.name, { type: 'text/plain' }));
+    openReplacementReview(tab, new File([output], tab.name, { type: 'text/plain' }), 'format');
   } catch (error) {
     if (current()) showNotice('整形できませんでした: ' + error.message);
   } finally {
@@ -3804,7 +3804,7 @@ async function fixSavedTab(tab, profile) {
       showNotice('対象の自動修正候補はありません。', true);
       return;
     }
-    openReplacementReview(tab, new File([output], tab.name, { type: 'text/plain' }), true);
+    openReplacementReview(tab, new File([output], tab.name, { type: 'text/plain' }), 'lint');
   } catch (error) {
     if (current()) showNotice('Lint修正候補を生成できませんでした: ' + error.message);
   } finally {
@@ -3812,7 +3812,8 @@ async function fixSavedTab(tab, profile) {
   }
 }
 
-function openReplacementReview(tab, initialFile, lintCandidate = false) {
+/** @param {TabRecord} tab @param {File} [initialFile] @param {'format' | 'lint' | null} [generatedCandidate] */
+function openReplacementReview(tab, initialFile, generatedCandidate = null) {
   if (
     !tab?.editable ||
     tab.disposed ||
@@ -3842,7 +3843,7 @@ function openReplacementReview(tab, initialFile, lintCandidate = false) {
     {
       valid,
       syntaxSettings: settings,
-      lintCandidate,
+      generatedCandidate,
       displayPath: getFullDisplayPath(tab.path),
       writable: () => Boolean(entry?.fileHandle && tab.canSave),
       check: async (signal) => {

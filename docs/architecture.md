@@ -62,7 +62,7 @@ SVGの描画負荷を独立したChromiumで測定した。300×300px、1,000線
 
 ## 整形
 
-`formatter.js` は固定設定・許可リストでPrettier Standaloneを実行する。対応はJS/GAS/JSX、TS/TSX/MTS/CTS、JSON、HTML、CSS/SCSS/Less、Markdown、YAML、GraphQL。64 Ki文字上限、外部設定・プラグイン禁止、HTML whitespace strict、埋め込み整形off。対応する構文検査は前後に実行する。候補だけを生成し、アプリはタブ・本文・バイト列・ワークスペース・検査条件が変化していない場合に既存の取り込みダイアログへ渡す。同時整形は1件。未保存編集がある場合は対象外。保存・ダウンロード・外部変更検出を再利用する。同期処理の途中停止は保証しない。
+`formatter.js` は固定設定・許可リストでPrettier Standaloneを実行する。対応はJS/GAS/JSX、TS/TSX/MTS/CTS、JSON、HTML、CSS/SCSS/Less、Markdown、YAML、GraphQL。64 Ki文字上限、外部設定・プラグイン禁止、HTML whitespace strict、埋め込み整形off。対応する構文検査は前後に実行する。候補だけを生成し、アプリはタブ・本文・バイト列・ワークスペース・検査条件が変化していない場合に既存の取り込みダイアログへ渡す。同時整形は1件。未保存編集がある場合は対象外。保存・ダウンロード・外部変更検出を再利用する。整形・Lintの生成候補は、ファイルで差し替えず、外部変更後は再承認できない。古い候補を閉じて再生成する。同期処理の途中停止は保証しない。
 
 ## 修正後ファイルの取り込み
 
