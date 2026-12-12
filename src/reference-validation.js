@@ -17,7 +17,8 @@ export function resolveReference(path, reference, knownPaths, html = false) {
   )
     return outside;
   const parts = path.split('/').slice(0, -1);
-  for (const raw of ref.split(/[?#]/, 1)[0].split('/')) {
+  const segments = ref.split(/[?#]/, 1)[0].split('/');
+  for (const [index, raw] of segments.entries()) {
     let part;
     try {
       part = decodeURIComponent(raw);
@@ -25,10 +26,12 @@ export function resolveReference(path, reference, knownPaths, html = false) {
       return { status: 'NOT RUN', message: '不正なパス表記' };
     }
     if (/[\/\\\u0000-\u001f]/.test(part)) return { status: 'NOT RUN', message: '不明確なパス表記' };
+    if (!part || (index === segments.length - 1 && (part === '.' || part === '..')))
+      return { status: 'NOT RUN', message: 'ディレクトリ・空パス区間は対象外' };
     if (part === '..') {
       if (!parts.length) return outside;
       parts.pop();
-    } else if (part !== '.' && part) parts.push(part);
+    } else if (part !== '.') parts.push(part);
   }
   const target = parts.join('/');
   return knownPaths.has(target)

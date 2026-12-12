@@ -11,6 +11,9 @@ test('resolves explicit relative paths without aliases, guessing or escaping the
   for (const ref of ['../../outside.js', '../%2Fsecret', '/src/x.js', './%zz', '//example.invalid/x']) {
     assert.equal(resolveReference('src/a.js', ref, files).status, 'NOT RUN', ref);
   }
+  for (const ref of ['./x.js/', './x.js/.', './x.js/%2e', '../lib//entry.js', '../lib/entry.js/..']) {
+    assert.equal(resolveReference('src/a.js', ref, files).status, 'NOT RUN', ref);
+  }
 });
 
 test('extracts only static module statements; invalid or oversized inputs are not a pass', () => {
