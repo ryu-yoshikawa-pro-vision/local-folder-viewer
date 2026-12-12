@@ -9,7 +9,8 @@ import { DelimitedError, inspectDelimitedTable } from './delimited.js';
  */
 
 const JS_EXTENSIONS = new Set(['js', 'mjs', 'cjs', 'gs']);
-export const supportsSyntax = (ext) => JS_EXTENSIONS.has(ext) || ['json', 'yaml', 'yml', 'csv', 'tsv'].includes(ext);
+export const supportsSyntax = (ext) =>
+  JS_EXTENSIONS.has(ext) || ['json', 'yaml', 'yml', 'csv', 'tsv'].includes(ext);
 const MAX_JS_CHARS = 256 * 1024;
 const MAX_JSON_CHARS = 1024 * 1024;
 const MAX_TABLE_CHARS = 2 * 1024 * 1024;
@@ -30,19 +31,36 @@ export function summarizeModes(modes, requested, edition) {
   const failed = selected.find((item) => item.status === 'FAIL');
   const incomplete = selected.find((item) => item.status === 'ERROR' || item.status === 'NOT RUN');
   const common = { check: 'JavaScript構文', mode: requested, edition, modes: selected };
-  if (incomplete)
-    return { ...common, ...incomplete, mode: requested, message: incomplete.message };
+  if (!selected.length)
+    return { ...common, status: 'NOT RUN', code: 'MODE_UNAVAILABLE', message: '指定形式の解析結果がありません。' };
+  if (incomplete) return { ...common, ...incomplete, mode: requested, message: incomplete.message };
   if (!passed.length && failed) return { ...common, ...failed, mode: requested };
   if (passed.length !== selected.length)
-    return { ...common, status: 'WARNING', code: 'JS_MODE_AMBIGUOUS', message: '一部の実行形式でのみ解析成功。実行形式を確認してください。' };
-  return { ...common, status: 'PASS', code: 'SYNTAX_OK', message: '指定文法の構文解析成功。対象環境の対応状況は未検証。' };
+    return {
+      ...common,
+      status: 'WARNING',
+      code: 'JS_MODE_AMBIGUOUS',
+      message: '一部の実行形式でのみ解析成功。実行形式を確認してください。',
+    };
+  return {
+    ...common,
+    status: 'PASS',
+    code: 'SYNTAX_OK',
+    message: '指定文法の構文解析成功。対象環境の対応状況は未検証。',
+  };
 }
 
-/** @param {string} text @param {string} ext @param {string} mode @param {'latest' | 2022} edition */
+/** @param {string} text @param {string} ext @param {string} mode @param {'latest' | 2022} edition @returns {SyntaxResult} */
 function validateJavaScript(text, ext, mode, edition) {
   const check = 'JavaScript構文';
   if (text.length > MAX_JS_CHARS)
-    return { status: 'NOT RUN', check, code: 'INPUT_LIMIT', edition, message: '256 Ki文字の解析上限を超えています。' };
+    return {
+      status: 'NOT RUN',
+      check,
+      code: 'INPUT_LIMIT',
+      edition,
+      message: '256 Ki文字の解析上限を超えています。',
+    };
   /** @type {('module' | 'script' | 'commonjs')[]} */
   let modes = ['script'];
   if (ext === 'mjs') modes = ['module'];
@@ -59,7 +77,12 @@ function validateJavaScript(text, ext, mode, edition) {
       results.push({ mode: sourceType, status: 'PASS', code: 'SYNTAX_OK', message: '解析成功' });
     } catch (error) {
       if (error instanceof SyntaxError && error.message.startsWith('Not enough stack space to parse input')) {
-        results.push({ mode: sourceType, status: 'NOT RUN', code: 'PARSER_STACK_LIMIT', message: '解析器のスタック上限に達しました。' });
+        results.push({
+          mode: sourceType,
+          status: 'NOT RUN',
+          code: 'PARSER_STACK_LIMIT',
+          message: '解析器のスタック上限に達しました。',
+        });
       } else if (error instanceof SyntaxError) {
         const loc = /** @type {SyntaxError & { loc?: {line: number, column: number} }} */ (error).loc;
         results.push({
@@ -70,7 +93,12 @@ function validateJavaScript(text, ext, mode, edition) {
           ...(loc ? { line: loc.line, column: loc.column + 1 } : {}),
         });
       } else {
-        results.push({ mode: sourceType, status: 'ERROR', code: 'PARSER_ERROR', message: '構文解析器が処理を完了できませんでした。' });
+        results.push({
+          mode: sourceType,
+          status: 'ERROR',
+          code: 'PARSER_ERROR',
+          message: '構文解析器が処理を完了できませんでした。',
+        });
       }
     }
   }
@@ -117,8 +145,12 @@ export function validateSyntax(text, ext, mode = 'auto', edition = 'latest') {
       };
     try {
       const docs = parseAllDocuments(text, { uniqueKeys: true, schema: 'core' });
-      const errors = docs.flatMap((doc, i) => doc.errors.map((issue) => ({ issue, document: i + 1, severity: 'FAIL' })));
-      const warnings = docs.flatMap((doc, i) => doc.warnings.map((issue) => ({ issue, document: i + 1, severity: 'WARNING' })));
+      const errors = docs.flatMap((doc, i) =>
+        doc.errors.map((issue) => ({ issue, document: i + 1, severity: 'FAIL' })),
+      );
+      const warnings = docs.flatMap((doc, i) =>
+        doc.warnings.map((issue) => ({ issue, document: i + 1, severity: 'WARNING' })),
+      );
       const issues = [...errors, ...warnings];
       if (issues.length) {
         const diagnostics = issues.slice(0, 20).map(({ issue, document, severity }) => {
@@ -139,8 +171,16 @@ export function validateSyntax(text, ext, mode = 'auto', edition = 'latest') {
           diagnosticCount: issues.length,
         };
       }
-      if (!docs.length || docs.every((doc) => doc.contents == null || (doc.contents.range?.[0] === doc.contents.range?.[1])))
-        return { status: 'WARNING', check, code: 'EMPTY_INPUT', message: '空のYAMLです。内容の妥当性は未検証。' };
+      if (
+        !docs.length ||
+        docs.every((doc) => doc.contents == null || doc.contents.range?.[0] === doc.contents.range?.[1])
+      )
+        return {
+          status: 'WARNING',
+          check,
+          code: 'EMPTY_INPUT',
+          message: '空のYAMLです。内容の妥当性は未検証。',
+        };
       return { status: 'PASS', check, code: 'SYNTAX_OK', message: 'YAMLの構文は正常です。' };
     } catch (_) {
       return { status: 'ERROR', check, code: 'PARSER_ERROR', message: 'YAMLを解析できません。' };
@@ -195,7 +235,8 @@ export async function inspectSyntax(text, ext, mode = 'auto', signal = undefined
   const result = validateSyntax(text, ext, mode, edition);
   const durationMs = Math.round(performance.now() - started);
   signal?.throwIfAborted();
-  const contentHash = result.code === 'UNSUPPORTED' || result.code === 'INPUT_LIMIT' ? null : await syntaxContentHash(text);
+  const contentHash =
+    result.code === 'UNSUPPORTED' || result.code === 'INPUT_LIMIT' ? null : await syntaxContentHash(text);
   signal?.throwIfAborted();
   return { ...result, durationMs, contentHash, checkedAt: new Date().toISOString() };
 }
@@ -209,7 +250,12 @@ export function formatSyntaxResult(result) {
 /** Derive one explicit mode from the already evaluated automatic result. */
 export function reuseSyntaxMode(result, mode) {
   if (!result.modes?.some((item) => item.mode === mode)) return null;
-  return { ...result, ...summarizeModes(result.modes, mode, result.edition), reused: true };
+  const derived = { ...result, ...summarizeModes(result.modes, mode, result.edition), reused: true };
+  if (!derived.modes[0].line) {
+    delete derived.line;
+    delete derived.column;
+  }
+  return derived;
 }
 
 /** Keep only bounded diagnostics, never CSV headers or source text in the exported evidence. */
@@ -231,30 +277,51 @@ export function formatSyntaxEvidence(result) {
     formatSyntaxResult(result),
     ...(result.status === 'FAIL' && !result.line ? ['位置情報: 取得不可'] : []),
     '解析モード: ' + (result.mode || '該当なし'),
-    '解析器: ' + evidence.parser + (result.edition ? ' / ' + (result.edition === 'latest' ? '搭載版の最新文法' : 'ES2022') : ''),
-    ...(result.modes || []).map((item) =>
-      item.mode + ': ' + item.status + ' [' + item.code + '] ' +
-      (item.line ? item.line + '行 ' + item.column + '列: ' : '') + item.message),
-    ...(result.diagnostics || []).map((item) =>
-      '文書 ' + item.document + ': ' + item.severity + ' [' + item.code + '] ' +
-      (item.line ? item.line + '行 ' + item.column + '列: ' : '') + item.message),
+    '解析器: ' +
+      evidence.parser +
+      (result.edition ? ' / ' + (result.edition === 'latest' ? '搭載版の最新文法' : 'ES2022') : ''),
+    ...(result.modes || []).map(
+      (item) =>
+        item.mode +
+        ': ' +
+        item.status +
+        ' [' +
+        item.code +
+        '] ' +
+        (item.line ? item.line + '行 ' + item.column + '列: ' : '') +
+        item.message,
+    ),
+    ...(result.diagnostics || []).map(
+      (item) =>
+        '文書 ' +
+        item.document +
+        ': ' +
+        item.severity +
+        ' [' +
+        item.code +
+        '] ' +
+        (item.line ? item.line + '行 ' + item.column + '列: ' : '') +
+        item.message,
+    ),
     ...(result.diagnosticCount > 20 ? ['診断件数: ' + result.diagnosticCount + '（先頭20件）'] : []),
     '検証日時: ' + result.checkedAt,
     '解析時間: ' + result.durationMs + ' ms' + (result.reused ? '（元の解析結果を再利用）' : ''),
-    'SHA-256 (正規化本文 UTF-8): ' + (result.contentHash || (['UNSUPPORTED', 'INPUT_LIMIT'].includes(result.code) ? '省略（解析対象外）' : '取得不可')),
+    'SHA-256 (正規化本文 UTF-8): ' +
+      (result.contentHash ||
+        (['UNSUPPORTED', 'INPUT_LIMIT'].includes(result.code) ? '省略（解析対象外）' : '取得不可')),
     SYNTAX_SCOPE,
   ].join('\n');
 }
 
 /** Convert a one-based UTF-16 diagnostic position to a textarea offset. */
-export function syntaxOffset(text, line, column) {
+export function syntaxOffset(text, line, column, javascript = false) {
   if (!Number.isInteger(line) || !Number.isInteger(column) || line < 1 || column < 1) return null;
+  const breaks = javascript ? /\r\n|[\n\r\u2028\u2029]/g : /\r\n|[\r\n]/g;
   let start = 0;
   for (let n = 1; n < line; n++) {
-    const next = text.indexOf('\n', start);
-    if (next < 0) return null;
-    start = next + 1;
+    if (!breaks.exec(text)) return null;
+    start = breaks.lastIndex;
   }
-  const end = text.indexOf('\n', start);
-  return Math.min(start + column - 1, end < 0 ? text.length : end);
+  const next = breaks.exec(text);
+  return Math.min(start + column - 1, next ? next.index : text.length);
 }

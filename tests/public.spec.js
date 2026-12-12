@@ -89,6 +89,9 @@ test('published bundle and ZIP editing @public', async ({ page }, testInfo) => {
   await expect(page.locator('.md-body h1')).toHaveText('Sample');
   await expect(refresh).toHaveAttribute('data-tooltip', /ZIPは再選択/);
   await expect(page.locator('.md-body strong')).toHaveText('bold');
+  await expect(
+    page.locator('.tab-panel:not(.is-inactive)').getByRole('button', { name: '構文検査', exact: true }),
+  ).toBeDisabled();
   await page.getByRole('button', { name: 'app.js', exact: true }).click();
   const jsPanel = page.locator('.tab-panel[data-file-path="demo/app.js"]:not(.is-inactive)');
   const syntaxButton = jsPanel.getByRole('button', { name: '構文検査', exact: true });

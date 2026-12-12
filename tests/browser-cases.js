@@ -164,9 +164,15 @@ const regressionCases = {
       if (dialog.open) dialog.close();
     }
     await openFile('a.js');
-    t.assert(tab.bodyEl.querySelector('.tab-syntax summary').textContent.includes('PASS'), 'missing retained result');
+    t.assert(
+      tab.bodyEl.querySelector('.tab-syntax summary').textContent.includes('PASS'),
+      'missing retained result',
+    );
     t.edit(tab, 'const x = ;');
-    t.assert(tab.bodyEl.querySelector('.tab-syntax summary').textContent.includes('STALE'), 'missing stale result');
+    t.assert(
+      tab.bodyEl.querySelector('.tab-syntax summary').textContent.includes('STALE'),
+      'missing stale result',
+    );
     showSyntaxReview(tab);
     await t.until(() => state.textContent === 'FAIL');
     document.getElementById('syntax-jump').click();

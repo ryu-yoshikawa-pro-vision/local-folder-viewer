@@ -56,7 +56,8 @@ export async function prepareReplacementText(text, name, target, signal = undefi
     if (next && old && JSON.stringify(old.header) !== JSON.stringify(next.header))
       warnings.push('表のヘッダーが変わっています。');
   }
-  if (['FAIL', 'ERROR', 'WARNING'].includes(validation.status)) warnings.push(validation.message);
+  if (['FAIL', 'ERROR', 'WARNING'].includes(validation.status))
+    warnings.push((target.kind === 'tabular' ? '候補のCSV/TSV: ' : '') + validation.message);
   signal?.throwIfAborted();
   const diff = await buildReplacementDiff(target.savedText, text, signal);
   signal?.throwIfAborted();

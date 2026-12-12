@@ -1,7 +1,14 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { inspectSyntax, reuseSyntaxMode, syntaxContentHash, syntaxEvidence, syntaxOffset, validateSyntax } from '../src/syntax-validation.js';
+import {
+  inspectSyntax,
+  reuseSyntaxMode,
+  syntaxContentHash,
+  syntaxEvidence,
+  syntaxOffset,
+  validateSyntax,
+} from '../src/syntax-validation.js';
 import { prepareReplacement } from '../src/replacement-validation.js';
 
 test('JavaScript parser validates without executing source and uses explicit grammar', () => {
@@ -24,7 +31,10 @@ test('JavaScript parser validates without executing source and uses explicit gra
   assert.equal(validateSyntax(modern, 'mjs').status, 'PASS');
   assert.equal(validateSyntax(modern, 'mjs', 'auto', 2022).status, 'FAIL');
   const auto = validateSyntax('export const x = 1;', 'js');
-  assert.deepEqual(auto.modes.map((item) => item.status), ['PASS', 'FAIL', 'FAIL']);
+  assert.deepEqual(
+    auto.modes.map((item) => item.status),
+    ['PASS', 'FAIL', 'FAIL'],
+  );
   const deep = validateSyntax('('.repeat(20000) + '0' + ')'.repeat(20000), 'mjs');
   assert.equal(deep.status, 'NOT RUN');
   assert.equal(deep.code, 'PARSER_STACK_LIMIT');
@@ -84,6 +94,8 @@ test('snapshot evidence is exact and abort is cooperative', async () => {
   assert.equal((await inspectSyntax('abc', 'md')).contentHash, null);
   assert.equal(syntaxOffset('abc\ndef', 2, 2), 5);
   assert.equal(syntaxOffset('abc', 2, 1), null);
+  assert.equal(syntaxOffset('abc\u2028def', 2, 2, true), 5);
+  assert.equal(syntaxOffset('abc\r\ndef', 2, 2), 6);
   assert.equal(syntaxEvidence(await inspectSyntax('SECRET\n1', 'csv')).table, undefined);
   await assert.rejects(inspectSyntax(text, 'mjs', 'auto', AbortSignal.abort()), { name: 'AbortError' });
 });

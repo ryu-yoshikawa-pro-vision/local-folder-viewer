@@ -559,7 +559,7 @@ function resetCopyFeedback() {
   copyStatusEl.textContent = '';
 }
 
-async function copyText(text, btnEl) {
+async function copyText(text, btnEl, signal = undefined) {
   const request = ++latestCopyRequest;
   resetCopyFeedback();
   let copied = false;
@@ -571,7 +571,7 @@ async function copyText(text, btnEl) {
       /* fallback */
     }
   }
-  if (!copied && request !== latestCopyRequest) return false;
+  if (!copied && (request !== latestCopyRequest || signal?.aborted)) return false;
   if (!copied) {
     const previousFocus = document.activeElement;
     const ta = document.createElement('textarea');
@@ -591,7 +591,7 @@ async function copyText(text, btnEl) {
         previousFocus.focus({ preventScroll: true });
     }
   }
-  if (request !== latestCopyRequest) return false;
+  if (request !== latestCopyRequest || signal?.aborted) return false;
   if (!copied) {
     showNotice('クリップボードへのコピーを実行できませんでした。');
     return false;
@@ -2522,7 +2522,7 @@ function syntaxMetadata(tab) {
     snapshot: tab.isDirty ? '未保存の下書き' : '読み込み済みの本文',
     encoding: tab.encoding || '不明',
     newline: 'LFに正規化',
-    originalBytes: tab.canSave ? '元形式への往復変換可（外部変更未確認）' : '元バイト列との一致は未保証',
+    originalBytes: tab.canSave ? '読込時の元形式は往復変換可（外部変更未確認）' : '元バイト列との一致は未保証',
   };
 }
 
@@ -2533,7 +2533,9 @@ function syntaxReportText(record) {
     '内容: ' + meta.snapshot,
     '文字コード: ' + meta.encoding + ' / ' + meta.newline,
     meta.originalBytes,
-    record.stale ? 'STALE — 過去のスナップショット。再検査してください。' : '対象は開始時のスナップショット。',
+    record.stale
+      ? 'STALE — 過去のスナップショット。再検査してください。'
+      : '対象は開始時のスナップショット。',
     formatSyntaxEvidence(record.result),
   ].join('\n');
 }
@@ -2545,7 +2547,10 @@ function renderTabSyntax(tab) {
   host.hidden = !record;
   if (!record) return;
   host.querySelector('summary').textContent =
-    '構文検査: ' + (record.stale ? 'STALE — 再検査が必要' : record.result.status);
+    '構文検査: ' +
+    (record.stale
+      ? 'STALE — 再検査が必要'
+      : record.result.status + (record.result.line ? ' — ' + record.result.line + '行目' : ''));
   host.querySelector('pre').textContent = syntaxReportText(record);
   const jump = /** @type {HTMLButtonElement} */ (host.querySelector('.syntax-jump'));
   jump.disabled = record.stale || !record.result.line || tab.isSaving || tab.isReloading;
@@ -2564,7 +2569,12 @@ function invalidateTabSyntax(tab) {
 
 function jumpToSyntax(tab, record) {
   if (tab.disposed || record.stale || tab.isSaving || tab.isReloading || tab.id !== activeTabId) return;
-  const offset = syntaxOffset(tab.draftText, record.result.line, record.result.column);
+  const offset = syntaxOffset(
+    tab.draftText,
+    record.result.line,
+    record.result.column,
+    record.result.check === 'JavaScript構文',
+  );
   if (offset === null) return;
   enterEditMode(tab);
   tab.textareaEl.focus();
@@ -2577,7 +2587,13 @@ function jumpToSyntax(tab, record) {
 
 function showSyntaxReview(tab) {
   const dialog = /** @type {HTMLDialogElement} */ (document.getElementById('syntax-dialog'));
-  if (document.querySelector('dialog[open]') || tab.disposed || tab.isSaving || tab.isReloading || !supportsSyntax(tab.ext))
+  if (
+    document.querySelector('dialog[open]') ||
+    tab.disposed ||
+    tab.isSaving ||
+    tab.isReloading ||
+    !supportsSyntax(tab.ext)
+  )
     return;
   syntaxSession?.cleanup();
   const output = document.getElementById('syntax-report');
@@ -2640,6 +2656,8 @@ function showSyntaxReview(tab) {
         (await inspectSyntax(text, tab.ext, requested, controller.signal, grammar));
       if (!current()) return;
       const stale = tab.disposed || tab.draftText !== text;
+      // The table header is used by replacement checks only; never retain it per tab.
+      delete result.table;
       record = {
         metadata,
         result,
@@ -2661,7 +2679,7 @@ function showSyntaxReview(tab) {
         syntaxCopyPending = true;
         copy.disabled = json.disabled = true;
         try {
-          const copied = await copyText(value, null);
+          const copied = await copyText(value, null, controller.signal);
           if (current()) feedback.textContent = copied ? 'コピーしました。' : 'コピーできませんでした。';
         } finally {
           syntaxCopyPending = false;
@@ -2672,7 +2690,8 @@ function showSyntaxReview(tab) {
       };
       copy.disabled = json.disabled = syntaxCopyPending;
       copy.onclick = () => copyReport(report);
-      json.onclick = () => copyReport(JSON.stringify({ ...metadata, stale, ...syntaxEvidence(result) }, null, 2));
+      json.onclick = () =>
+        copyReport(JSON.stringify({ ...metadata, stale, ...syntaxEvidence(result) }, null, 2));
       jump.disabled = stale || !result.line;
       jump.onclick = () => {
         dialog.close();
@@ -3138,7 +3157,15 @@ async function revertTabDraft(tab) {
 
 /** @param {TabRecord} tab @param {File} [initialFile] */
 function openReplacementReview(tab, initialFile) {
-  if (!tab?.editable || tab.disposed || tab.isDirty || tab.isSaving || tab.isReloading) return;
+  if (
+    !tab?.editable ||
+    tab.disposed ||
+    tab.isDirty ||
+    tab.isSaving ||
+    tab.isReloading ||
+    document.querySelector('dialog[open]')
+  )
+    return;
   const entry = workspaceFiles.get(tab.path);
   const epoch = workspaceEpoch;
   let savedBytes = tab.savedBytes;

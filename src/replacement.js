@@ -267,7 +267,10 @@ export function showReplacementReview(target, actions, initialFile) {
       : '変更はありません。';
     status.textContent += ' / 構文検査: ' + candidate.validation.status;
     validationReport.textContent =
-      '対象: 取り込み候補 / UTF-8 / LFに正規化\n出力形式: ' + format + '\n' + formatSyntaxEvidence(candidate.validation);
+      '対象: 取り込み候補 / UTF-8 / LFに正規化\n出力形式: ' +
+      format +
+      '\n' +
+      formatSyntaxEvidence(candidate.validation);
     for (const warning of candidate.warnings) {
       const li = document.createElement('li');
       li.textContent = warning;
