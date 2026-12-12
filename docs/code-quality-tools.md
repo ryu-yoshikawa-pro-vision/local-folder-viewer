@@ -58,3 +58,5 @@
 直接バンドルの失敗箇所は `lib/linter/linter.js` と `lib/services/processor-service.js` の `node:path`。公式webpack構成（ESLint v10.16.0）もNode polyfillを使用する。`path-browserify` 1.0.1（MIT、依存なし）を検証専用dev依存として固定し、esbuild aliasによる実動作を確認する。製品には同梱しない。
 
 ESLintの `lib/config/config.js` はルール設定の検証でAjvの `compile(schema)` を呼ぶ。固定されているAjv 6系の `lib/compile/index.js` は `new Function` を使用するため現行CSP下の実行は成立しない可能性がある。実際の結果をプローブで確認し、CSP緩和やスキーマ検証の無効化は行わない。成立しない場合はビルド時の検証器生成またはCSP対応の別エンジンを比較し、限定ルールの独自実装をESLint互換と表示しない。
+
+初回互換層CI（48988537095）は試験用HTMLの初期化結果が設定されず、プローブ待機で30秒タイムアウト。静的・単体・性能は成功。待機時間の延長ではなく、load完了後に同期登録されるはずのPromiseの有無とpageerror/CSPコンソールを収集し、技術検証のBLOCKED理由を報告する方式へ修正する。Prettierの成功・通信なし・CSP違反なしのアサーションは維持する。

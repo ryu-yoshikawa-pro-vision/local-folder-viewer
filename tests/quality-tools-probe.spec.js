@@ -113,11 +113,15 @@ async function runOfflineProbe(page, testInfo, source) {
     await route.abort();
   });
   await page.goto(pathToFileURL(path).href);
-  await page.waitForFunction(() => Boolean(globalThis.probe));
-  const result = await page.evaluate(() => globalThis.probe);
+  // The probe promise is installed synchronously by its inline script. A missing
+  // promise after load means startup failed; capture that failure instead of waiting.
+  const result = await page.evaluate(() => globalThis.probe || null);
   expect(outgoing).toEqual([]);
-  expect(errors).toEqual([]);
-  return { ...result, cspErrors };
+  return {
+    ...(result || { ok: false, error: 'Inline probe did not initialize' }),
+    pageErrors: errors,
+    cspErrors,
+  };
 }
 
 test('Prettier standalone offline feasibility', async ({ page }, testInfo) => {
@@ -125,6 +129,7 @@ test('Prettier standalone offline feasibility', async ({ page }, testInfo) => {
   const result = await runOfflineProbe(page, testInfo, source);
   expect(result.ok, result.error).toBe(true);
   expect(result.cspErrors).toEqual([]);
+  expect(result.pageErrors).toEqual([]);
   expect(result.value.results).toHaveLength(9);
   expect(result.value.results.every((item) => item.changed && item.idempotent)).toBe(true);
   expect(result.value.results[0].output).toBe('const x = { a: 1 };\n');
@@ -146,6 +151,8 @@ test('ESLint universal browser feasibility', async ({ page }, testInfo) => {
   const result = await runOfflineProbe(page, testInfo, source);
   console.log('QUALITY_PROBE eslint ' + JSON.stringify({ bytes: Buffer.byteLength(source), ...result }));
   if (!result.ok) return;
+  expect(result.pageErrors).toEqual([]);
+  expect(result.cspErrors).toEqual([]);
   expect(result.value.rules).toContain('no-undef');
   expect(result.value.rules).toContain('no-unused-vars');
   expect(result.value.fixed).toBe(true);
@@ -164,6 +171,7 @@ test('ESLint path polyfill and strict CSP feasibility', async ({ page }, testInf
   const supported =
     result.ok &&
     result.cspErrors.length === 0 &&
+    result.pageErrors.length === 0 &&
     result.value.rules.includes('no-undef') &&
     result.value.rules.includes('no-unused-vars') &&
     result.value.fixed;
