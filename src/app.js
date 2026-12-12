@@ -500,6 +500,8 @@ function revokeTabResources(tab) {
   }
   syntaxRecords.delete(tab);
   syntaxSettings.delete(tab);
+  lintRecords.delete(tab);
+  lintSettings.delete(tab);
   if (lintSession?.tab === tab) lintSession.close();
   tab.renderController?.abort();
   tab.reloadController?.abort();
@@ -1264,6 +1266,7 @@ function setTabPanelFocus(tab, enabled) {
   }
   setPanelKeyboardFocusEnabled(tab.headerEl, enabled);
   setPanelKeyboardFocusEnabled(tab.bodyEl.querySelector('.tab-syntax'), enabled);
+  setPanelKeyboardFocusEnabled(tab.bodyEl.querySelector('.tab-lint'), enabled);
   setPanelKeyboardFocusEnabled(tab.editorWrapEl, enabled);
   setTabPreviewFocus(tab, enabled && !tab.isEditing);
 }
@@ -2608,7 +2611,10 @@ function renderTabSyntax(tab) {
 }
 
 function invalidateTabSyntax(tab) {
+  const lint = lintRecords.get(tab);
+  if (lint) lint.stale = true;
   if (lintSession?.tab === tab) lintSession.abort();
+  renderTabLint(tab);
   const record = syntaxRecords.get(tab);
   if (record && !record.stale) {
     record.stale = true;
@@ -2862,7 +2868,78 @@ function showSyntaxReview(tab, force = false) {
   void run();
 }
 
+// One bounded diagnostic result per live tab; no additional source snapshot is retained.
+const lintRecords = new WeakMap();
+const lintSettings = new WeakMap();
 let lintSession = null;
+
+function lintReportText(record) {
+  const meta = record.metadata;
+  return [
+    '対象: ' + meta.file,
+    '内容: ' + meta.snapshot,
+    '文字コード: ' + meta.encoding + ' / ' + meta.newline,
+    meta.originalBytes,
+    '現在の状態: ' + (record.stale ? 'STALE / 現在の本文は未検証' : record.result.status),
+    record.stale ? '以下は過去の検証結果（現在の判定ではありません）:' : '対象は開始時のスナップショット。',
+    formatLintEvidence(record.result),
+  ].join('\n');
+}
+
+function tabQualityEvidence(tab) {
+  const syntax = syntaxRecords.get(tab);
+  const lint = lintRecords.get(tab);
+  return {
+    file: getFullDisplayPath(tab.path),
+    syntax: syntax
+      ? {
+          ...syntax.metadata,
+          freshness: syntax.stale ? 'STALE' : 'CURRENT',
+          currentStatus: syntax.stale ? 'NOT RUN' : syntax.result.status,
+          result: syntaxEvidence(syntax.result),
+        }
+      : { freshness: 'NOT RUN', currentStatus: 'NOT RUN' },
+    lint: lint
+      ? {
+          ...lint.metadata,
+          freshness: lint.stale ? 'STALE' : 'CURRENT',
+          currentStatus: lint.stale ? 'NOT RUN' : lint.result.status,
+          result: lint.result,
+        }
+      : { freshness: 'NOT RUN', currentStatus: 'NOT RUN' },
+  };
+}
+
+function renderTabLint(tab) {
+  const host = tab.bodyEl.querySelector('.tab-lint');
+  if (!host) return;
+  const record = lintRecords.get(tab);
+  const running = lintSession?.tab === tab && document.getElementById('lint-state').dataset.status === 'RUNNING';
+  host.hidden = !record && !running;
+  const busy = tab.isSaving || tab.isReloading || running;
+  const recheck = /** @type {HTMLButtonElement} */ (host.querySelector('.lint-recheck'));
+  const copy = /** @type {HTMLButtonElement} */ (host.querySelector('.lint-inline-copy'));
+  recheck.disabled = Boolean(busy || !supportsLint(tab.ext));
+  copy.disabled = Boolean(busy || !record);
+  if (!record && !running) {
+    host.querySelector('summary').textContent = '';
+    host.querySelector('pre').textContent = '';
+    delete host.dataset.status;
+    return;
+  }
+  host.dataset.status = running ? 'RUNNING' : record.stale ? 'STALE' : record.result.status;
+  host.querySelector('summary').textContent =
+    'Lint: ' +
+    (running
+      ? 'RUNNING — 検査中（現在の判定は未確定）'
+      : record.stale
+        ? 'STALE — 再検査が必要'
+        : record.result.status + ' / ' + LINT_PROFILES[record.result.profile].label);
+  host.querySelector('pre').textContent = running
+    ? '検査中。完了まで現在の判定は未確定です。'
+    : lintReportText(record);
+  setPanelKeyboardFocusEnabled(host, tab.id === activeTabId);
+}
 
 /** @param {TabRecord} tab */
 function showLintReview(tab) {
@@ -2892,6 +2969,7 @@ function showLintReview(tab) {
     option.textContent = LINT_PROFILES[key].label;
     profile.append(option);
   }
+  profile.value = lintSettings.get(tab) || profile.value;
   const session = {
     tab,
     abort() {
@@ -2914,6 +2992,7 @@ function showLintReview(tab) {
       profile.replaceChildren();
       state.textContent = output.textContent = '';
       delete state.dataset.status;
+      renderTabLint(tab);
       if (trigger?.isConnected) trigger.focus({ preventScroll: true });
     },
   };
@@ -2923,29 +3002,33 @@ function showLintReview(tab) {
     controller.abort();
     controller = new AbortController();
     const signal = controller.signal;
+    const selected = profile.value;
+    const previous = lintRecords.get(tab);
+    if (previous && previous.result.profile !== selected) previous.stale = true;
+    lintSettings.set(tab, selected);
     const current = () => lintSession === session && dialog.open && !signal.aborted && tab.draftText === text;
     state.textContent = 'RUNNING — Lint中…';
     state.dataset.status = 'RUNNING';
     output.textContent = '';
     copy.disabled = true;
     copy.onclick = null;
+    renderTabLint(tab);
     try {
-      const result = await inspectLint(text, tab.ext, profile.value, signal);
+      const result = await inspectLint(text, tab.ext, selected, signal);
       if (!current()) return;
       state.textContent = result.status;
       state.dataset.status = result.status;
-      output.textContent = [
-        '対象: ' + metadata.file,
-        '内容: ' + metadata.snapshot,
-        formatLintEvidence(result),
-      ].join('\n');
+      const record = { metadata, result, stale: false };
+      lintRecords.set(tab, record);
+      output.textContent = lintReportText(record);
+      renderTabLint(tab);
       copy.disabled = false;
       copy.onclick = async () => {
         if (!current()) return;
         copy.disabled = true;
         try {
           await copyText(
-            JSON.stringify({ ...metadata, freshness: 'CURRENT', result }, null, 2),
+            JSON.stringify({ ...metadata, freshness: 'CURRENT', currentStatus: result.status, result }, null, 2),
             null,
             signal,
           );
@@ -2957,6 +3040,8 @@ function showLintReview(tab) {
       if (current()) {
         state.textContent = 'ERROR — Lintを完了できませんでした。';
         state.dataset.status = 'ERROR';
+        lintRecords.delete(tab);
+        renderTabLint(tab);
       }
     }
   };
@@ -2976,6 +3061,7 @@ function showLintReview(tab) {
 function renderEditableTabHeader(tab) {
   if (!tab || !tab.headerEl) return;
   renderTabSyntax(tab);
+  renderTabLint(tab);
   const entry = workspaceFiles.get(tab.path);
   const hasHandle = Boolean(entry && entry.fileHandle && tab.canSave);
 
@@ -3670,6 +3756,11 @@ async function saveTabToDisk(tab, replacementText) {
       syntax.metadata = syntaxMetadata(tab);
       renderTabSyntax(tab);
     }
+    const lint = lintRecords.get(tab);
+    if (lint && !lint.stale) {
+      lint.metadata = syntaxMetadata(tab);
+      renderTabLint(tab);
+    }
     if (tab.disposed || epoch !== workspaceEpoch) return { ok: true, conflict: false, message: '' };
     hideNotice();
     updateTabSemanticBanner(tab, tab.id === activeTabId);
@@ -3865,6 +3956,29 @@ async function setupEditableTextPanel(tab, entry, bytes) {
   syntaxHost.append(summary, report, controls);
   tab.bodyEl.appendChild(headerEl);
   tab.bodyEl.appendChild(syntaxHost);
+  if (supportsLint(tab.ext)) {
+    const lintHost = document.createElement('details');
+    lintHost.className = 'tab-lint';
+    lintHost.hidden = true;
+    const lintControls = document.createElement('div');
+    lintControls.className = 'replacement-controls';
+    const lintRecheck = document.createElement('button');
+    lintRecheck.type = 'button';
+    lintRecheck.className = 'btn-open-folder lint-recheck';
+    lintRecheck.textContent = '再検査・設定';
+    lintRecheck.addEventListener('click', () => showLintReview(tab));
+    const lintCopy = document.createElement('button');
+    lintCopy.type = 'button';
+    lintCopy.className = 'btn-open-folder lint-inline-copy';
+    lintCopy.textContent = '構文・Lint証跡をJSONでコピー';
+    lintCopy.addEventListener('click', () => {
+      if (!lintCopy.disabled && !tab.disposed && tab.id === activeTabId)
+        void copyText(JSON.stringify(tabQualityEvidence(tab), null, 2), null);
+    });
+    lintControls.append(lintRecheck, lintCopy);
+    lintHost.append(document.createElement('summary'), document.createElement('pre'), lintControls);
+    tab.bodyEl.appendChild(lintHost);
+  }
   tab.bodyEl.appendChild(renderedWrapEl);
   tab.bodyEl.appendChild(editorWrapEl);
 
