@@ -1,5 +1,13 @@
 import { MAX_CSV_PARSED_CELLS, MAX_CSV_ROWS, MAX_CSV_COLUMNS } from './constants.js';
 
+export class DelimitedError extends Error {
+  constructor(code, message, offset) {
+    super(message);
+    this.code = code;
+    this.offset = offset;
+  }
+}
+
 /** CSV/TSV: preserve empty records and reject malformed quoted fields. */
 function scanDelimitedTable(text, delimiter, onRow) {
   if (!text) return;
@@ -10,9 +18,10 @@ function scanDelimitedTable(text, delimiter, onRow) {
     closedQuote = false,
     started = false;
   let cells = 0;
+  let offset = 0;
   const pushField = () => {
     if (++cells > MAX_CSV_PARSED_CELLS || row.length >= MAX_CSV_COLUMNS)
-      throw new Error('解析セル数または列数が上限を超えています。');
+      throw new DelimitedError('LIMIT', '解析セル数または列数が上限を超えています。', offset);
     row.push(field);
     field = '';
     closedQuote = false;
@@ -20,12 +29,13 @@ function scanDelimitedTable(text, delimiter, onRow) {
   };
   const pushRow = () => {
     pushField();
-    if (rowCount >= MAX_CSV_ROWS) throw new Error('解析行数が上限を超えています。');
+    if (rowCount >= MAX_CSV_ROWS) throw new DelimitedError('LIMIT', '解析行数が上限を超えています。', offset);
     rowCount++;
     onRow(row);
     row = [];
   };
   for (let i = 0; i < text.length; i++) {
+    offset = i;
     const ch = text[i];
     if (quoted) {
       if (ch === '"') {
@@ -46,12 +56,13 @@ function scanDelimitedTable(text, delimiter, onRow) {
       quoted = true;
       started = true;
     } else {
-      if (closedQuote || ch === '"') throw new Error('引用符の位置が不正です');
+      if (closedQuote || ch === '"') throw new DelimitedError('SYNTAX', '引用符の位置が不正です', i);
       field += ch;
       started = true;
     }
   }
-  if (quoted) throw new Error('引用符が閉じられていません');
+  offset = text.length;
+  if (quoted) throw new DelimitedError('SYNTAX', '引用符が閉じられていません', offset);
   if (started || closedQuote || row.length) pushRow();
 }
 

@@ -64,6 +64,14 @@ import {
 } from './utils.js';
 import { parseFrontmatter } from './parsers.js';
 import { showReplacementReview } from './replacement.js';
+import {
+  formatSyntaxEvidence,
+  inspectSyntax,
+  reuseSyntaxMode,
+  supportsSyntax,
+  syntaxEvidence,
+  syntaxOffset,
+} from './syntax-validation.js';
 import { rasterImagePixels } from './image-limits.js';
 import { iconSvg, setActionIcon, setIconTooltip, initActionTooltips } from './action-icons.js';
 
@@ -477,6 +485,13 @@ function editExceedsTabBudget() {
 function revokeTabResources(tab) {
   if (!tab) return;
   tab.disposed = true;
+  if (syntaxSession?.tab === tab) {
+    const dialog = /** @type {HTMLDialogElement} */ (document.getElementById('syntax-dialog'));
+    dialog.close();
+    syntaxSession?.cleanup();
+  }
+  syntaxRecords.delete(tab);
+  syntaxSettings.delete(tab);
   tab.renderController?.abort();
   tab.reloadController?.abort();
   tab.renderSeq = (tab.renderSeq || 0) + 1;
@@ -531,7 +546,9 @@ function hideNotice() {
 }
 
 const copyStatusEl = document.getElementById('copy-status');
+const clipboardBusyMessage = 'コピー処理中です。完了後に再試行してください。';
 let latestCopyRequest = 0;
+let clipboardBusy = false;
 let copyFeedbackButton = null;
 let copyFeedbackTimer = 0;
 
@@ -545,7 +562,22 @@ function resetCopyFeedback() {
   copyStatusEl.textContent = '';
 }
 
-async function copyText(text, btnEl) {
+async function copyText(text, btnEl, signal = undefined) {
+  if (signal?.aborted) return false;
+  if (clipboardBusy) {
+    showNotice(clipboardBusyMessage);
+    return false;
+  }
+  if (noticeTextEl.textContent === clipboardBusyMessage) hideNotice();
+  clipboardBusy = true;
+  try {
+    return await performCopy(text, btnEl, signal);
+  } finally {
+    clipboardBusy = false;
+  }
+}
+
+async function performCopy(text, btnEl, signal) {
   const request = ++latestCopyRequest;
   resetCopyFeedback();
   let copied = false;
@@ -557,7 +589,7 @@ async function copyText(text, btnEl) {
       /* fallback */
     }
   }
-  if (!copied && request !== latestCopyRequest) return false;
+  if (!copied && (request !== latestCopyRequest || signal?.aborted)) return false;
   if (!copied) {
     const previousFocus = document.activeElement;
     const ta = document.createElement('textarea');
@@ -566,7 +598,7 @@ async function copyText(text, btnEl) {
       ta.readOnly = true;
       ta.style.position = 'fixed';
       ta.style.left = '-9999px';
-      (document.querySelector('#replacement-dialog[open]') || document.body).appendChild(ta);
+      (document.querySelector('dialog[open]') || document.body).appendChild(ta);
       ta.select();
       copied = document.execCommand('copy');
     } catch (_) {
@@ -577,7 +609,7 @@ async function copyText(text, btnEl) {
         previousFocus.focus({ preventScroll: true });
     }
   }
-  if (request !== latestCopyRequest) return false;
+  if (request !== latestCopyRequest || signal?.aborted) return false;
   if (!copied) {
     showNotice('クリップボードへのコピーを実行できませんでした。');
     return false;
@@ -1172,7 +1204,7 @@ function updateTreeDirectory(btn) {
  * =========================================================================
  */
 const FOCUSABLE_SELECTOR =
-  'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), summary, iframe, object, embed, audio[controls], video[controls], [contenteditable]:not([contenteditable="false"]), [tabindex], .csv-table-wrap, .table-wrap, .source-pre, .plain-fallback, .md-body pre';
+  'a[href], button, input:not([disabled]), select:not([disabled]), textarea:not([disabled]), summary, iframe, object, embed, audio[controls], video[controls], [contenteditable]:not([contenteditable="false"]), [tabindex], .csv-table-wrap, .table-wrap, .source-pre, .plain-fallback, .md-body pre';
 
 /**
  * Prevent keyboard Tab focus from entering visually-clipped inactive tabs
@@ -1222,6 +1254,7 @@ function setTabPanelFocus(tab, enabled) {
     return;
   }
   setPanelKeyboardFocusEnabled(tab.headerEl, enabled);
+  setPanelKeyboardFocusEnabled(tab.bodyEl.querySelector('.tab-syntax'), enabled);
   setPanelKeyboardFocusEnabled(tab.editorWrapEl, enabled);
   setTabPreviewFocus(tab, enabled && !tab.isEditing);
 }
@@ -2496,8 +2529,332 @@ function downloadDraft(tab) {
   downloadBytes(bytes, tab.canSave ? tab.name : `${tab.name}.utf8.txt`);
 }
 
+// One bounded result per live tab; no source copy, storage or workspace-wide cache.
+const syntaxRecords = new WeakMap();
+let syntaxSession = null;
+let syntaxCopyPending = false;
+const syntaxSettings = new WeakMap();
+
+function getSyntaxSettings(tab) {
+  return syntaxSettings.get(tab) || { requested: 'auto', grammar: 'latest' };
+}
+
+function syntaxMetadata(tab) {
+  return {
+    file: getFullDisplayPath(tab.path),
+    snapshot: tab.isDirty ? '未保存の下書き' : '読み込み済みの本文',
+    encoding: tab.encoding || '不明',
+    newline: 'LFに正規化',
+    originalBytes: tab.canSave
+      ? '読込時の元形式は往復変換可（外部変更未確認）'
+      : '元バイト列との一致は未保証',
+  };
+}
+
+function syntaxReportText(record) {
+  const meta = record.metadata;
+  return [
+    '対象: ' + meta.file,
+    '内容: ' + meta.snapshot,
+    '文字コード: ' + meta.encoding + ' / ' + meta.newline,
+    meta.originalBytes,
+    '現在の状態: ' + (record.stale ? 'STALE / 現在の本文は未検証' : record.result.status),
+    record.stale ? '以下は過去の検証結果（現在の判定ではありません）:' : '対象は開始時のスナップショット。',
+    formatSyntaxEvidence(record.result),
+  ].join('\n');
+}
+
+function renderTabSyntax(tab) {
+  const host = tab.bodyEl.querySelector('.tab-syntax');
+  if (!host) return;
+  const record = syntaxRecords.get(tab);
+  const running =
+    syntaxSession?.tab === tab && document.getElementById('syntax-state').dataset.status === 'RUNNING';
+  host.hidden = !record && !running;
+  if (!record && !running) {
+    host.querySelector('summary').textContent = '';
+    host.querySelector('pre').textContent = '';
+    delete host.dataset.status;
+    return;
+  }
+  const busy = tab.isSaving || tab.isReloading || running;
+  const recheck = /** @type {HTMLButtonElement} */ (host.querySelector('.syntax-recheck'));
+  const copy = /** @type {HTMLButtonElement} */ (host.querySelector('.syntax-inline-copy'));
+  recheck.disabled = Boolean(busy || !supportsSyntax(tab.ext));
+  copy.disabled = Boolean(busy || !record);
+  host.dataset.status = running ? 'RUNNING' : record.stale ? 'STALE' : record.result.status;
+  host.querySelector('summary').textContent =
+    '構文検査: ' +
+    (running
+      ? 'RUNNING — 検査中（現在の判定は未確定）'
+      : record.stale
+        ? 'STALE — 再検査が必要'
+        : record.result.status + (record.result.line ? ' — ' + record.result.line + '行目' : ''));
+  host.querySelector('pre').textContent = running
+    ? '検査中。完了まで現在の判定は未確定です。'
+    : syntaxReportText(record);
+  const jump = /** @type {HTMLButtonElement} */ (host.querySelector('.syntax-jump'));
+  jump.disabled = Boolean(busy || !record || record.stale || !record.result.line);
+  setPanelKeyboardFocusEnabled(host, tab.id === activeTabId);
+}
+
+function invalidateTabSyntax(tab) {
+  const record = syntaxRecords.get(tab);
+  if (record && !record.stale) {
+    record.stale = true;
+    record.autoResult = null;
+    renderTabSyntax(tab);
+  }
+  if (syntaxSession?.tab === tab) syntaxSession.abort();
+}
+
+function jumpToSyntax(tab, record) {
+  if (tab.disposed || record.stale || tab.isSaving || tab.isReloading || tab.id !== activeTabId) return;
+  const offset = syntaxOffset(
+    tab.draftText,
+    record.result.line,
+    record.result.column,
+    record.result.check === 'JavaScript構文',
+  );
+  if (offset === null) return;
+  enterEditMode(tab);
+  tab.textareaEl.focus();
+  tab.textareaEl.setSelectionRange(offset, Math.min(offset + 1, tab.draftText.length));
+  tab.textareaEl.scrollIntoView({ block: 'nearest' });
+  const lineHeight = parseFloat(getComputedStyle(tab.textareaEl).lineHeight);
+  if (Number.isFinite(lineHeight))
+    tab.textareaEl.scrollTop = Math.max(0, (record.result.line - 3) * lineHeight);
+  const prefix = tab.draftText
+    .slice(0, offset)
+    .split(/\r\n|[\r\n\u2028\u2029]/)
+    .at(-1);
+  const context = document.createElement('canvas').getContext('2d');
+  if (context) {
+    const style = getComputedStyle(tab.textareaEl);
+    context.font = style.fontSize + ' ' + style.fontFamily;
+    const tabWidth = context.measureText(' ').width * 2;
+    let width = 0;
+    for (const [index, part] of prefix.split('\t').entries()) {
+      if (index && tabWidth > 0) width = (Math.floor(width / tabWidth) + 1) * tabWidth;
+      width += context.measureText(part).width;
+    }
+    tab.textareaEl.scrollLeft = Math.max(0, width - tab.textareaEl.clientWidth / 2);
+  }
+}
+
+function showSyntaxReview(tab, force = false) {
+  const dialog = /** @type {HTMLDialogElement} */ (document.getElementById('syntax-dialog'));
+  if (
+    document.querySelector('dialog[open]') ||
+    tab.disposed ||
+    tab.isSaving ||
+    tab.isReloading ||
+    !supportsSyntax(tab.ext)
+  )
+    return;
+  syntaxSession?.cleanup();
+  const output = document.getElementById('syntax-report');
+  const state = document.getElementById('syntax-state');
+  const feedback = document.getElementById('syntax-feedback');
+  const copy = /** @type {HTMLButtonElement} */ (document.getElementById('syntax-copy'));
+  const json = /** @type {HTMLButtonElement} */ (document.getElementById('syntax-json'));
+  const jump = /** @type {HTMLButtonElement} */ (document.getElementById('syntax-jump'));
+  const mode = /** @type {HTMLSelectElement} */ (document.getElementById('syntax-mode'));
+  const edition = /** @type {HTMLSelectElement} */ (document.getElementById('syntax-edition'));
+  const close = document.getElementById('syntax-close');
+  const text = tab.draftText;
+  const metadata = syntaxMetadata(tab);
+  const trigger = /** @type {HTMLElement | null} */ (document.activeElement);
+  let runController = new AbortController();
+  let invalidated = false;
+  let record = syntaxRecords.get(tab);
+  const session = {
+    tab,
+    abort: () => {
+      invalidated = true;
+      runController.abort();
+      mode.disabled = edition.disabled = true;
+      state.textContent = 'STALE — 再検査してください。';
+      state.dataset.status = 'STALE';
+      copy.onclick = json.onclick = jump.onclick = null;
+      copy.disabled = json.disabled = jump.disabled = true;
+      renderTabSyntax(tab);
+    },
+    cleanup: () => {
+      runController.abort();
+      if (syntaxSession !== session) return;
+      syntaxSession = null;
+      const retained = syntaxRecords.get(tab);
+      const selected = getSyntaxSettings(tab);
+      if (retained && (retained.grammar !== selected.grammar || retained.requested !== selected.requested)) {
+        retained.stale = true;
+        retained.autoResult = null;
+      }
+      output.textContent = state.textContent = feedback.textContent = '';
+      copy.onclick = json.onclick = jump.onclick = null;
+      copy.disabled = json.disabled = jump.disabled = true;
+      mode.onchange = edition.onchange = close.onclick = null;
+      mode.disabled = edition.disabled = false;
+      renderTabSyntax(tab);
+      dialog.onclose = dialog.oncancel = null;
+      if (trigger?.isConnected) trigger.focus({ preventScroll: true });
+    },
+  };
+  syntaxSession = session;
+  const settings = getSyntaxSettings(tab);
+  mode.value = settings.requested;
+  edition.value = String(settings.grammar);
+  document.getElementById('syntax-mode-label').hidden = tab.ext !== 'js';
+  document.getElementById('syntax-edition-label').hidden = !['js', 'mjs', 'cjs', 'gs'].includes(tab.ext);
+  const run = async () => {
+    if (invalidated) return;
+    const bypassCache = force;
+    force = false;
+    runController.abort();
+    const controller = new AbortController();
+    runController = controller;
+    const current = () => syntaxSession === session && dialog.open && !controller.signal.aborted;
+    const requested = mode.value;
+    const grammar = edition.value === '2022' ? 2022 : 'latest';
+    syntaxSettings.set(tab, { requested, grammar });
+    copy.disabled = json.disabled = jump.disabled = true;
+    copy.onclick = json.onclick = jump.onclick = null;
+    output.textContent = feedback.textContent = '';
+    state.textContent = 'RUNNING — 構文検査中…';
+    state.dataset.status = 'RUNNING';
+    renderTabSyntax(tab);
+    try {
+      const cached =
+        !bypassCache &&
+        record &&
+        !record.stale &&
+        record.grammar === grammar &&
+        record.result.status !== 'ERROR'
+          ? record
+          : null;
+      const automatic = cached?.autoResult?.status !== 'ERROR' ? cached?.autoResult : null;
+      let result;
+      try {
+        result =
+          (cached?.requested === requested ? cached.result : null) ||
+          (automatic && requested !== 'auto' ? reuseSyntaxMode(automatic, requested) : null) ||
+          (automatic && requested === 'auto' ? automatic : null) ||
+          (await inspectSyntax(text, tab.ext, requested, controller.signal, grammar));
+      } catch (_) {
+        if (!current()) return;
+        result = {
+          status: 'ERROR',
+          check: '構文検査',
+          code: 'INSPECTION_ERROR',
+          message: '検査を完了できませんでした。再試行してください。',
+          ...(['js', 'mjs', 'cjs', 'gs'].includes(tab.ext)
+            ? {
+                mode:
+                  tab.ext === 'js'
+                    ? requested
+                    : tab.ext === 'mjs'
+                      ? 'module'
+                      : tab.ext === 'cjs'
+                        ? 'commonjs'
+                        : 'script',
+                edition: grammar,
+              }
+            : {}),
+          contentHash: null,
+          durationMs: null,
+          checkedAt: new Date().toISOString(),
+        };
+      }
+      if (!current()) return;
+      const stale = tab.disposed || tab.draftText !== text;
+      // The table header is used by replacement checks only; never retain it per tab.
+      delete result.table;
+      record = {
+        metadata,
+        result,
+        grammar,
+        requested,
+        stale,
+        autoResult: requested === 'auto' && result.status !== 'ERROR' ? result : automatic || null,
+      };
+      if (!tab.disposed) {
+        syntaxRecords.set(tab, record);
+      }
+      const report = syntaxReportText(record);
+      state.textContent = stale ? 'STALE — 再検査してください。' : result.status;
+      state.dataset.status = stale ? 'STALE' : result.status;
+      renderTabSyntax(tab);
+      output.textContent = report;
+      const copyReport = async (value) => {
+        if (syntaxCopyPending || !current()) return;
+        syntaxCopyPending = true;
+        copy.disabled = json.disabled = true;
+        try {
+          const copied = await copyText(value, null, controller.signal);
+          if (current()) feedback.textContent = copied ? 'コピーしました。' : 'コピーできませんでした。';
+        } finally {
+          syntaxCopyPending = false;
+          if (
+            syntaxSession &&
+            dialog.open &&
+            copy.onclick &&
+            !['RUNNING', 'STALE'].includes(state.dataset.status)
+          )
+            copy.disabled = json.disabled = false;
+        }
+      };
+      copy.disabled = json.disabled = syntaxCopyPending || stale;
+      copy.onclick = () => copyReport(report);
+      json.onclick = () =>
+        copyReport(
+          JSON.stringify(
+            {
+              ...metadata,
+              freshness: stale ? 'STALE' : 'CURRENT',
+              currentStatus: stale ? 'NOT RUN' : result.status,
+              result: syntaxEvidence(result),
+            },
+            null,
+            2,
+          ),
+        );
+      jump.disabled = stale || !result.line;
+      jump.onclick = () => {
+        dialog.close();
+        session.cleanup();
+        jumpToSyntax(tab, record);
+      };
+    } catch (_) {
+      if (!current()) return;
+      state.textContent = 'ERROR — 検査を完了できませんでした。';
+      state.dataset.status = 'ERROR';
+      copy.onclick = json.onclick = jump.onclick = null;
+      copy.disabled = json.disabled = jump.disabled = true;
+      syntaxRecords.delete(tab);
+      record = null;
+      renderTabSyntax(tab);
+    }
+  };
+  mode.onchange = edition.onchange = run;
+  close.onclick = () => {
+    dialog.close();
+    session.cleanup();
+  };
+  dialog.oncancel = (event) => {
+    event.preventDefault();
+    dialog.close();
+    session.cleanup();
+  };
+  dialog.onclose = () => {
+    if (!dialog.open) session.cleanup();
+  };
+  dialog.showModal();
+  void run();
+}
+
 function renderEditableTabHeader(tab) {
   if (!tab || !tab.headerEl) return;
+  renderTabSyntax(tab);
   const entry = workspaceFiles.get(tab.path);
   const hasHandle = Boolean(entry && entry.fileHandle && tab.canSave);
 
@@ -2532,6 +2889,14 @@ function renderEditableTabHeader(tab) {
   importBtn.disabled = Boolean(tab.isDirty || tab.isSaving || tab.isReloading);
   importBtn.addEventListener('click', () => openReplacementReview(tab));
   metaEl.appendChild(importBtn);
+  const validateBtn = document.createElement('button');
+  validateBtn.type = 'button';
+  validateBtn.className = 'btn-action';
+  setActionIcon(validateBtn, 'code', '構文検査', '現在のファイルまたは下書きを実行せず検査する');
+  validateBtn.disabled = Boolean(tab.isSaving || tab.isReloading || !supportsSyntax(tab.ext));
+  if (!supportsSyntax(tab.ext)) setIconTooltip(validateBtn, 'この拡張子の構文検査には未対応です。');
+  validateBtn.addEventListener('click', () => showSyntaxReview(tab));
+  metaEl.appendChild(validateBtn);
   if (!hasHandle || tab.isDirty) {
     const downloadBtn = document.createElement('button');
     downloadBtn.type = 'button';
@@ -2779,6 +3144,7 @@ function ensureEditorTextareaMounted(tab) {
   const ta = document.createElement('textarea');
   ta.className = 'editor-textarea';
   ta.spellcheck = false;
+  if (supportsSyntax(tab.ext)) ta.wrap = 'off';
   ta.maxLength = MAX_TEXT_BYTES;
   ta.setAttribute('aria-label', `${tab.name} のエディタ（Escを押してからTabで移動）`);
   ta.value = tab.draftText;
@@ -2786,6 +3152,7 @@ function ensureEditorTextareaMounted(tab) {
   const handleEditChange = () => {
     if (tab.draftText === ta.value) return;
     tab.draftText = ta.value;
+    invalidateTabSyntax(tab);
     tab.renderController?.abort();
     tab.editableHeadingCache = null;
     if (tab.id === activeTabId) clearToc();
@@ -2842,6 +3209,7 @@ async function exitEditMode(tab) {
     tab.mirrorTimer = null;
   }
   if (tab.textareaEl) {
+    if (tab.draftText !== tab.textareaEl.value) invalidateTabSyntax(tab);
     tab.draftText = tab.textareaEl.value;
     tab.editableHeadingCache = null;
   }
@@ -2890,6 +3258,7 @@ async function revertTabDraft(tab) {
     clearTimeout(tab.mirrorTimer);
     tab.mirrorTimer = null;
   }
+  invalidateTabSyntax(tab);
   tab.draftText = tab.savedText;
   tab.editableHeadingCache = null;
   tab.isDirty = false;
@@ -2921,11 +3290,20 @@ async function revertTabDraft(tab) {
 
 /** @param {TabRecord} tab @param {File} [initialFile] */
 function openReplacementReview(tab, initialFile) {
-  if (!tab?.editable || tab.disposed || tab.isDirty || tab.isSaving || tab.isReloading) return;
+  if (
+    !tab?.editable ||
+    tab.disposed ||
+    tab.isDirty ||
+    tab.isSaving ||
+    tab.isReloading ||
+    document.querySelector('dialog[open]')
+  )
+    return;
   const entry = workspaceFiles.get(tab.path);
   const epoch = workspaceEpoch;
   let savedBytes = tab.savedBytes;
   let savedText = tab.savedText;
+  const settings = getSyntaxSettings(tab);
   const valid = () =>
     !tab.disposed &&
     !tab.isDirty &&
@@ -2940,6 +3318,7 @@ function openReplacementReview(tab, initialFile) {
     tab,
     {
       valid,
+      syntaxSettings: settings,
       displayPath: getFullDisplayPath(tab.path),
       writable: () => Boolean(entry?.fileHandle && tab.canSave),
       check: async (signal) => {
@@ -2952,6 +3331,7 @@ function openReplacementReview(tab, initialFile) {
         const refreshed = await reloadTab(tab, true);
         if (!refreshed?.editable || refreshed.disposed || epoch !== workspaceEpoch) return null;
         tab = refreshed;
+        syntaxSettings.set(tab, settings);
         savedBytes = tab.savedBytes;
         savedText = tab.savedText;
         return tab;
@@ -2960,7 +3340,27 @@ function openReplacementReview(tab, initialFile) {
         if (!valid()) return { ok: false, conflict: true, message: '保存対象が変更されました。' };
         if (retainedTabBytes() - updateTabByteLength(tab) + candidate.byteLength > MAX_TAB_BYTES)
           return { ok: false, conflict: false, message: 'タブ合計サイズが上限を超えるため保存できません。' };
-        return await saveTabToDisk(tab, candidate.text);
+        const saved = await saveTabToDisk(tab, candidate.text);
+        if (
+          saved.ok &&
+          !tab.disposed &&
+          epoch === workspaceEpoch &&
+          tab.savedText === candidate.text &&
+          tab.draftText === candidate.text
+        ) {
+          const result = { ...candidate.validation };
+          delete result.table;
+          syntaxRecords.set(tab, {
+            metadata: syntaxMetadata(tab),
+            result,
+            grammar: settings.grammar,
+            requested: settings.requested,
+            stale: false,
+            autoResult: settings.requested === 'auto' ? result : null,
+          });
+          renderTabSyntax(tab);
+        }
+        return saved;
       },
       copy: (text) => copyText(text, null),
     },
@@ -2977,8 +3377,8 @@ async function saveTabToDisk(tab, replacementText) {
   const replacing = replacementText !== undefined;
   if (!tab || tab.disposed || !tab.editable || tab.isSaving || (replacing ? tab.isDirty : !tab.isDirty))
     return { ok: false, conflict: false, message: '保存できる状態ではありません。' };
-  if (!replacing && document.querySelector('#replacement-dialog[open]'))
-    return { ok: false, conflict: false, message: '差分確認中です。' };
+  if (!replacing && document.querySelector('dialog[open]'))
+    return { ok: false, conflict: false, message: '確認画面を閉じてから保存してください。' };
   if (tab.isReloading) return failure('再読み込みが完了してから保存してください。');
   const entry = workspaceFiles.get(tab.path);
   if (!entry?.fileHandle || !tab.canSave) {
@@ -3053,6 +3453,7 @@ async function saveTabToDisk(tab, replacementText) {
     if (replacing) {
       clearTimeout(tab.mirrorTimer);
       tab.mirrorTimer = null;
+      invalidateTabSyntax(tab);
       tab.draftText = textToSave;
       tab.editableHeadingCache = null;
       tab.renderController?.abort();
@@ -3060,6 +3461,11 @@ async function saveTabToDisk(tab, replacementText) {
     }
     tab.isDirty = tab.draftText !== textToSave;
     tab.justSaved = !tab.isDirty;
+    const syntax = syntaxRecords.get(tab);
+    if (syntax && !syntax.stale) {
+      syntax.metadata = syntaxMetadata(tab);
+      renderTabSyntax(tab);
+    }
     if (tab.disposed || epoch !== workspaceEpoch) return { ok: true, conflict: false, message: '' };
     hideNotice();
     updateTabSemanticBanner(tab, tab.id === activeTabId);
@@ -3222,7 +3628,39 @@ async function setupEditableTextPanel(tab, entry, bytes) {
   tab.renderedWrapEl = renderedWrapEl;
   tab.editorWrapEl = editorWrapEl;
 
+  const syntaxHost = document.createElement('details');
+  syntaxHost.className = 'tab-syntax';
+  syntaxHost.hidden = true;
+  const summary = document.createElement('summary');
+  const report = document.createElement('pre');
+  const recheck = document.createElement('button');
+  recheck.type = 'button';
+  recheck.className = 'btn-open-folder syntax-recheck';
+  recheck.textContent = '再検査・設定';
+  recheck.addEventListener('click', () => showSyntaxReview(tab, true));
+  const copy = document.createElement('button');
+  copy.type = 'button';
+  copy.className = 'btn-open-folder syntax-inline-copy';
+  copy.textContent = '結果をコピー';
+  copy.addEventListener('click', () => {
+    const record = syntaxRecords.get(tab);
+    if (record && !copy.disabled) void copyText(syntaxReportText(record), null);
+  });
+  const jump = document.createElement('button');
+  jump.type = 'button';
+  jump.className = 'btn-open-folder syntax-jump';
+  jump.disabled = true;
+  jump.textContent = 'エラー箇所へ移動';
+  jump.addEventListener('click', () => {
+    const record = syntaxRecords.get(tab);
+    if (record) jumpToSyntax(tab, record);
+  });
+  const controls = document.createElement('div');
+  controls.className = 'replacement-controls';
+  controls.append(recheck, copy, jump);
+  syntaxHost.append(summary, report, controls);
   tab.bodyEl.appendChild(headerEl);
+  tab.bodyEl.appendChild(syntaxHost);
   tab.bodyEl.appendChild(renderedWrapEl);
   tab.bodyEl.appendChild(editorWrapEl);
 
@@ -3808,7 +4246,7 @@ async function handleDroppedData(dataTransfer) {
       !handles.some((handle) => handle?.kind === 'directory') &&
       !legacyEntries.some((entry) => entry.isDirectory)
     ) {
-      if (document.querySelector('#replacement-dialog[open]')) return;
+      if (document.querySelector('dialog[open]')) return;
       if (getActiveTab() !== target || target.disposed) {
         showNotice('表示中のファイルが変わりました。対象を開いてから再度ドロップしてください。');
       } else if (target.isDirty || target.isSaving || target.isReloading) {
@@ -3973,7 +4411,7 @@ backdropEl.addEventListener('click', closeDrawer);
 window.addEventListener('keydown', (e) => {
   if (e.isComposing) return;
   const mod = e.ctrlKey || e.metaKey;
-  if (document.querySelector('#replacement-dialog[open]')) {
+  if (document.querySelector('dialog[open]')) {
     if (mod && ['s', 'e'].includes(e.key.toLowerCase())) e.preventDefault();
     return;
   }
@@ -4027,7 +4465,7 @@ function isFileDrag(e) {
 window.addEventListener('dragenter', (e) => {
   if (!isFileDrag(e)) return;
   e.preventDefault();
-  if (document.querySelector('#replacement-dialog[open]')) return;
+  if (document.querySelector('dialog[open]')) return;
   dragCounter++;
   dropOverlayEl.querySelector('.drop-label').textContent = getActiveTab()?.editable
     ? '単体ファイルを表示中のファイルに取り込む（フォルダ・ZIP・複数ファイルは開く）'
@@ -4052,7 +4490,7 @@ window.addEventListener('drop', (e) => {
   e.preventDefault();
   dragCounter = 0;
   dropOverlayEl.classList.add('hidden');
-  if (document.querySelector('#replacement-dialog[open]')) return;
+  if (document.querySelector('dialog[open]')) return;
   if (e.dataTransfer) handleDroppedData(e.dataTransfer);
 });
 

@@ -16,6 +16,7 @@ const specs = [
   ['@highlightjs/cdn-assets', 'highlight.min.js', 'LICENSE'],
   ['jszip', 'dist/jszip.min.js', 'LICENSE.markdown'],
   ['yaml', null, 'LICENSE'],
+  ['acorn', null, 'LICENSE'],
   ['diff', null, 'LICENSE'],
 ];
 const scripts = [];
@@ -45,7 +46,7 @@ for (const [name, entry, license] of specs) {
   notices.push(`${name} ${pkg.version} (${pkg.license})\n${licenseText}`);
 }
 const source = await read('src/app.js');
-const bundled = await build({
+const bundleOptions = {
   stdin: {
     contents: testBuild ? `${source}\n${await read('tests/browser-cases.js')}` : source,
     resolveDir: resolve(root, 'src'),
@@ -57,7 +58,17 @@ const bundled = await build({
   target: 'es2022',
   write: false,
   legalComments: 'inline',
-});
+};
+const bundled = await build({ ...bundleOptions, minify: !testBuild });
+if (!testBuild) {
+  const baseline = await build(bundleOptions);
+  console.log(
+    'Application bundle bytes: unminified=' +
+      Buffer.byteLength(baseline.outputFiles[0].text) +
+      ' minified=' +
+      Buffer.byteLength(bundled.outputFiles[0].text),
+  );
+}
 const appHtml = addScript(bundled.outputFiles[0].text, 'app.js');
 const css = await read('src/styles.css');
 if (/<\/style/i.test(css)) throw new Error('CSSに閉じタグが含まれています。');

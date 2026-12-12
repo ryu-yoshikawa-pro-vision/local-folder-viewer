@@ -2170,3 +2170,91 @@ button {
   font-weight: 700;
   text-decoration: underline;
 }
+
+#syntax-dialog {
+  width: min(640px, 94vw);
+  max-height: 90dvh;
+  overflow: auto;
+  padding: 16px;
+  border: 1px solid var(--border-strong);
+  border-radius: 8px;
+  color: var(--ink);
+  background: var(--bg-surface);
+}
+
+#syntax-dialog::backdrop {
+  background: rgb(0 0 0 / 45%);
+}
+
+#syntax-report {
+  max-height: 55dvh;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-size: 13px;
+}
+
+#syntax-state {
+  font-weight: 700;
+  color: var(--accent);
+}
+
+#syntax-state[data-status='FAIL'],
+#syntax-state[data-status='ERROR'] {
+  color: var(--danger);
+}
+
+#syntax-state[data-status='WARNING'],
+#syntax-state[data-status='NOT RUN'],
+#syntax-state[data-status='STALE'] {
+  color: var(--ink-secondary);
+}
+
+#replacement-validation {
+  margin: 4px 0;
+  max-height: min(240px, 45dvh);
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-size: 12px;
+}
+
+.tab-syntax {
+  margin-bottom: 12px;
+  padding: 8px 12px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  overflow-wrap: anywhere;
+}
+
+.tab-syntax summary {
+  cursor: pointer;
+  font-weight: 600;
+}
+
+.tab-syntax pre {
+  max-height: 240px;
+  overflow: auto;
+  white-space: pre-wrap;
+  font-size: 12px;
+}
+
+#syntax-mode,
+#syntax-edition {
+  max-width: 100%;
+}
+
+.tab-syntax[data-status='PASS'] summary {
+  color: var(--accent);
+}
+
+.tab-syntax[data-status='FAIL'] summary,
+.tab-syntax[data-status='ERROR'] summary {
+  color: var(--danger);
+}
+
+.tab-syntax[data-status='STALE'] summary,
+.tab-syntax[data-status='WARNING'] summary,
+.tab-syntax[data-status='NOT RUN'] summary {
+  color: var(--ink-secondary);
+}

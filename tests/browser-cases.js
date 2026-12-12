@@ -117,6 +117,265 @@ const t = {
 };
 
 const regressionCases = {
+  syntax_validation_lifecycle: async () => {
+    const file = t.file('const x = 1;', { name: 'a.js' });
+    await t.ws([file.entry, t.entry('b.js', 'const b = 2;')], { writable: true });
+    await openFile('a.js');
+    const tab = getActiveTab();
+    const dialog = document.getElementById('syntax-dialog');
+    const output = document.getElementById('syntax-report');
+    const state = document.getElementById('syntax-state');
+    const feedback = document.getElementById('syntax-feedback');
+    const copy = document.getElementById('syntax-copy');
+    const desc = Object.getOwnPropertyDescriptor(navigator, 'clipboard');
+    const gate = t.gate();
+    let copyGate = gate;
+    let copied = '';
+    try {
+      Object.defineProperty(navigator, 'clipboard', {
+        configurable: true,
+        value: {
+          writeText: async (value) => {
+            copied = value;
+            await copyGate.promise;
+          },
+        },
+      });
+      showSyntaxReview(tab);
+      await t.until(() => !copy.disabled);
+      t.assert(state.textContent === 'PASS', 'valid source not passed');
+      copy.click();
+      await t.until(() => copied.includes('SHA-256'));
+      t.assert(copied === output.textContent, 'clipboard does not match report');
+      t.assert(!(await copyText('overlap', null)), 'concurrent ordinary copy was accepted');
+      dialog.close();
+      await t.until(() => !output.textContent);
+      await openFile('b.js');
+      showSyntaxReview(getActiveTab());
+      await t.until(() => state.textContent === 'PASS');
+      t.assert(copy.disabled, 'overlapping syntax copies allowed');
+      gate.resolve();
+      await t.until(() => !copy.disabled);
+      t.assert(!feedback.textContent, 'stale clipboard feedback');
+      document.getElementById('syntax-json').click();
+      await t.until(() => copied.startsWith('{'));
+      const json = JSON.parse(copied);
+      t.assert(json.freshness === 'CURRENT' && json.currentStatus === 'PASS', 'JSON status incorrect');
+      t.assert(json.result.contentHash.length === 64, 'JSON hash missing');
+      await t.until(() => !copy.disabled);
+      copyGate = t.gate();
+      copy.click();
+      await t.until(() => syntaxCopyPending);
+      t.edit(getActiveTab(), 'const b = ;');
+      t.assert(state.dataset.status === 'STALE', 'copy source was not invalidated');
+      copyGate.resolve();
+      await t.until(() => !syntaxCopyPending);
+      t.assert(copy.disabled && document.getElementById('syntax-json').disabled, 'stale copy re-enabled');
+      dialog.close();
+      await t.until(() => !output.textContent);
+    } finally {
+      gate.resolve();
+      copyGate.resolve();
+      if (desc) Object.defineProperty(navigator, 'clipboard', desc);
+      else delete navigator.clipboard;
+      if (dialog.open) dialog.close();
+    }
+    await openFile('a.js');
+    t.assert(
+      tab.bodyEl.querySelector('.tab-syntax summary').textContent.includes('PASS'),
+      'missing retained result',
+    );
+    // An explicit recheck must execute again even when the retained source is unchanged.
+    const nowDescriptor = Object.getOwnPropertyDescriptor(performance, 'now');
+    try {
+      Object.defineProperty(performance, 'now', {
+        configurable: true,
+        value: () => {
+          throw new Error('injected inspection failure');
+        },
+      });
+      showSyntaxReview(tab, true);
+      await t.until(() => state.dataset.status === 'ERROR');
+      t.assert(syntaxRecords.get(tab).result.code === 'INSPECTION_ERROR', 'unexpected failure not recorded');
+      t.assert(
+        tab.bodyEl.querySelector('.tab-syntax summary').textContent.includes('ERROR'),
+        'old PASS retained',
+      );
+      document.getElementById('syntax-close').click();
+    } finally {
+      if (nowDescriptor) Object.defineProperty(performance, 'now', nowDescriptor);
+      else delete performance.now;
+    }
+    showSyntaxReview(tab);
+    await t.until(() => state.textContent === 'PASS');
+    document.getElementById('syntax-close').click();
+    t.edit(tab, 'const x = ;');
+    t.assert(
+      tab.bodyEl.querySelector('.tab-syntax summary').textContent.includes('STALE'),
+      'missing stale result',
+    );
+    showSyntaxReview(tab);
+    await t.until(() => state.textContent === 'FAIL');
+    document.getElementById('syntax-jump').click();
+    t.assert(tab.textareaEl.selectionStart === 10, 'wrong diagnostic offset');
+    t.edit(tab, 'const x = 1;');
+    await exitEditMode(tab);
+    showSyntaxReview(tab);
+    await t.until(() => state.textContent === 'PASS');
+    const edition = document.getElementById('syntax-edition');
+    edition.value = '2022';
+    edition.dispatchEvent(new Event('change'));
+    await t.until(() => output.textContent.includes('ES2022'));
+    document.getElementById('syntax-close').click();
+    showSyntaxReview(tab);
+    await t.until(() => state.textContent === 'PASS');
+    t.assert(edition.value === '2022', 'grammar selection reset');
+    document.getElementById('syntax-close').click();
+    const review = document.getElementById('replacement-dialog');
+    const input = document.getElementById('replacement-input');
+    const approve = document.getElementById('replacement-approved');
+    const save = document.getElementById('replacement-save');
+    const load = async () => {
+      openReplacementReview(tab);
+      const data = new DataTransfer();
+      data.items.add(new File(['const x = ;'], 'a.js'));
+      input.files = data.files;
+      input.dispatchEvent(new Event('change'));
+      await t.until(() => !approve.disabled);
+      t.assert(save.disabled && file.state.writes === 0, 'premature write');
+      t.assert(document.getElementById('replacement-status').textContent.includes('FAIL'), 'missing FAIL');
+      t.assert(
+        document.getElementById('replacement-approval-label').textContent.includes('不合格'),
+        'missing explicit approval',
+      );
+    };
+    await load();
+    document.getElementById('replacement-cancel').click();
+    await t.until(() => !review.open && !document.getElementById('replacement-target').textContent);
+    t.assert(file.state.writes === 0, 'cancel wrote source');
+    const previous = syntaxRecords.get(tab);
+    await load();
+    file.options.writeError = true;
+    approve.click();
+    save.click();
+    await t.until(() => !approve.checked && !approve.disabled);
+    t.assert(
+      syntaxRecords.get(tab) === previous && previous.result.status === 'PASS',
+      'failed write transferred candidate evidence',
+    );
+    file.options.writeError = false;
+    approve.click();
+    t.assert(!save.disabled, 'intentional invalid fixture cannot be approved');
+    save.click();
+    await t.until(() => !review.open && !document.getElementById('replacement-target').textContent);
+    t.assert(t.text(file.state.bytes) === 'const x = ;', 'approved bytes not saved');
+    const record = syntaxRecords.get(tab);
+    t.assert(
+      !record.stale && record.result.status === 'FAIL' && record.result.edition === 2022,
+      'candidate evidence not transferred',
+    );
+    t.assert(!tab.bodyEl.querySelector('.syntax-jump').disabled, 'jump disabled after save');
+    t.edit(tab, 'const y = ;');
+    showSyntaxReview(tab);
+    await t.until(() => state.textContent === 'FAIL');
+    document.getElementById('syntax-close').click();
+    const saved = await saveTabToDisk(tab);
+    t.assert(saved.ok && !syntaxRecords.get(tab).stale, 'ordinary save lost current evidence');
+    t.assert(!tab.bodyEl.querySelector('.syntax-jump').disabled, 'jump disabled after ordinary save');
+    await closeTab(tab.id);
+    t.assert(
+      tab.disposed && !syntaxRecords.has(tab) && !syntaxSettings.has(tab),
+      'closed tab retained evidence',
+    );
+
+    // The clipboard invalidation scenario deliberately leaves b.js dirty.
+    // Exercise the normal discard confirmation before the next GC sample/iteration.
+    const remaining = [...openTabs];
+    t.assert(
+      remaining.length === 1 && remaining[0].path === 'b.js' && remaining[0].isDirty,
+      'expected dirty clipboard test tab',
+    );
+    const closing = closeAllTabs();
+    await t.confirm(true);
+    await closing;
+    t.assert(openTabs.length === 0 && activeTabId === null, 'test tabs were not closed');
+    for (const closed of remaining) {
+      t.assert(
+        closed.disposed && !syntaxRecords.has(closed) && !syntaxSettings.has(closed),
+        'closed tab retained evidence',
+      );
+    }
+    t.assert(!document.querySelector('dialog[open]') && !syntaxSession, 'test dialog/session left open');
+    t.assert(!clipboardBusy && !syntaxCopyPending, 'clipboard operation left pending');
+    t.assert(
+      !pendingConfirmResolver && confirmBarEl.classList.contains('hidden'),
+      'discard confirmation left pending',
+    );
+  },
+  syntax_validation_encoding: async () => {
+    const bom = t.file(new Uint8Array([239, 187, 191, ...t.bytes('const x = 1;\r\n')]), {
+      name: 'bom.js',
+    });
+    const sjis = t.file(new Uint8Array([47, 47, 0x82, 0xa0, 10]), { name: 'sjis.js' });
+    await t.ws([bom.entry, sjis.entry], { writable: true });
+    for (const [name, text, encoding] of [
+      ['bom.js', 'const x = 1;\n', 'UTF-8'],
+      ['sjis.js', '//あ\n', 'Shift_JIS（推定）'],
+    ]) {
+      await openFile(name);
+      const tab = getActiveTab();
+      showSyntaxReview(tab);
+      await t.until(() => document.getElementById('syntax-state').textContent === 'PASS');
+      const record = syntaxRecords.get(tab);
+      t.assert(record.metadata.encoding === encoding, 'source encoding missing');
+      const expected = await inspectSyntax(text, 'js');
+      t.assert(record.result.contentHash === expected.contentHash, 'normalized hash mismatch');
+      t.assert(record.metadata.newline === 'LFに正規化', 'normalization missing');
+      document.getElementById('syntax-close').click();
+    }
+  },
+  syntax_validation_performance: async () => {
+    const inputs = [
+      ['mjs', 'const values = [' + '1,'.repeat(100000) + '];', 'PASS'],
+      ['js', 'const values = [' + '1,'.repeat(100000) + '];', 'PASS'],
+      ['js', 'const values = [' + '1,'.repeat(100000) + ']; @', 'FAIL'],
+      ['yaml', 'a: [' + '1,'.repeat(30000) + ']', 'PASS'],
+      ['json', '[' + '1,'.repeat(450000) + '1]', 'PASS'],
+      ['csv', 'a,b\n' + '1,2\n'.repeat(90000), 'PASS'],
+      ['mjs', '('.repeat(20000) + '0' + ')'.repeat(20000), 'NOT RUN'],
+    ];
+    const tasks = [];
+    const observer = new PerformanceObserver((list) =>
+      tasks.push(...list.getEntries().map((entry) => entry.duration)),
+    );
+    observer.observe({ entryTypes: ['longtask'] });
+    try {
+      for (const [ext, text, expected] of inputs) {
+        const result = await inspectSyntax(text, ext);
+        t.assert(result.contentHash?.length === 64, 'missing snapshot hash');
+        t.assert(result.durationMs < 250, 'syntax validation exceeds regression budget');
+        t.assert(result.status === expected, 'syntax performance fixture misclassified');
+        console.log(
+          'LFV_PERF syntax=' +
+            ext +
+            ' chars=' +
+            text.length +
+            ' ms=' +
+            result.durationMs +
+            ' ' +
+            result.status,
+        );
+      }
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      t.assert(
+        tasks.every((duration) => duration < 250),
+        'syntax long task exceeds regression budget',
+      );
+      console.log('LFV_PERF syntax-long-tasks=' + JSON.stringify(tasks));
+    } finally {
+      observer.disconnect();
+    }
+  },
   replacement_review_save: async () => {
     const file = t.file(new Uint8Array([239, 187, 191, ...t.bytes('old\r\n')]));
     await t.ws([file.entry], { writable: true });
@@ -156,6 +415,9 @@ const regressionCases = {
     );
     t.assert(tab.draftText === 'new\n' && !tab.isDirty, 'state not updated');
     t.assert(tab.renderedWrapEl.textContent.includes('new'), 'preview not updated');
+    const syntax = tab.bodyEl.querySelector('.tab-syntax');
+    t.assert(!syntax.hidden && syntax.dataset.status === 'NOT RUN', 'unsupported evidence not shown');
+    t.assert(syntax.querySelector('.syntax-recheck').disabled, 'unsupported syntax recheck enabled');
   },
   replacement_drop_active_tab: async () => {
     const file = t.file('old\n');
@@ -253,9 +515,9 @@ const regressionCases = {
     t.assert(!dialog.open, 'single file without a tab opened replacement review');
   },
   replacement_review_conflict_and_readonly: async () => {
-    const file = t.file('original\n');
+    const file = t.file('original\n', { name: 'a.js' });
     await t.ws([file.entry, t.entry('readonly.txt', 'readonly\n')], { writable: true });
-    await openFile('a.txt');
+    await openFile('a.js');
     const tab = getActiveTab();
     const dialog = document.getElementById('replacement-dialog');
     const input = document.getElementById('replacement-input');
@@ -271,6 +533,10 @@ const regressionCases = {
       input.dispatchEvent(new Event('change'));
       await t.until(() => !approve.disabled);
     };
+    showSyntaxReview(tab);
+    await t.until(() => document.getElementById('syntax-state').textContent === 'PASS');
+    document.getElementById('syntax-close').click();
+    const originalEvidence = syntaxRecords.get(tab);
     await load(tab, 'candidate\n');
     approve.click();
     file.state.bytes = t.bytes('external\n');
@@ -279,6 +545,7 @@ const regressionCases = {
     t.assert(dialog.open && !approve.checked && save.disabled, 'conflict must require new approval');
     t.assert(file.state.writes === 0 && t.text(file.state.bytes) === 'external\n', 'conflict overwrote disk');
     t.assert(tab.draftText === 'original\n', 'conflict changed draft');
+    t.assert(syntaxRecords.get(tab) === originalEvidence, 'conflict transferred candidate evidence');
     t.assert(
       document.getElementById('replacement-output').textContent.includes('candidate'),
       'lost candidate',
@@ -386,12 +653,14 @@ const regressionCases = {
         },
       });
       document.getElementById('replacement-copy').click();
-      await t.until(() => copied.includes('+after'));
+      await t.until(() => !clipboardBusy && copied.includes('+after'));
       t.assert(!copied.includes('UNRELATED_SENTINEL'), 'unnecessary context copied');
       document.querySelector('#replacement-settings summary').click();
       document.getElementById('replacement-all').click();
       document.getElementById('replacement-review').click();
-      await t.until(() => copied.includes('UNRELATED_SENTINEL') && copied.includes('root/a.txt'));
+      await t.until(
+        () => !clipboardBusy && copied.includes('UNRELATED_SENTINEL') && copied.includes('root/a.txt'),
+      );
       t.assert(copied.includes('保存可能・修正必要・判断不能'), 'review prompt missing');
       Object.defineProperty(navigator, 'clipboard', {
         configurable: true,
@@ -3123,23 +3392,39 @@ const regressionCases = {
       const codeCopy = md.renderedWrapEl.querySelector('.md-pre-copy');
       const fileCopy = md.headerEl.querySelector('[aria-label="コピー"]');
       codeCopy.click();
-      await t.until(() => copiedText.trim() === 'let x = 1;');
+      await t.until(() => !clipboardBusy && copiedText.trim() === 'let x = 1;');
       const older = t.gate();
-      const newer = t.gate();
+      const writes = [];
       Object.defineProperty(navigator, 'clipboard', {
         configurable: true,
-        value: { writeText: (text) => (text === 'older' ? older.promise : newer.promise) },
+        value: {
+          writeText: (text) => {
+            writes.push(text);
+            return text === 'older' ? older.promise : Promise.resolve();
+          },
+        },
       });
       const oldCopy = copyText('older', codeCopy);
       t.assert(!codeCopy.classList.contains('is-copied'), 'previous success not cleared');
-      const newCopy = copyText('newer', fileCopy);
-      newer.resolve();
-      await newCopy;
-      older.resolve();
-      await oldCopy;
+      const blockedCopy = await copyText('newer', fileCopy);
       t.assert(
-        fileCopy.classList.contains('is-copied') && !codeCopy.classList.contains('is-copied'),
-        'stale copy completion shown',
+        !blockedCopy &&
+          writes.join(',') === 'older' &&
+          !fileCopy.classList.contains('is-copied') &&
+          t.notice().includes('再試行'),
+        'overlapping copy not blocked',
+      );
+      older.resolve();
+      t.assert((await oldCopy) && codeCopy.classList.contains('is-copied'), 'first copy did not complete');
+      t.assert(!noticeBannerEl.classList.contains('hidden'), 'retry notice dismissed before retry');
+      const retriedCopy = await copyText('newer', fileCopy);
+      t.assert(
+        retriedCopy &&
+          writes.join(',') === 'older,newer' &&
+          noticeBannerEl.classList.contains('hidden') &&
+          fileCopy.classList.contains('is-copied') &&
+          !codeCopy.classList.contains('is-copied'),
+        'retry did not copy or clear older success',
       );
       Object.defineProperty(navigator, 'clipboard', {
         configurable: true,
@@ -3164,7 +3449,7 @@ const regressionCases = {
       });
       t.edit(md, 'new draft');
       md.headerEl.querySelector('[aria-label="コピー"]').click();
-      await t.until(() => copiedText === 'new draft');
+      await t.until(() => !clipboardBusy && copiedText === 'new draft');
       await openFile('icon.svg');
       getActiveTab().bodyEl.querySelector('[aria-label="コピー"]').click();
       await t.until(() => copiedText === svg);
