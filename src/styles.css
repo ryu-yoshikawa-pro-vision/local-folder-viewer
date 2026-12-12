@@ -2172,7 +2172,8 @@ button {
 }
 
 #syntax-dialog,
-#lint-dialog {
+#lint-dialog,
+#reference-dialog {
   width: min(640px, 94vw);
   max-height: 90dvh;
   overflow: auto;
@@ -2184,12 +2185,14 @@ button {
 }
 
 #syntax-dialog::backdrop,
-#lint-dialog::backdrop {
+#lint-dialog::backdrop,
+#reference-dialog::backdrop {
   background: rgb(0 0 0 / 45%);
 }
 
 #syntax-report,
-#lint-report {
+#lint-report,
+#reference-report {
   max-height: 55dvh;
   overflow: auto;
   white-space: pre-wrap;

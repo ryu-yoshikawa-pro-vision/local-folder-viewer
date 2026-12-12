@@ -70,8 +70,10 @@ import {
   reuseSyntaxMode,
   supportsSyntax,
   syntaxEvidence,
+  syntaxContentHash,
   syntaxOffset,
 } from './syntax-validation.js';
+import { inspectReferences, supportsReferences, MAX_REFERENCE_CHARS } from './reference-validation.js';
 import { rasterImagePixels } from './image-limits.js';
 import { formatSource, supportsFormat, MAX_FORMAT_CHARS } from './formatter.js';
 import {
@@ -2874,6 +2876,62 @@ const lintRecords = new WeakMap();
 const lintSettings = new WeakMap();
 let lintSession = null;
 
+let referenceRun = 0;
+function showReferenceReview(tab) {
+  if (tab.disposed || tab.isSaving || tab.isReloading || tab.id !== activeTabId) return;
+  const dialog = /** @type {HTMLDialogElement} */ (document.getElementById('reference-dialog'));
+  const state = document.getElementById('reference-state');
+  const output = document.getElementById('reference-report');
+  const copy = /** @type {HTMLButtonElement} */ (document.getElementById('reference-copy'));
+  if (dialog.open) return;
+  const run = ++referenceRun;
+  const paths = workspaceFiles;
+  const text = tab.draftText;
+  const source = tab.isDirty ? '下書き' : '読み込み済み本文';
+  state.textContent = '検査中…';
+  output.textContent = '';
+  copy.disabled = true;
+  copy.onclick = null;
+  document.getElementById('reference-close').onclick = () => dialog.close();
+  dialog.addEventListener(
+    'close',
+    () => {
+      if (run !== referenceRun || dialog.open) return;
+      copy.onclick = null;
+      copy.disabled = true;
+      output.textContent = '';
+    },
+    { once: true },
+  );
+  dialog.showModal();
+  void (async () => {
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    if (run !== referenceRun || !dialog.open) return;
+    const checkedAt = new Date().toISOString();
+    const result = inspectReferences(text, tab.path, tab.ext, paths);
+    const contentSha256 = text.length <= MAX_REFERENCE_CHARS ? await syntaxContentHash(text) : null;
+    if (run !== referenceRun || !dialog.open) return;
+    if (paths !== workspaceFiles || tab.disposed || text !== tab.draftText) {
+      state.textContent = 'STALE：対象が変わりました。閉じて再検査してください。';
+      return;
+    }
+    state.textContent = `${result.status}：${result.message}`;
+    output.textContent = [
+      `${tab.path}（${source}）`,
+      result.scope,
+      ...result.references.map(
+        (item) => `${item.status} ${item.line ? item.line + '行: ' : ''}${item.reference} — ${item.message}`,
+      ),
+    ].join('\n');
+    copy.disabled = false;
+    copy.onclick = () =>
+      void copyText(
+        JSON.stringify({ path: tab.path, source, contentSha256, checkedAt, result }, null, 2),
+        copy,
+      );
+  })();
+}
+
 function lintReportText(record) {
   const meta = record.metadata;
   return [
@@ -3125,6 +3183,15 @@ function renderEditableTabHeader(tab) {
     lintBtn.disabled = Boolean(tab.isSaving || tab.isReloading);
     lintBtn.addEventListener('click', () => showLintReview(tab));
     metaEl.appendChild(lintBtn);
+  }
+  if (supportsReferences(tab.ext)) {
+    const refBtn = document.createElement('button');
+    refBtn.type = 'button';
+    refBtn.className = 'btn-action';
+    setActionIcon(refBtn, 'reference', '参照検査', '読み込み済み一覧で静的参照先を確認する');
+    refBtn.disabled = Boolean(tab.isSaving || tab.isReloading);
+    refBtn.addEventListener('click', () => showReferenceReview(tab));
+    metaEl.appendChild(refBtn);
   }
   const formatBtn = document.createElement('button');
   formatBtn.type = 'button';
