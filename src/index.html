@@ -76,6 +76,7 @@
             placeholder="ファイル名で絞り込み..."
             autocomplete="off"
           />
+          <button id="btn-workspace-quality" type="button" class="btn-open-folder">一括検証</button>
         </div>
 
         <div id="workspace-root-bar" class="workspace-root-bar hidden" aria-label="読み込みフォルダ">
@@ -238,6 +239,23 @@
       <div class="replacement-controls">
         <button type="button" id="reference-copy" class="btn-open-folder" disabled>JSONをコピー</button>
         <button type="button" id="reference-close" class="btn-open-folder" autofocus>閉じる</button>
+      </div>
+    </dialog>
+    <dialog id="workspace-quality-dialog" aria-labelledby="workspace-quality-title">
+      <h2 id="workspace-quality-title">ワークスペース一括検証</h2>
+      <p>構文・Lint・参照先を検査します。下書きは対象外。最大100ファイル、各64 KiB・合計4 MiB。</p>
+      <label>
+        JSのLint環境（ES2022）
+        <select id="workspace-quality-profile"></select>
+      </label>
+      <p id="workspace-quality-status" role="status"></p>
+      <pre id="workspace-quality-report" tabindex="0"></pre>
+      <div class="replacement-controls">
+        <button id="workspace-quality-start" type="button" class="btn-open-folder">検査を開始</button>
+        <button id="workspace-quality-copy" type="button" class="btn-open-folder" disabled>
+          JSONをコピー
+        </button>
+        <button id="workspace-quality-close" type="button" class="btn-open-folder">閉じる</button>
       </div>
     </dialog>
     <dialog id="replacement-dialog" aria-labelledby="replacement-title">

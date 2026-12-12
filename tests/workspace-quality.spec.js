@@ -84,3 +84,55 @@ test('offline expanded formatting requires approval and yields exact TSX and Mar
   await page.locator('#file-tree').getByRole('button', { name: 'piece.tsx', exact: true }).click();
   await inspect('piece.tsx', 'const atom=<b>{1+2}</b>', 'const atom = <b>{1 + 2}</b>;\n');
 });
+
+test('offline workspace batch shows limits, supports cancel, and copies scoped evidence', async ({
+  page,
+  context,
+}) => {
+  await context.setOffline(true);
+  await page.addInitScript(() => {
+    Object.defineProperty(navigator, 'clipboard', {
+      value: {
+        writeText: async (value) => {
+          window.__qualityEvidence = value;
+        },
+      },
+    });
+  });
+  await page.goto(new URL('../dist/local-folder-viewer.html', import.meta.url).href);
+  const files = {
+    'main.js': "import './missing.js'; window.x = 1;",
+    'invalid.json': '{',
+    'over.js': ' '.repeat(65537),
+    'README.md': '# markdown',
+  };
+  for (let i = 0; i < 100; i++) files['small-' + i + '.json'] = '{}';
+  await openZip(page, files);
+  const batch = page.getByRole('button', { name: '一括検証', exact: true });
+  await batch.click();
+  const dialog = page.getByRole('dialog', { name: 'ワークスペース一括検証' });
+  const start = dialog.getByRole('button', { name: '検査を開始', exact: true });
+  const copy = dialog.getByRole('button', { name: 'JSONをコピー' });
+  await expect(copy).toBeDisabled();
+  await start.click();
+  await dialog.getByRole('button', { name: '中止して閉じる' }).click();
+  await expect(dialog).toBeHidden();
+  await batch.click();
+  await expect(dialog.getByRole('status')).toHaveText('未実行');
+  await dialog.locator('select').selectOption('browser-module');
+  await start.click();
+  await expect(dialog.getByRole('status')).toContainText('100/103件');
+  await expect(dialog.locator('pre')).toContainText('ファイル数上限で未実施：3件');
+  await expect(dialog.locator('pre')).toContainText('main.js ｜ 構文 PASS / Lint PASS / 参照 FAIL');
+  await expect(dialog.locator('pre')).toContainText('invalid.json ｜ 構文 FAIL');
+  await expect(dialog.locator('pre')).toContainText('over.js ｜ NOT RUN');
+  await copy.click();
+  await expect.poll(() => page.evaluate(() => Boolean(window.__qualityEvidence))).toBe(true);
+  const evidence = await page.evaluate(() => JSON.parse(window.__qualityEvidence));
+  expect(evidence.omittedByFileCount).toBe(3);
+  expect(evidence.unsupported).toBe(1);
+  expect(evidence.rows.find((file) => file.path === 'main.js').contentSha256).toMatch(/^[0-9a-f]{64}$/);
+  await page.keyboard.press('Escape');
+  await expect(dialog).toBeHidden();
+  await expect(batch).toBeFocused();
+});

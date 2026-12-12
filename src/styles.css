@@ -301,6 +301,10 @@ button {
   border-bottom: 1px solid var(--border);
 }
 
+#btn-workspace-quality {
+  margin-top: 8px;
+}
+
 .filter-input {
   width: 100%;
   padding: 6px 10px;
@@ -2173,7 +2177,8 @@ button {
 
 #syntax-dialog,
 #lint-dialog,
-#reference-dialog {
+#reference-dialog,
+#workspace-quality-dialog {
   width: min(640px, 94vw);
   max-height: 90dvh;
   overflow: auto;
@@ -2186,13 +2191,15 @@ button {
 
 #syntax-dialog::backdrop,
 #lint-dialog::backdrop,
-#reference-dialog::backdrop {
+#reference-dialog::backdrop,
+#workspace-quality-dialog::backdrop {
   background: rgb(0 0 0 / 45%);
 }
 
 #syntax-report,
 #lint-report,
-#reference-report {
+#reference-report,
+#workspace-quality-report {
   max-height: 55dvh;
   overflow: auto;
   white-space: pre-wrap;

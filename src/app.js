@@ -74,6 +74,7 @@ import {
   syntaxOffset,
 } from './syntax-validation.js';
 import { inspectReferences, supportsReferences, MAX_REFERENCE_CHARS } from './reference-validation.js';
+import { inspectWorkspace } from './workspace-quality.js';
 import { rasterImagePixels } from './image-limits.js';
 import { formatSource, supportsFormat, MAX_FORMAT_CHARS } from './formatter.js';
 import {
@@ -2932,6 +2933,108 @@ function showReferenceReview(tab) {
   })();
 }
 
+function showWorkspaceQualityReview() {
+  if (!workspaceFiles.size || document.querySelector('dialog[open]')) return;
+  const dialog = /** @type {HTMLDialogElement} */ (document.getElementById('workspace-quality-dialog'));
+  const profile = /** @type {HTMLSelectElement} */ (document.getElementById('workspace-quality-profile'));
+  const start = /** @type {HTMLButtonElement} */ (document.getElementById('workspace-quality-start'));
+  const copy = /** @type {HTMLButtonElement} */ (document.getElementById('workspace-quality-copy'));
+  const close = document.getElementById('workspace-quality-close');
+  const state = document.getElementById('workspace-quality-status');
+  const output = document.getElementById('workspace-quality-report');
+  const files = workspaceFiles;
+  const session = new AbortController();
+  const signal = AbortSignal.any([session.signal, workspaceContentController.signal]);
+  profile.replaceChildren(...lintProfilesFor('js').map((key) => new Option(LINT_PROFILES[key].label, key)));
+  profile.value = 'module';
+  const reset = () => {
+    state.textContent = '未実行';
+    output.textContent = '';
+    copy.disabled = true;
+    copy.onclick = null;
+  };
+  reset();
+  start.disabled = false;
+  profile.disabled = false;
+  close.textContent = '閉じる';
+  close.onclick = () => {
+    session.abort();
+    dialog.close();
+  };
+  dialog.addEventListener('cancel', () => session.abort(), { once: true, signal: session.signal });
+  dialog.addEventListener(
+    'close',
+    () => {
+      session.abort();
+      if (dialog.open) return;
+      reset();
+      start.onclick = null;
+      profile.onchange = null;
+    },
+    { once: true },
+  );
+  profile.onchange = reset;
+  signal.addEventListener(
+    'abort',
+    () => {
+      if (session.signal.aborted || !dialog.open) return;
+      reset();
+      state.textContent = '対象が変わりました。閉じて再検査してください。';
+      start.disabled = true;
+      profile.disabled = true;
+    },
+    { once: true },
+  );
+  start.onclick = async () => {
+    if (start.disabled || signal.aborted) return;
+    reset();
+    start.disabled = true;
+    profile.disabled = true;
+    close.textContent = '中止して閉じる';
+    try {
+      const result = await inspectWorkspace(files, profile.value, signal, (done, total) => {
+        if (!signal.aborted && dialog.open && (done % 5 === 0 || done === total))
+          state.textContent = `検査中… ${done}/${total}`;
+      });
+      if (!dialog.open || signal.aborted) return;
+      const issues = result.rows.filter((row) =>
+        [row.read, row.syntax, row.lint, row.references].some((check) =>
+          ['FAIL', 'WARNING', 'ERROR'].includes(check.status),
+        ),
+      ).length;
+      const notRead = result.rows.filter((row) => row.read.status !== 'PASS').length;
+      state.textContent = result.eligible
+        ? `完了：${result.rows.length}/${result.eligible}件に判定を表示（警告・エラー等 ${issues}件、本文未検査 ${notRead}件、形式対象外 ${result.unsupported}件）`
+        : `対応するファイルがありません（対象外 ${result.unsupported}件）`;
+      output.textContent = [
+        result.source,
+        result.scope,
+        ...(result.omittedByFileCount ? [`ファイル数上限で未実施：${result.omittedByFileCount}件`] : []),
+        ...result.rows.map((row) =>
+          row.read.status === 'PASS'
+            ? `${row.path} ｜ 構文 ${row.syntax.status} / Lint ${row.lint.status} / 参照 ${row.references.status}`
+            : `${row.path} ｜ ${row.read.status}：${row.read.message}`,
+        ),
+      ].join('\n');
+      copy.onclick = () => void copyText(JSON.stringify(result, null, 2), copy, signal);
+      copy.disabled = false;
+    } catch {
+      if (!session.signal.aborted && dialog.open)
+        state.textContent = signal.aborted
+          ? '対象が変わったため中止しました。'
+          : '一括検証を完了できませんでした。';
+    } finally {
+      if (!session.signal.aborted && dialog.open) {
+        start.disabled = signal.aborted;
+        profile.disabled = signal.aborted;
+        close.textContent = '閉じる';
+      }
+    }
+  };
+  closeDrawer();
+  dialog.showModal();
+}
+
 function lintReportText(record) {
   const meta = record.metadata;
   return [
@@ -4782,6 +4885,7 @@ const folderInputEl = /** @type {HTMLInputElement} */ (document.getElementById('
 const zipInputEl = /** @type {HTMLInputElement} */ (document.getElementById('zip-input'));
 
 document.getElementById('btn-sidebar-open').addEventListener('click', openFolderDialog);
+document.getElementById('btn-workspace-quality').addEventListener('click', showWorkspaceQualityReview);
 document.getElementById('btn-sidebar-zip').addEventListener('click', () => zipInputEl.click());
 document.getElementById('btn-refresh-workspace').addEventListener('click', () => {
   if (workspaceDirHandle) loadDirectory(workspaceDirHandle, nextWorkspaceRequest(), getActiveTab()?.path);
