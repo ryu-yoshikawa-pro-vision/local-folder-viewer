@@ -225,7 +225,10 @@ const regressionCases = {
         );
       }
       await new Promise((resolve) => setTimeout(resolve, 0));
-      t.assert(tasks.every((duration) => duration < 500), 'syntax long task exceeds regression budget');
+      t.assert(
+        tasks.every((duration) => duration < 500),
+        'syntax long task exceeds regression budget',
+      );
       console.log('LFV_PERF syntax-long-tasks=' + JSON.stringify(tasks));
     } finally {
       observer.disconnect();
