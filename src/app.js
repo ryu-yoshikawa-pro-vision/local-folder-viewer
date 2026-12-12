@@ -491,6 +491,7 @@ function revokeTabResources(tab) {
     syntaxSession?.cleanup();
   }
   syntaxRecords.delete(tab);
+  syntaxSettings.delete(tab);
   tab.renderController?.abort();
   tab.reloadController?.abort();
   tab.renderSeq = (tab.renderSeq || 0) + 1;
@@ -546,6 +547,7 @@ function hideNotice() {
 
 const copyStatusEl = document.getElementById('copy-status');
 let latestCopyRequest = 0;
+let clipboardBusy = false;
 let copyFeedbackButton = null;
 let copyFeedbackTimer = 0;
 
@@ -560,6 +562,20 @@ function resetCopyFeedback() {
 }
 
 async function copyText(text, btnEl, signal = undefined) {
+  if (signal?.aborted) return false;
+  if (clipboardBusy) {
+    showNotice('コピー処理中です。完了後に再試行してください。');
+    return false;
+  }
+  clipboardBusy = true;
+  try {
+    return await performCopy(text, btnEl, signal);
+  } finally {
+    clipboardBusy = false;
+  }
+}
+
+async function performCopy(text, btnEl, signal) {
   const request = ++latestCopyRequest;
   resetCopyFeedback();
   let copied = false;
@@ -2515,6 +2531,11 @@ function downloadDraft(tab) {
 const syntaxRecords = new WeakMap();
 let syntaxSession = null;
 let syntaxCopyPending = false;
+const syntaxSettings = new WeakMap();
+
+function getSyntaxSettings(tab) {
+  return syntaxSettings.get(tab) || { requested: 'auto', grammar: 'latest' };
+}
 
 function syntaxMetadata(tab) {
   return {
@@ -2535,9 +2556,8 @@ function syntaxReportText(record) {
     '内容: ' + meta.snapshot,
     '文字コード: ' + meta.encoding + ' / ' + meta.newline,
     meta.originalBytes,
-    record.stale
-      ? 'STALE — 過去のスナップショット。再検査してください。'
-      : '対象は開始時のスナップショット。',
+    '現在の状態: ' + (record.stale ? 'STALE / 現在の本文は未検証' : record.result.status),
+    record.stale ? '以下は過去の検証結果（現在の判定ではありません）:' : '対象は開始時のスナップショット。',
     formatSyntaxEvidence(record.result),
   ].join('\n');
 }
@@ -2546,16 +2566,25 @@ function renderTabSyntax(tab) {
   const host = tab.bodyEl.querySelector('.tab-syntax');
   if (!host) return;
   const record = syntaxRecords.get(tab);
-  host.hidden = !record;
-  if (!record) return;
+  const running = syntaxSession?.tab === tab && document.getElementById('syntax-state').dataset.status === 'RUNNING';
+  host.hidden = !record && !running;
+  if (!record && !running) return;
+  const busy = tab.isSaving || tab.isReloading || running;
+  const recheck = /** @type {HTMLButtonElement} */ (host.querySelector('.syntax-recheck'));
+  const copy = /** @type {HTMLButtonElement} */ (host.querySelector('.syntax-inline-copy'));
+  recheck.disabled = Boolean(busy);
+  copy.disabled = Boolean(busy || !record);
+  host.dataset.status = running ? 'RUNNING' : record.stale ? 'STALE' : record.result.status;
   host.querySelector('summary').textContent =
     '構文検査: ' +
-    (record.stale
-      ? 'STALE — 再検査が必要'
-      : record.result.status + (record.result.line ? ' — ' + record.result.line + '行目' : ''));
-  host.querySelector('pre').textContent = syntaxReportText(record);
+    (running
+      ? 'RUNNING — 検査中（現在の判定は未確定）'
+      : record.stale
+        ? 'STALE — 再検査が必要'
+        : record.result.status + (record.result.line ? ' — ' + record.result.line + '行目' : ''));
+  host.querySelector('pre').textContent = running ? '検査中。完了まで現在の判定は未確定です。' : syntaxReportText(record);
   const jump = /** @type {HTMLButtonElement} */ (host.querySelector('.syntax-jump'));
-  jump.disabled = record.stale || !record.result.line || tab.isSaving || tab.isReloading;
+  jump.disabled = Boolean(busy || !record || record.stale || !record.result.line);
   setPanelKeyboardFocusEnabled(host, tab.id === activeTabId);
 }
 
@@ -2585,6 +2614,19 @@ function jumpToSyntax(tab, record) {
   const lineHeight = parseFloat(getComputedStyle(tab.textareaEl).lineHeight);
   if (Number.isFinite(lineHeight))
     tab.textareaEl.scrollTop = Math.max(0, (record.result.line - 3) * lineHeight);
+  const prefix = tab.draftText.slice(0, offset).split(/\r\n|[\r\n\u2028\u2029]/).at(-1);
+  const context = document.createElement('canvas').getContext('2d');
+  if (context) {
+    const style = getComputedStyle(tab.textareaEl);
+    context.font = style.fontSize + ' ' + style.fontFamily;
+    const tabWidth = context.measureText(' ').width * 2;
+    let width = 0;
+    for (const [index, part] of prefix.split('\t').entries()) {
+      if (index && tabWidth > 0) width = (Math.floor(width / tabWidth) + 1) * tabWidth;
+      width += context.measureText(part).width;
+    }
+    tab.textareaEl.scrollLeft = Math.max(0, width - tab.textareaEl.clientWidth / 2);
+  }
 }
 
 function showSyntaxReview(tab) {
@@ -2611,11 +2653,14 @@ function showSyntaxReview(tab) {
   const metadata = syntaxMetadata(tab);
   const trigger = /** @type {HTMLElement | null} */ (document.activeElement);
   let runController = new AbortController();
+  let invalidated = false;
   let record = syntaxRecords.get(tab);
   const session = {
     tab,
     abort: () => {
+      invalidated = true;
       runController.abort();
+      mode.disabled = edition.disabled = true;
       state.textContent = 'STALE — 再検査してください。';
       state.dataset.status = 'STALE';
       copy.disabled = json.disabled = jump.disabled = true;
@@ -2628,27 +2673,33 @@ function showSyntaxReview(tab) {
       copy.onclick = json.onclick = jump.onclick = null;
       copy.disabled = json.disabled = jump.disabled = true;
       mode.onchange = edition.onchange = close.onclick = null;
+      mode.disabled = edition.disabled = false;
+      renderTabSyntax(tab);
       dialog.onclose = dialog.oncancel = null;
       if (trigger?.isConnected) trigger.focus({ preventScroll: true });
     },
   };
   syntaxSession = session;
-  mode.value = 'auto';
-  edition.value = 'latest';
+  const settings = getSyntaxSettings(tab);
+  mode.value = settings.requested;
+  edition.value = String(settings.grammar);
   document.getElementById('syntax-mode-label').hidden = tab.ext !== 'js';
   document.getElementById('syntax-edition-label').hidden = !['js', 'mjs', 'cjs', 'gs'].includes(tab.ext);
   const run = async () => {
+    if (invalidated) return;
     runController.abort();
     const controller = new AbortController();
     runController = controller;
     const current = () => syntaxSession === session && dialog.open && !controller.signal.aborted;
     const requested = mode.value;
     const grammar = edition.value === '2022' ? 2022 : 'latest';
+    syntaxSettings.set(tab, { requested, grammar });
     copy.disabled = json.disabled = jump.disabled = true;
     copy.onclick = json.onclick = jump.onclick = null;
     output.textContent = feedback.textContent = '';
     state.textContent = 'RUNNING — 構文検査中…';
     state.dataset.status = 'RUNNING';
+    renderTabSyntax(tab);
     try {
       const cached = record && !record.stale && record.grammar === grammar ? record : null;
       const result =
@@ -2670,11 +2721,11 @@ function showSyntaxReview(tab) {
       };
       if (!tab.disposed) {
         syntaxRecords.set(tab, record);
-        renderTabSyntax(tab);
       }
       const report = syntaxReportText(record);
       state.textContent = stale ? 'STALE — 再検査してください。' : result.status;
       state.dataset.status = stale ? 'STALE' : result.status;
+      renderTabSyntax(tab);
       output.textContent = report;
       const copyReport = async (value) => {
         if (syntaxCopyPending || !current()) return;
@@ -2693,7 +2744,7 @@ function showSyntaxReview(tab) {
       copy.disabled = json.disabled = syntaxCopyPending;
       copy.onclick = () => copyReport(report);
       json.onclick = () =>
-        copyReport(JSON.stringify({ ...metadata, stale, ...syntaxEvidence(result) }, null, 2));
+        copyReport(JSON.stringify({ ...metadata, freshness: stale ? 'STALE' : 'CURRENT', currentStatus: stale ? 'NOT RUN' : result.status, result: syntaxEvidence(result) }, null, 2));
       jump.disabled = stale || !result.line;
       jump.onclick = () => {
         dialog.close();
@@ -2704,6 +2755,7 @@ function showSyntaxReview(tab) {
       if (!current()) return;
       state.textContent = 'ERROR — 検査を完了できませんでした。';
       state.dataset.status = 'ERROR';
+      renderTabSyntax(tab);
     }
   };
   mode.onchange = edition.onchange = run;
@@ -2725,6 +2777,7 @@ function showSyntaxReview(tab) {
 
 function renderEditableTabHeader(tab) {
   if (!tab || !tab.headerEl) return;
+  renderTabSyntax(tab);
   const entry = workspaceFiles.get(tab.path);
   const hasHandle = Boolean(entry && entry.fileHandle && tab.canSave);
 
@@ -3014,6 +3067,7 @@ function ensureEditorTextareaMounted(tab) {
   const ta = document.createElement('textarea');
   ta.className = 'editor-textarea';
   ta.spellcheck = false;
+  if (supportsSyntax(tab.ext)) ta.wrap = 'off';
   ta.maxLength = MAX_TEXT_BYTES;
   ta.setAttribute('aria-label', `${tab.name} のエディタ（Escを押してからTabで移動）`);
   ta.value = tab.draftText;
@@ -3172,6 +3226,7 @@ function openReplacementReview(tab, initialFile) {
   const epoch = workspaceEpoch;
   let savedBytes = tab.savedBytes;
   let savedText = tab.savedText;
+  const settings = getSyntaxSettings(tab);
   const valid = () =>
     !tab.disposed &&
     !tab.isDirty &&
@@ -3186,6 +3241,7 @@ function openReplacementReview(tab, initialFile) {
     tab,
     {
       valid,
+      syntaxSettings: settings,
       displayPath: getFullDisplayPath(tab.path),
       writable: () => Boolean(entry?.fileHandle && tab.canSave),
       check: async (signal) => {
@@ -3198,6 +3254,7 @@ function openReplacementReview(tab, initialFile) {
         const refreshed = await reloadTab(tab, true);
         if (!refreshed?.editable || refreshed.disposed || epoch !== workspaceEpoch) return null;
         tab = refreshed;
+        syntaxSettings.set(tab, settings);
         savedBytes = tab.savedBytes;
         savedText = tab.savedText;
         return tab;
@@ -3206,7 +3263,17 @@ function openReplacementReview(tab, initialFile) {
         if (!valid()) return { ok: false, conflict: true, message: '保存対象が変更されました。' };
         if (retainedTabBytes() - updateTabByteLength(tab) + candidate.byteLength > MAX_TAB_BYTES)
           return { ok: false, conflict: false, message: 'タブ合計サイズが上限を超えるため保存できません。' };
-        return await saveTabToDisk(tab, candidate.text);
+        const saved = await saveTabToDisk(tab, candidate.text);
+        if (saved.ok && !tab.disposed && epoch === workspaceEpoch && tab.savedText === candidate.text && tab.draftText === candidate.text) {
+          const result = { ...candidate.validation };
+          delete result.table;
+          syntaxRecords.set(tab, {
+            metadata: syntaxMetadata(tab), result, grammar: settings.grammar, requested: settings.requested,
+            stale: false, autoResult: settings.requested === 'auto' ? result : null,
+          });
+          renderTabSyntax(tab);
+        }
+        return saved;
       },
       copy: (text) => copyText(text, null),
     },
@@ -3479,6 +3546,19 @@ async function setupEditableTextPanel(tab, entry, bytes) {
   syntaxHost.hidden = true;
   const summary = document.createElement('summary');
   const report = document.createElement('pre');
+  const recheck = document.createElement('button');
+  recheck.type = 'button';
+  recheck.className = 'btn-open-folder syntax-recheck';
+  recheck.textContent = '再検査・設定';
+  recheck.addEventListener('click', () => showSyntaxReview(tab));
+  const copy = document.createElement('button');
+  copy.type = 'button';
+  copy.className = 'btn-open-folder syntax-inline-copy';
+  copy.textContent = '結果をコピー';
+  copy.addEventListener('click', () => {
+    const record = syntaxRecords.get(tab);
+    if (record && !copy.disabled) void copyText(syntaxReportText(record), null);
+  });
   const jump = document.createElement('button');
   jump.type = 'button';
   jump.className = 'btn-open-folder syntax-jump';
@@ -3488,7 +3568,10 @@ async function setupEditableTextPanel(tab, entry, bytes) {
     const record = syntaxRecords.get(tab);
     if (record) jumpToSyntax(tab, record);
   });
-  syntaxHost.append(summary, report, jump);
+  const controls = document.createElement('div');
+  controls.className = 'replacement-controls';
+  controls.append(recheck, copy, jump);
+  syntaxHost.append(summary, report, controls);
   tab.bodyEl.appendChild(headerEl);
   tab.bodyEl.appendChild(syntaxHost);
   tab.bodyEl.appendChild(renderedWrapEl);

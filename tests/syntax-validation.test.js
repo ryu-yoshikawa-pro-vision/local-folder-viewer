@@ -7,6 +7,7 @@ import {
   syntaxContentHash,
   syntaxEvidence,
   syntaxOffset,
+  summarizeModes,
   validateSyntax,
 } from '../src/syntax-validation.js';
 import { prepareReplacement } from '../src/replacement-validation.js';
@@ -65,6 +66,11 @@ test('JSON, YAML and table checks preserve distinct outcomes', () => {
   assert.equal(invalid.diagnostics[0].document, 2);
   assert.match(invalid.diagnostics[0].message, /unique/i);
   assert.equal(validateSyntax('# comment only', 'yaml').status, 'WARNING');
+  assert.equal(validateSyntax('%YAML invalid', 'yaml').status, 'FAIL');
+  assert.equal(validateSyntax('%YAML 1.2', 'yaml').status, 'FAIL');
+  const many = validateSyntax(Array.from({ length: 25 }, () => '---\na: 1\na: 2').join('\n'), 'yaml');
+  assert.equal(many.diagnostics.length, 20);
+  assert.equal(many.diagnosticCount, 25);
   assert.equal(validateSyntax('', 'yaml').status, 'WARNING');
   assert.equal(validateSyntax('a,b\n1,2', 'csv').status, 'PASS');
   assert.equal(validateSyntax('a,b\n1', 'csv').status, 'WARNING');
@@ -116,4 +122,16 @@ test('replacement reports the candidate and uses the target extension', async ()
   assert.ok(result.warnings.some((warning) => warning.includes('Unexpected token')));
   assert.equal(result.validation.contentHash, await syntaxContentHash('const x = ;'));
   assert.equal(target.savedText, 'const x = 1;');
+  const modern = new File(["import config from './config.json' with { type: 'json' };"], 'app.js');
+  const legacy = await prepareReplacement(modern, target, undefined, { requested: 'module', grammar: 2022 });
+  assert.equal(legacy.validation.status, 'FAIL');
+  assert.equal(legacy.validation.edition, 2022);
+  assert.equal(legacy.validation.mode, 'module');
+});
+
+test('incomplete mode aggregation is independent of order', () => {
+  const limited = { mode: 'module', status: 'NOT RUN', code: 'LIMIT', message: 'limit' };
+  const error = { mode: 'script', status: 'ERROR', code: 'PARSER_ERROR', message: 'error' };
+  assert.equal(summarizeModes([limited, error], 'auto', 'latest').status, 'ERROR');
+  assert.equal(summarizeModes([error, limited], 'auto', 'latest').status, 'ERROR');
 });

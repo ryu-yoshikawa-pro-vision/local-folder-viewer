@@ -146,6 +146,7 @@ const regressionCases = {
       copy.click();
       await t.until(() => copied.includes('SHA-256'));
       t.assert(copied === output.textContent, 'clipboard does not match report');
+      t.assert(!(await copyText('overlap', null)), 'concurrent ordinary copy was accepted');
       dialog.close();
       await t.until(() => !output.textContent);
       await openFile('b.js');
@@ -155,6 +156,12 @@ const regressionCases = {
       gate.resolve();
       await t.until(() => !copy.disabled);
       t.assert(!feedback.textContent, 'stale clipboard feedback');
+      document.getElementById('syntax-json').click();
+      await t.until(() => copied.startsWith('{'));
+      const json = JSON.parse(copied);
+      t.assert(json.freshness === 'CURRENT' && json.currentStatus === 'PASS', 'JSON status incorrect');
+      t.assert(json.result.contentHash.length === 64, 'JSON hash missing');
+      await t.until(() => !copy.disabled);
       dialog.close();
       await t.until(() => !output.textContent);
     } finally {
@@ -179,6 +186,17 @@ const regressionCases = {
     t.assert(tab.textareaEl.selectionStart === 10, 'wrong diagnostic offset');
     t.edit(tab, 'const x = 1;');
     await exitEditMode(tab);
+    showSyntaxReview(tab);
+    await t.until(() => state.textContent === 'PASS');
+    const edition = document.getElementById('syntax-edition');
+    edition.value = '2022';
+    edition.dispatchEvent(new Event('change'));
+    await t.until(() => output.textContent.includes('ES2022'));
+    document.getElementById('syntax-close').click();
+    showSyntaxReview(tab);
+    await t.until(() => state.textContent === 'PASS');
+    t.assert(edition.value === '2022', 'grammar selection reset');
+    document.getElementById('syntax-close').click();
     const review = document.getElementById('replacement-dialog');
     const input = document.getElementById('replacement-input');
     const approve = document.getElementById('replacement-approved');
@@ -207,6 +225,11 @@ const regressionCases = {
     save.click();
     await t.until(() => !review.open && !document.getElementById('replacement-target').textContent);
     t.assert(t.text(file.state.bytes) === 'const x = ;', 'approved bytes not saved');
+    const record = syntaxRecords.get(tab);
+    t.assert(!record.stale && record.result.status === 'FAIL' && record.result.edition === 2022, 'candidate evidence not transferred');
+    t.assert(!tab.bodyEl.querySelector('.syntax-jump').disabled, 'jump disabled after save');
+    await closeTab(tab.id);
+    t.assert(!syntaxRecords.has(tab) && !syntaxSettings.has(tab), 'closed tab retained evidence');
   },
   syntax_validation_performance: async () => {
     const inputs = [

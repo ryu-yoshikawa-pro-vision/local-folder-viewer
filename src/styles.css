@@ -2241,3 +2241,18 @@ button {
 #syntax-edition {
   max-width: 100%;
 }
+
+.tab-syntax[data-status='PASS'] summary {
+  color: var(--accent);
+}
+
+.tab-syntax[data-status='FAIL'] summary,
+.tab-syntax[data-status='ERROR'] summary {
+  color: var(--danger);
+}
+
+.tab-syntax[data-status='STALE'] summary,
+.tab-syntax[data-status='WARNING'] summary,
+.tab-syntax[data-status='NOT RUN'] summary {
+  color: var(--ink-secondary);
+}

@@ -97,6 +97,8 @@ test('published bundle and ZIP editing @public', async ({ page }, testInfo) => {
   const syntaxButton = jsPanel.getByRole('button', { name: '構文検査', exact: true });
   await syntaxButton.click();
   await expect(page.locator('#syntax-report')).toContainText('FAIL');
+  const duration = await page.locator('#syntax-report').textContent();
+  expect(Number(/解析時間: (\d+) ms/.exec(duration)[1])).toBeLessThan(250);
   await expect(page.locator('#syntax-report')).toContainText(/SHA-256.*[a-f0-9]{64}/);
   await page.locator('#syntax-close').click();
   await expect(syntaxButton).toBeFocused();

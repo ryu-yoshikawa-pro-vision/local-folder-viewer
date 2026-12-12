@@ -51,7 +51,7 @@ let pendingPreparation = false;
 /**
  * One modal session owns the candidate. The caller owns the target and saving.
  * @param {TabRecord} target
- * @param {{valid: () => boolean, displayPath: string, writable: () => boolean, check: (signal: AbortSignal) => Promise<boolean>, reload: () => Promise<TabRecord | null | undefined>, save: (candidate: Awaited<ReturnType<typeof prepareReplacement>>) => Promise<{ok: boolean, conflict: boolean, message: string}>, copy: (text: string) => Promise<boolean>}} actions
+ * @param {{valid: () => boolean, syntaxSettings?: {requested: string, grammar: 'latest' | 2022}, displayPath: string, writable: () => boolean, check: (signal: AbortSignal) => Promise<boolean>, reload: () => Promise<TabRecord | null | undefined>, save: (candidate: Awaited<ReturnType<typeof prepareReplacement>>) => Promise<{ok: boolean, conflict: boolean, message: string}>, copy: (text: string) => Promise<boolean>}} actions
  * @param {File} [initialFile]
  */
 export function showReplacementReview(target, actions, initialFile) {
@@ -312,8 +312,8 @@ export function showReplacementReview(target, actions, initialFile) {
     sync();
     try {
       const prepared = retained
-        ? await prepareReplacementText(retained.text, retained.name, target, reading.signal)
-        : await prepareReplacement(file, target, reading.signal);
+        ? await prepareReplacementText(retained.text, retained.name, target, reading.signal, actions.syntaxSettings)
+        : await prepareReplacement(file, target, reading.signal, actions.syntaxSettings);
       if (reading.signal.aborted) return;
       candidate = prepared;
       await checkBaseline();

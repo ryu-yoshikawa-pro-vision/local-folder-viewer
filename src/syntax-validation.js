@@ -1,5 +1,5 @@
 import { parse, version } from 'acorn';
-import { parseAllDocuments } from 'yaml';
+import { parseAllDocuments, parseDocument } from 'yaml';
 import { DelimitedError, inspectDelimitedTable } from './delimited.js';
 
 /**
@@ -29,7 +29,8 @@ export function summarizeModes(modes, requested, edition) {
   const selected = requested === 'auto' ? modes : modes.filter((item) => item.mode === requested);
   const passed = selected.filter((item) => item.status === 'PASS');
   const failed = selected.find((item) => item.status === 'FAIL');
-  const incomplete = selected.find((item) => item.status === 'ERROR' || item.status === 'NOT RUN');
+  const incomplete =
+    selected.find((item) => item.status === 'ERROR') || selected.find((item) => item.status === 'NOT RUN');
   const common = { check: 'JavaScript構文', mode: requested, edition, modes: selected };
   if (!selected.length)
     return {
@@ -149,7 +150,10 @@ export function validateSyntax(text, ext, mode = 'auto', edition = 'latest') {
         message: '大容量のためYAML構文を検証していません。',
       };
     try {
-      const docs = parseAllDocuments(text, { uniqueKeys: true, schema: 'core' });
+      const options = { uniqueKeys: true, schema: 'core' };
+      const stream = parseAllDocuments(text, options);
+      // Directive-only streams may carry errors without emitting a document.
+      const docs = stream.length ? stream : [parseDocument(text, options)];
       const errors = docs.flatMap((doc, i) =>
         doc.errors.map((issue) => ({ issue, document: i + 1, severity: 'FAIL' })),
       );

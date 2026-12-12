@@ -5,7 +5,7 @@ import { computeByteLength } from './utils.js';
 import { BINARY_EXTS, IMAGE_MIMES, textSizeLimit } from './constants.js';
 import { buildReplacementDiff } from './diff.js';
 
-export async function prepareReplacement(file, target, signal = undefined) {
+export async function prepareReplacement(file, target, signal = undefined, settings = { requested: 'auto', grammar: /** @type {'latest' | 2022} */ ('latest') }) {
   const limit = textSizeLimit(target.kind);
   assertSize(file.size, limit, '取り込みサイズ');
   const ext = getExt(file.name);
@@ -16,11 +16,11 @@ export async function prepareReplacement(file, target, signal = undefined) {
     throw new Error('UTF-8の統一改行テキストのみ取り込めます。');
   await new Promise((resolve) => setTimeout(resolve, 0));
   signal?.throwIfAborted();
-  return prepareReplacementText(metadata.text, file.name, target, signal);
+  return prepareReplacementText(metadata.text, file.name, target, signal, settings);
 }
 
 /** The caller supplies the previously round-trip validated, LF-normalized UTF-8 text. */
-export async function prepareReplacementText(text, name, target, signal = undefined) {
+export async function prepareReplacementText(text, name, target, signal = undefined, settings = { requested: 'auto', grammar: /** @type {'latest' | 2022} */ ('latest') }) {
   signal?.throwIfAborted();
   const limit = textSizeLimit(target.kind);
   const ext = getExt(name);
@@ -41,7 +41,7 @@ export async function prepareReplacementText(text, name, target, signal = undefi
     warnings.push('本文全体がコードフェンスで囲まれている可能性があります。');
   if (/[\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]/.test(text))
     warnings.push('不可視文字や方向制御文字を含みます。');
-  const validation = await inspectSyntax(text, target.ext, 'auto', signal);
+  const validation = await inspectSyntax(text, target.ext, settings.requested, signal, settings.grammar);
   if (target.kind === 'tabular') {
     const delimiter = target.ext === 'tsv' ? '\t' : ',';
     let old;
