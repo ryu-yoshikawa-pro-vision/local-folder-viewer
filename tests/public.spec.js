@@ -45,9 +45,40 @@ test('published bundle and ZIP editing @public', async ({ page }, testInfo) => {
     await expect(control.locator('.action-label')).toBeHidden();
   }
   const tooltip = page.locator('#action-tooltip');
+  async function expectNearFolderAction(id) {
+    await expect
+      .poll(() =>
+        page.locator('#' + id).evaluate((el) => {
+          const anchor = el.getBoundingClientRect();
+          const tip = document.getElementById('action-tooltip').getBoundingClientRect();
+          return (
+            tip.width > 0 &&
+            tip.top <= anchor.bottom + 5 &&
+            tip.left >= 0 &&
+            tip.right <= innerWidth &&
+            tip.bottom <= innerHeight &&
+            [...el.closest('.sidebar-header').querySelectorAll('button, a, input, [tabindex="0"]')].every(
+              (control) => {
+                const rect = control.getBoundingClientRect();
+                return (
+                  !rect.width ||
+                  !rect.height ||
+                  tip.right <= rect.left ||
+                  tip.left >= rect.right ||
+                  tip.bottom <= rect.top ||
+                  tip.top >= rect.bottom
+                );
+              },
+            )
+          );
+        }),
+      )
+      .toBe(true);
+  }
   await page.locator('#btn-sidebar-open').hover();
   await expect(tooltip).toHaveText('フォルダを開く');
   await expect(tooltip).toBeVisible();
+  await expectNearFolderAction('btn-sidebar-open');
   await tooltip.hover();
   await expect(tooltip).toBeVisible();
   await page.keyboard.press('Escape');
@@ -57,9 +88,11 @@ test('published bundle and ZIP editing @public', async ({ page }, testInfo) => {
   const disabledWrapper = refresh.locator('..');
   await disabledWrapper.hover();
   await expect(tooltip).toContainText('先にフォルダを開いて');
+  await expectNearFolderAction('btn-refresh-workspace');
   await disabledWrapper.focus();
   await expect(disabledWrapper).toBeFocused();
   await expect(tooltip).toBeVisible();
+  await expectNearFolderAction('btn-refresh-workspace');
   await page.locator('#btn-sidebar-zip').focus();
   await expect(tooltip).toHaveText('ZIPを開く');
   expect(
