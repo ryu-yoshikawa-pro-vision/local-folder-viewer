@@ -350,6 +350,53 @@ test.describe('touch controls', () => {
     await expect(header.getByRole('button', { name: '編集', exact: true })).toBeVisible();
   });
 
+  test('replacement evidence remains scrollable and resets on a narrow screen @public', async ({ page }) => {
+    await page.setViewportSize({ width: 320, height: 568 });
+    await page.goto(url);
+    await page.evaluate(() => {
+      const handle = {
+        kind: 'file',
+        name: 'sample.yaml',
+        getFile: async () => new File(['a: 1\n'], 'sample.yaml'),
+      };
+      window.showDirectoryPicker = async () => ({
+        name: 'root',
+        async *entries() {
+          yield [handle.name, handle];
+        },
+      });
+    });
+    await page.locator('#btn-mobile-open').tap();
+    const header = page.locator('.tab-panel:not(.is-inactive) .file-header');
+    await expect(header).toContainText('sample.yaml');
+    const importFile = header.getByRole('button', { name: 'ファイルを取り込む', exact: true });
+    await importFile.tap();
+    const text = Array.from({ length: 22 }, (_, i) => `key${i}: 1\nkey${i}: 2\n`).join('');
+    await page.locator('#replacement-input').setInputFiles({
+      name: 'sample.yaml',
+      mimeType: 'text/yaml',
+      buffer: Buffer.from(text),
+    });
+    await expect(page.locator('#replacement-status')).toContainText('構文検査: FAIL');
+    const details = page.locator('#replacement-evidence');
+    const report = page.locator('#replacement-validation');
+    await details.locator('summary').tap();
+    await expect(report).toBeVisible();
+    const size = await report.evaluate((el) => ({ height: el.clientHeight, full: el.scrollHeight }));
+    expect(size.height).toBeLessThanOrEqual(240);
+    expect(size.full).toBeGreaterThan(size.height);
+    await details.locator('summary').focus();
+    await page.keyboard.press('Tab');
+    await expect(report).toBeFocused();
+    const dialog = page.locator('#replacement-dialog');
+    await page.locator('#replacement-cancel').tap();
+    await expect(dialog).toBeHidden();
+    await importFile.tap();
+    await expect(report).toBeHidden();
+    await expect(details).not.toHaveAttribute('open', '');
+    await expect(page.locator('#replacement-approved')).not.toBeChecked();
+  });
+
   test('touch folder editing and saving @public', async ({ page }) => {
     await page.goto(url);
     await page.evaluate(() => {

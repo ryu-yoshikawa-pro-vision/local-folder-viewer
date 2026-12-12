@@ -240,14 +240,32 @@ export async function inspectSyntax(text, ext, mode = 'auto', signal = undefined
   signal?.throwIfAborted();
   await new Promise((resolve) => setTimeout(resolve, 0));
   signal?.throwIfAborted();
-  const started = performance.now();
-  const result = validateSyntax(text, ext, mode, edition);
-  const durationMs = Math.round(performance.now() - started);
+  let durationMs = 0;
+  const measure = (/** @type {string} */ selected) => {
+    const started = performance.now();
+    const result = validateSyntax(text, ext, selected, edition);
+    durationMs += performance.now() - started;
+    return result;
+  };
+  let result;
+  if (ext === 'js' && mode === 'auto' && text.length >= 64 * 1024 && text.length <= MAX_JS_CHARS) {
+    /** @type {ModeResult[]} */
+    const modes = [];
+    for (const selected of ['module', 'script', 'commonjs']) {
+      if (modes.length) {
+        // Let UI input and cancellation run between independent parses.
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        signal?.throwIfAborted();
+      }
+      modes.push(...(measure(selected).modes ?? []));
+    }
+    result = summarizeModes(modes, 'auto', edition);
+  } else result = measure(mode);
   signal?.throwIfAborted();
   const contentHash =
     result.code === 'UNSUPPORTED' || result.code === 'INPUT_LIMIT' ? null : await syntaxContentHash(text);
   signal?.throwIfAborted();
-  return { ...result, durationMs, contentHash, checkedAt: new Date().toISOString() };
+  return { ...result, durationMs: Math.round(durationMs), contentHash, checkedAt: new Date().toISOString() };
 }
 
 /** @param {SyntaxResult} result */

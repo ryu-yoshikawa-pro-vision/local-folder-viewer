@@ -371,6 +371,7 @@ export function showReplacementReview(target, actions, initialFile) {
     : '読み取り専用：別名でダウンロードできます。';
   status.textContent = '修正後のファイル全文を選択、またはドロップしてください。';
   get('settings').removeAttribute('open');
+  get('evidence').removeAttribute('open');
   mode.value = 'page';
   approved.checked = false;
   unified.checked = matchMedia('(max-width: 819px)').matches;

@@ -2212,6 +2212,8 @@ button {
 
 #replacement-validation {
   margin: 4px 0;
+  max-height: min(240px, 45dvh);
+  overflow: auto;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
   font-size: 12px;

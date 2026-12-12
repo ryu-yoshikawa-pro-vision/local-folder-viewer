@@ -140,3 +140,18 @@ test('incomplete mode aggregation is independent of order', () => {
   assert.equal(summarizeModes([limited, error], 'auto', 'latest').status, 'ERROR');
   assert.equal(summarizeModes([error, limited], 'auto', 'latest').status, 'ERROR');
 });
+
+test('large JavaScript auto inspection preserves all modes and cooperatively aborts between parses', async () => {
+  const text = '/*' + ' '.repeat(64 * 1024) + '*/\nexport const value = 1;';
+  const inspected = await inspectSyntax(text, 'js');
+  const { contentHash, checkedAt, durationMs, ...result } = inspected;
+  assert.deepEqual(result, validateSyntax(text, 'js'));
+  assert.match(contentHash, /^[0-9a-f]{64}$/);
+  assert.ok(Date.parse(checkedAt));
+  assert.ok(durationMs >= 0);
+
+  const controller = new AbortController();
+  const pending = inspectSyntax(text, 'js', 'auto', controller.signal);
+  setTimeout(() => controller.abort(), 0);
+  await assert.rejects(pending, { name: 'AbortError' });
+});
