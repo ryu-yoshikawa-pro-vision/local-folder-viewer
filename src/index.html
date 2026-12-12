@@ -189,6 +189,17 @@
       </div>
     </div>
 
+    <dialog id="syntax-dialog" aria-labelledby="syntax-title">
+      <h2 id="syntax-title">構文検査結果</h2>
+      <pre id="syntax-report"></pre>
+      <p id="syntax-feedback" role="status"></p>
+      <div class="replacement-controls">
+        <button type="button" id="syntax-copy" class="btn-open-folder">結果をコピー</button>
+        <form method="dialog">
+          <button type="submit" class="btn-open-folder" autofocus>閉じる</button>
+        </form>
+      </div>
+    </dialog>
     <dialog id="replacement-dialog" aria-labelledby="replacement-title">
       <header class="replacement-header">
         <div class="replacement-toolbar">

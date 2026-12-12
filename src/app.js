@@ -64,6 +64,7 @@ import {
 } from './utils.js';
 import { parseFrontmatter } from './parsers.js';
 import { showReplacementReview } from './replacement.js';
+import { formatSyntaxResult, validateSyntax } from './syntax-validation.js';
 import { rasterImagePixels } from './image-limits.js';
 import { iconSvg, setActionIcon, setIconTooltip, initActionTooltips } from './action-icons.js';
 
@@ -566,7 +567,7 @@ async function copyText(text, btnEl) {
       ta.readOnly = true;
       ta.style.position = 'fixed';
       ta.style.left = '-9999px';
-      (document.querySelector('#replacement-dialog[open]') || document.body).appendChild(ta);
+      (document.querySelector('dialog[open]') || document.body).appendChild(ta);
       ta.select();
       copied = document.execCommand('copy');
     } catch (_) {
@@ -2496,6 +2497,38 @@ function downloadDraft(tab) {
   downloadBytes(bytes, tab.canSave ? tab.name : `${tab.name}.utf8.txt`);
 }
 
+function showSyntaxReview(tab) {
+  const dialog = /** @type {HTMLDialogElement} */ (document.getElementById('syntax-dialog'));
+  if (dialog.open || tab.disposed) return;
+  const output = document.getElementById('syntax-report');
+  const feedback = document.getElementById('syntax-feedback');
+  const copy = /** @type {HTMLButtonElement} */ (document.getElementById('syntax-copy'));
+  const result = validateSyntax(tab.draftText, tab.ext);
+  const report = [
+    '対象: ' + tab.path,
+    '内容: ' + (tab.isDirty ? '未保存の下書き' : '読み込み済みの本文'),
+    '検証日時: ' + new Date().toISOString(),
+    formatSyntaxResult(result),
+    '対象は表示中のスナップショットのみ。実行・Lint・型・参照・外部変更は未検証。',
+  ].join('\n');
+  output.textContent = report;
+  feedback.textContent = '';
+  copy.onclick = async () => {
+    const copied = await copyText(report, null);
+    if (dialog.open && copy.onclick) feedback.textContent = copied ? 'コピーしました。' : 'コピーできませんでした。';
+  };
+  dialog.addEventListener(
+    'close',
+    () => {
+      output.textContent = '';
+      feedback.textContent = '';
+      copy.onclick = null;
+    },
+    { once: true },
+  );
+  dialog.showModal();
+}
+
 function renderEditableTabHeader(tab) {
   if (!tab || !tab.headerEl) return;
   const entry = workspaceFiles.get(tab.path);
@@ -2532,6 +2565,12 @@ function renderEditableTabHeader(tab) {
   importBtn.disabled = Boolean(tab.isDirty || tab.isSaving || tab.isReloading);
   importBtn.addEventListener('click', () => openReplacementReview(tab));
   metaEl.appendChild(importBtn);
+  const validateBtn = document.createElement('button');
+  validateBtn.type = 'button';
+  validateBtn.className = 'btn-action';
+  setActionIcon(validateBtn, 'code', '構文検査', '現在のファイルまたは下書きを実行せず検査する');
+  validateBtn.addEventListener('click', () => showSyntaxReview(tab));
+  metaEl.appendChild(validateBtn);
   if (!hasHandle || tab.isDirty) {
     const downloadBtn = document.createElement('button');
     downloadBtn.type = 'button';
@@ -3973,7 +4012,7 @@ backdropEl.addEventListener('click', closeDrawer);
 window.addEventListener('keydown', (e) => {
   if (e.isComposing) return;
   const mod = e.ctrlKey || e.metaKey;
-  if (document.querySelector('#replacement-dialog[open]')) {
+  if (document.querySelector('dialog[open]')) {
     if (mod && ['s', 'e'].includes(e.key.toLowerCase())) e.preventDefault();
     return;
   }
@@ -4027,7 +4066,7 @@ function isFileDrag(e) {
 window.addEventListener('dragenter', (e) => {
   if (!isFileDrag(e)) return;
   e.preventDefault();
-  if (document.querySelector('#replacement-dialog[open]')) return;
+  if (document.querySelector('dialog[open]')) return;
   dragCounter++;
   dropOverlayEl.querySelector('.drop-label').textContent = getActiveTab()?.editable
     ? '単体ファイルを表示中のファイルに取り込む（フォルダ・ZIP・複数ファイルは開く）'
@@ -4052,7 +4091,7 @@ window.addEventListener('drop', (e) => {
   e.preventDefault();
   dragCounter = 0;
   dropOverlayEl.classList.add('hidden');
-  if (document.querySelector('#replacement-dialog[open]')) return;
+  if (document.querySelector('dialog[open]')) return;
   if (e.dataTransfer) handleDroppedData(e.dataTransfer);
 });
 

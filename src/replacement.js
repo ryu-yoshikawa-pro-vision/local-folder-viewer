@@ -1,4 +1,5 @@
 import { prepareReplacement, prepareReplacementText } from './replacement-validation.js';
+import { formatSyntaxResult } from './syntax-validation.js';
 import { replacementCharacters, replacementPage, replacementPages, replacementPatch } from './diff.js';
 import { downloadBytes, encodeTextForDisk } from './file-system.js';
 
@@ -258,6 +259,7 @@ export function showReplacementReview(target, actions, initialFile) {
         '。出力形式：' +
         format
       : '変更はありません。';
+    status.textContent += ' / ' + formatSyntaxResult(candidate.validation);
     for (const warning of candidate.warnings) {
       const li = document.createElement('li');
       li.textContent = warning;
@@ -407,6 +409,8 @@ export function showReplacementReview(target, actions, initialFile) {
       '依頼内容と次の差分を比較し、不要な変更・省略・構文・セキュリティ上の問題を指摘してください。' +
       '未確認事項は明記し、保存可能・修正必要・判断不能のいずれかを示してください。\n対象: ' +
       actions.displayPath +
+      '\n構文検査: ' +
+      formatSyntaxResult(current.validation) +
       '\n警告: ' +
       (current.warnings.join(' / ') || 'なし') +
       (checkError ? ' / ' + checkError : stale || !actions.valid() ? ' / 対象変更あり（古い差分）' : '') +

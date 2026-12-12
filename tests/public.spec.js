@@ -80,6 +80,7 @@ test('published bundle and ZIP editing @public', async ({ page }, testInfo) => {
   const zip = new JSZip();
   zip.file('demo/README.md', '# Sample\n\n**bold**\n\n![external](https://example.invalid/x.png)');
   zip.file('demo/data.csv', 'h\n""');
+  zip.file('demo/app.js', 'const value = ;');
   await page.locator('#zip-input').setInputFiles({
     name: 'demo.zip',
     mimeType: 'application/zip',
@@ -88,6 +89,11 @@ test('published bundle and ZIP editing @public', async ({ page }, testInfo) => {
   await expect(page.locator('.md-body h1')).toHaveText('Sample');
   await expect(refresh).toHaveAttribute('data-tooltip', /ZIPは再選択/);
   await expect(page.locator('.md-body strong')).toHaveText('bold');
+  await page.getByRole('button', { name: 'app.js', exact: true }).click();
+  await page.getByRole('button', { name: '構文検査', exact: true }).click();
+  await expect(page.locator('#syntax-report')).toContainText('FAIL');
+  await page.getByRole('button', { name: '閉じる', exact: true }).last().click();
+  await expect(page.locator('#syntax-dialog')).toBeHidden();
   await page.getByRole('button', { name: 'data.csv', exact: true }).click();
   await expect(page.locator('.csv-table tbody tr')).toHaveCount(1);
   const header = page.locator('.tab-panel:not(.is-inactive) .file-header');

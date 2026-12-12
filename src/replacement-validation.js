@@ -1,4 +1,4 @@
-import { parseDocument } from 'yaml';
+import { validateSyntax } from './syntax-validation.js';
 import { inspectDelimitedTable } from './delimited.js';
 import { assertSize, decodeTextMetadata, getExt, readFileBytes } from './file-system.js';
 import { computeByteLength } from './utils.js';
@@ -41,24 +41,7 @@ export async function prepareReplacementText(text, name, target, signal = undefi
     warnings.push('本文全体がコードフェンスで囲まれている可能性があります。');
   if (/[\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]/.test(text))
     warnings.push('不可視文字や方向制御文字を含みます。');
-  if (target.ext === 'json') {
-    try {
-      JSON.parse(text);
-    } catch (_) {
-      warnings.push('JSONの構文が不正です。');
-    }
-  }
-  if (target.ext === 'yaml' || target.ext === 'yml') {
-    if (text.length > 65536) warnings.push('大容量のためYAML構文を検証していません。');
-    else {
-      try {
-        const doc = parseDocument(text, { uniqueKeys: true, schema: 'core' });
-        if (doc.errors.length || doc.warnings.length) warnings.push('YAMLの構文または形式に警告があります。');
-      } catch (_) {
-        warnings.push('YAMLを解析できません。');
-      }
-    }
-  }
+  const validation = validateSyntax(text, target.ext);
   if (target.kind === 'tabular') {
     const delimiter = target.ext === 'tsv' ? '\t' : ',';
     let old;
@@ -69,13 +52,12 @@ export async function prepareReplacementText(text, name, target, signal = undefi
     }
     await new Promise((resolve) => setTimeout(resolve, 0));
     signal?.throwIfAborted();
-    try {
-      const next = inspectDelimitedTable(text, delimiter);
-      if (next.ragged || (old && JSON.stringify(old.header) !== JSON.stringify(next.header)))
-        warnings.push('表のヘッダーまたは列構成が変わっています。');
-    } catch (_) {
-      warnings.push('候補のCSV/TSVを解析できません。構文または解析上限を確認してください。');
-    }
+    const next = validation.table;
+    if (!next) warnings.push('候補のCSV/TSVを解析できません。構文または解析上限を確認してください。');
+    else if (next.ragged || (old && JSON.stringify(old.header) !== JSON.stringify(next.header)))
+      warnings.push('表のヘッダーまたは列構成が変わっています。');
+  } else if (validation.status !== 'PASS' && validation.check !== '構文検査') {
+    warnings.push(validation.message);
   }
   signal?.throwIfAborted();
   const diff = await buildReplacementDiff(target.savedText, text, signal);
@@ -91,6 +73,7 @@ export async function prepareReplacementText(text, name, target, signal = undefi
     hadBom,
     diff,
     warnings,
+    validation,
     name,
   };
 }

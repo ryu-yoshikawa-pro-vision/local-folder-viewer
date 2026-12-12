@@ -16,6 +16,7 @@ const specs = [
   ['@highlightjs/cdn-assets', 'highlight.min.js', 'LICENSE'],
   ['jszip', 'dist/jszip.min.js', 'LICENSE.markdown'],
   ['yaml', null, 'LICENSE'],
+  ['acorn', null, 'LICENSE'],
   ['diff', null, 'LICENSE'],
 ];
 const scripts = [];
