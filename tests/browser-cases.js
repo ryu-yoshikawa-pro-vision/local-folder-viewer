@@ -175,6 +175,25 @@ const regressionCases = {
       tab.bodyEl.querySelector('.tab-syntax summary').textContent.includes('PASS'),
       'missing retained result',
     );
+    // An explicit recheck must execute again even when the retained source is unchanged.
+    const nowDescriptor = Object.getOwnPropertyDescriptor(performance, 'now');
+    try {
+      Object.defineProperty(performance, 'now', {
+        configurable: true,
+        value: () => { throw new Error('injected inspection failure'); },
+      });
+      showSyntaxReview(tab, true);
+      await t.until(() => state.dataset.status === 'ERROR');
+      t.assert(syntaxRecords.get(tab).result.code === 'INSPECTION_ERROR', 'unexpected failure not recorded');
+      t.assert(tab.bodyEl.querySelector('.tab-syntax summary').textContent.includes('ERROR'), 'old PASS retained');
+      document.getElementById('syntax-close').click();
+    } finally {
+      if (nowDescriptor) Object.defineProperty(performance, 'now', nowDescriptor);
+      else delete performance.now;
+    }
+    showSyntaxReview(tab);
+    await t.until(() => state.textContent === 'PASS');
+    document.getElementById('syntax-close').click();
     t.edit(tab, 'const x = ;');
     t.assert(
       tab.bodyEl.querySelector('.tab-syntax summary').textContent.includes('STALE'),
@@ -219,7 +238,14 @@ const regressionCases = {
     document.getElementById('replacement-cancel').click();
     await t.until(() => !review.open && !document.getElementById('replacement-target').textContent);
     t.assert(file.state.writes === 0, 'cancel wrote source');
+    const previous = syntaxRecords.get(tab);
     await load();
+    file.options.writeError = true;
+    approve.click();
+    save.click();
+    await t.until(() => !approve.checked && !approve.disabled);
+    t.assert(syntaxRecords.get(tab) === previous && previous.result.status === 'PASS', 'failed write transferred candidate evidence');
+    file.options.writeError = false;
     approve.click();
     t.assert(!save.disabled, 'intentional invalid fixture cannot be approved');
     save.click();

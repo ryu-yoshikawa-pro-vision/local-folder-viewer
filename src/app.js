@@ -2642,7 +2642,7 @@ function jumpToSyntax(tab, record) {
   }
 }
 
-function showSyntaxReview(tab) {
+function showSyntaxReview(tab, force = false) {
   const dialog = /** @type {HTMLDialogElement} */ (document.getElementById('syntax-dialog'));
   if (
     document.querySelector('dialog[open]') ||
@@ -2707,6 +2707,8 @@ function showSyntaxReview(tab) {
   document.getElementById('syntax-edition-label').hidden = !['js', 'mjs', 'cjs', 'gs'].includes(tab.ext);
   const run = async () => {
     if (invalidated) return;
+    const bypassCache = force;
+    force = false;
     runController.abort();
     const controller = new AbortController();
     runController = controller;
@@ -2721,12 +2723,33 @@ function showSyntaxReview(tab) {
     state.dataset.status = 'RUNNING';
     renderTabSyntax(tab);
     try {
-      const cached = record && !record.stale && record.grammar === grammar ? record : null;
-      const result =
-        (cached?.requested === requested ? cached.result : null) ||
-        (cached?.autoResult && requested !== 'auto' ? reuseSyntaxMode(cached.autoResult, requested) : null) ||
-        (cached?.autoResult && requested === 'auto' ? cached.autoResult : null) ||
-        (await inspectSyntax(text, tab.ext, requested, controller.signal, grammar));
+      const cached =
+        !bypassCache && record && !record.stale && record.grammar === grammar && record.result.status !== 'ERROR'
+          ? record
+          : null;
+      const automatic = cached?.autoResult?.status !== 'ERROR' ? cached?.autoResult : null;
+      let result;
+      try {
+        result =
+          (cached?.requested === requested ? cached.result : null) ||
+          (automatic && requested !== 'auto' ? reuseSyntaxMode(automatic, requested) : null) ||
+          (automatic && requested === 'auto' ? automatic : null) ||
+          (await inspectSyntax(text, tab.ext, requested, controller.signal, grammar));
+      } catch (_) {
+        if (!current()) return;
+        result = {
+          status: 'ERROR',
+          check: '構文検査',
+          code: 'INSPECTION_ERROR',
+          message: '検査を完了できませんでした。再試行してください。',
+          ...(['js', 'mjs', 'cjs', 'gs'].includes(tab.ext)
+            ? { mode: tab.ext === 'js' ? requested : tab.ext === 'mjs' ? 'module' : tab.ext === 'cjs' ? 'commonjs' : 'script', edition: grammar }
+            : {}),
+          contentHash: null,
+          durationMs: null,
+          checkedAt: new Date().toISOString(),
+        };
+      }
       if (!current()) return;
       const stale = tab.disposed || tab.draftText !== text;
       // The table header is used by replacement checks only; never retain it per tab.
@@ -2737,7 +2760,7 @@ function showSyntaxReview(tab) {
         grammar,
         requested,
         stale,
-        autoResult: requested === 'auto' ? result : cached?.autoResult || null,
+        autoResult: requested === 'auto' && result.status !== 'ERROR' ? result : automatic || null,
       };
       if (!tab.disposed) {
         syntaxRecords.set(tab, record);
@@ -2756,12 +2779,11 @@ function showSyntaxReview(tab) {
           if (current()) feedback.textContent = copied ? 'コピーしました。' : 'コピーできませんでした。';
         } finally {
           syntaxCopyPending = false;
-          if (current()) copy.disabled = json.disabled = false;
-          else if (syntaxSession && dialog.open && state.dataset.status !== 'RUNNING' && output.textContent)
+          if (syntaxSession && dialog.open && copy.onclick && !['RUNNING', 'STALE'].includes(state.dataset.status))
             copy.disabled = json.disabled = false;
         }
       };
-      copy.disabled = json.disabled = syntaxCopyPending;
+      copy.disabled = json.disabled = syntaxCopyPending || stale;
       copy.onclick = () => copyReport(report);
       json.onclick = () =>
         copyReport(
@@ -2786,6 +2808,10 @@ function showSyntaxReview(tab) {
       if (!current()) return;
       state.textContent = 'ERROR — 検査を完了できませんでした。';
       state.dataset.status = 'ERROR';
+      copy.onclick = json.onclick = jump.onclick = null;
+      copy.disabled = json.disabled = jump.disabled = true;
+      syntaxRecords.delete(tab);
+      record = null;
       renderTabSyntax(tab);
     }
   };
@@ -3591,7 +3617,7 @@ async function setupEditableTextPanel(tab, entry, bytes) {
   recheck.type = 'button';
   recheck.className = 'btn-open-folder syntax-recheck';
   recheck.textContent = '再検査・設定';
-  recheck.addEventListener('click', () => showSyntaxReview(tab));
+  recheck.addEventListener('click', () => showSyntaxReview(tab, true));
   const copy = document.createElement('button');
   copy.type = 'button';
   copy.className = 'btn-open-folder syntax-inline-copy';

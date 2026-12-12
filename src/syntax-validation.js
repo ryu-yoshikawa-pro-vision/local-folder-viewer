@@ -65,6 +65,7 @@ function validateJavaScript(text, ext, mode, edition) {
       check,
       code: 'INPUT_LIMIT',
       edition,
+      mode: ext === 'mjs' ? 'module' : ext === 'cjs' ? 'commonjs' : ext === 'gs' ? 'script' : mode,
       message: '256 Ki文字の解析上限を超えています。',
     };
   /** @type {('module' | 'script' | 'commonjs')[]} */
@@ -160,6 +161,23 @@ export function validateSyntax(text, ext, mode = 'auto', edition = 'latest') {
       const warnings = docs.flatMap((doc, i) =>
         doc.warnings.map((issue) => ({ issue, document: i + 1, severity: 'WARNING' })),
       );
+      // The composer can attach trailing directives to the last document without
+      // reporting the missing following document. Inspect only the unconsumed suffix.
+      const last = stream.at(-1);
+      const end = last?.range?.[2];
+      const tail = end === undefined ? null : /(?:^|\n)(%[^\r\n]*)/.exec(text.slice(end));
+      if (tail) {
+        const offset = end + tail.index + tail[0].indexOf('%');
+        const loc = locationAt(text, offset);
+        if (!errors.length)
+          return {
+            status: 'FAIL',
+            check,
+            code: 'YAML_MISSING_CHAR',
+            message: '末尾のディレクティブに続く文書開始マーカーがありません。',
+            ...loc,
+          };
+      }
       const issues = [...errors, ...warnings];
       if (issues.length) {
         const diagnostics = issues.slice(0, 20).map(({ issue, document, severity }) => {
@@ -332,7 +350,9 @@ export function formatSyntaxEvidence(result) {
     ),
     ...(result.diagnosticCount > 20 ? ['診断件数: ' + result.diagnosticCount + '（先頭20件）'] : []),
     '検証日時: ' + result.checkedAt,
-    '解析時間: ' + result.durationMs + ' ms' + (result.reused ? '（元の解析結果を再利用）' : ''),
+    '解析時間: ' +
+      (result.durationMs == null ? '取得不可' : result.durationMs + ' ms') +
+      (result.reused ? '（元の解析結果を再利用）' : ''),
     'SHA-256 (正規化本文 UTF-8): ' +
       (result.contentHash ||
         (['UNSUPPORTED', 'INPUT_LIMIT'].includes(result.code) ? '省略（解析対象外）' : '取得不可')),

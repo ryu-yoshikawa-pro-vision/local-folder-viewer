@@ -46,7 +46,12 @@ test('unsupported and oversized sources never pass', () => {
   for (const n of [256 * 1024 - 1, 256 * 1024]) {
     assert.equal(validateSyntax(' '.repeat(n), 'mjs').status, 'PASS');
   }
-  assert.equal(validateSyntax(' '.repeat(256 * 1024 + 1), 'js').status, 'NOT RUN');
+  const oversized = ' '.repeat(256 * 1024 + 1);
+  const limited = validateSyntax(oversized, 'js', 'module', 2022);
+  assert.equal(limited.status, 'NOT RUN');
+  assert.equal(limited.mode, 'module');
+  assert.equal(limited.edition, 2022);
+  assert.equal(validateSyntax(oversized, 'cjs').mode, 'commonjs');
   assert.equal(validateSyntax(' '.repeat(65536), 'yaml').status, 'WARNING');
   assert.equal(validateSyntax(' '.repeat(65537), 'yaml').status, 'NOT RUN');
   for (const n of [1024 * 1024 - 1, 1024 * 1024]) {
@@ -71,6 +76,9 @@ test('JSON, YAML and table checks preserve distinct outcomes', () => {
   assert.equal(validateSyntax('# comment only', 'yaml').status, 'WARNING');
   assert.equal(validateSyntax('%YAML invalid', 'yaml').status, 'FAIL');
   assert.equal(validateSyntax('%YAML 1.2', 'yaml').status, 'FAIL');
+  assert.equal(validateSyntax('---\na: 1\n...\n%YAML 1.2', 'yaml').status, 'FAIL');
+  assert.equal(validateSyntax('---\na: 1\n...\n%YAML 1.2\n---\nb: 2', 'yaml').status, 'PASS');
+  assert.equal(validateSyntax('---\na: |\n  %YAML 1.2\n', 'yaml').status, 'PASS');
   const many = validateSyntax(Array.from({ length: 25 }, () => '---\na: 1\na: 2').join('\n'), 'yaml');
   assert.equal(many.diagnostics.length, 20);
   assert.equal(many.diagnosticCount, 25);
