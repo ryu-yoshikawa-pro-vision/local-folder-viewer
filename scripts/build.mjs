@@ -1,9 +1,10 @@
-import { readFile, writeFile, mkdir, rm } from 'node:fs/promises';
+import { readFile, writeFile, mkdir, rm, readdir } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { dirname, resolve } from 'node:path';
 import { Script } from 'node:vm';
 import { build } from 'esbuild';
+import { lintBrowserBuildOptions } from './lint-browser-build.mjs';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const read = (path) => readFile(resolve(root, path), 'utf8');
@@ -59,6 +60,8 @@ const bundleOptions = {
   target: 'es2022',
   write: false,
   legalComments: 'inline',
+  metafile: true,
+  ...lintBrowserBuildOptions(root),
 };
 const bundled = await build({ ...bundleOptions, minify: !testBuild });
 if (!testBuild) {
@@ -69,6 +72,28 @@ if (!testBuild) {
       ' minified=' +
       Buffer.byteLength(bundled.outputFiles[0].text),
   );
+}
+// Account for every bundled dependency, including ESLint's transitive dependencies.
+const included = new Set(specs.map(([name]) => 'node_modules/' + name));
+const lock = JSON.parse(await read('package-lock.json'));
+for (const input of Object.keys(bundled.metafile.inputs).sort()) {
+  const segments = input.split('/');
+  const index = segments.lastIndexOf('node_modules');
+  if (index < 0) continue;
+  const dir = segments.slice(0, index + (segments[index + 1].startsWith('@') ? 3 : 2)).join('/');
+  if (included.has(dir)) continue;
+  included.add(dir);
+  const pkg = JSON.parse(await read(dir + '/package.json'));
+  if (!lock.packages[dir] || lock.packages[dir].dev || pkg.version !== lock.packages[dir].version)
+    throw new Error('Bundled dependency missing from runtime lock: ' + dir);
+  const files = await readdir(resolve(root, dir), { withFileTypes: true });
+  const licenseFiles = files
+    .filter((file) => file.isFile() && /^(licen[cs]e|copying|notice)([.-].+)?$/i.test(file.name))
+    .map((file) => file.name)
+    .sort();
+  if (!licenseFiles.length) throw new Error('Bundled dependency license missing: ' + dir);
+  const texts = await Promise.all(licenseFiles.map((file) => read(dir + '/' + file)));
+  notices.push(pkg.name + ' ' + pkg.version + ' (' + pkg.license + ')\n' + texts.join('\n\n'));
 }
 const appHtml = addScript(bundled.outputFiles[0].text, 'app.js');
 const css = await read('src/styles.css');

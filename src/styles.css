@@ -2171,7 +2171,8 @@ button {
   text-decoration: underline;
 }
 
-#syntax-dialog {
+#syntax-dialog,
+#lint-dialog {
   width: min(640px, 94vw);
   max-height: 90dvh;
   overflow: auto;
@@ -2182,11 +2183,13 @@ button {
   background: var(--bg-surface);
 }
 
-#syntax-dialog::backdrop {
+#syntax-dialog::backdrop,
+#lint-dialog::backdrop {
   background: rgb(0 0 0 / 45%);
 }
 
-#syntax-report {
+#syntax-report,
+#lint-report {
   max-height: 55dvh;
   overflow: auto;
   white-space: pre-wrap;
@@ -2194,7 +2197,8 @@ button {
   font-size: 13px;
 }
 
-#syntax-state {
+#syntax-state,
+#lint-state {
   font-weight: 700;
   color: var(--accent);
 }

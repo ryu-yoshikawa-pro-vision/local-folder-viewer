@@ -1,4 +1,5 @@
 import { parseDelimitedTable } from './delimited.js';
+import { Linter as BrowserLinter } from 'eslint/universal';
 import { replacementPatch } from './diff.js';
 import { prepareReplacement } from './replacement-validation.js';
 import { MAX_TABLE_CELLS, MAX_PREVIEW_ELEMENTS } from './constants.js';
@@ -397,6 +398,34 @@ const regressionCases = {
     } finally {
       observer.disconnect();
     }
+  },
+  lint_fixed_rules: async () => {
+    await t.ws([t.entry('a.js', 'let x=missing;'), t.entry('a.gs', 'Logger.log(SpreadsheetApp.getActive());')]);
+    await openFile('a.js');
+    const tab = getActiveTab();
+    const dialog = document.getElementById('lint-dialog');
+    const state = document.getElementById('lint-state');
+    const report = document.getElementById('lint-report');
+    tab.headerEl.querySelector('[aria-label="Lint"]').click();
+    await t.until(() => state.textContent === 'FAIL');
+    t.assert(report.textContent.includes('no-undef') && report.textContent.includes('prefer-const'), 'lint diagnosis missing');
+    document.getElementById('lint-close').click();
+    t.assert(!dialog.open && !lintSession, 'lint session retained');
+    await openFile('a.gs');
+    showLintReview(getActiveTab());
+    await t.until(() => state.textContent === 'PASS');
+    document.getElementById('lint-close').click();
+    const blocked = await inspectLint('/* eslint-disable no-undef */\nmissing;', 'js', 'script');
+    t.assert(blocked.status === 'FAIL', 'inline config bypass');
+    let rejected = false;
+    try {
+      new BrowserLinter({ cwd: '/' }).verify('x == 1;', {
+        rules: { eqeqeq: ['error', 'smart'] },
+      });
+    } catch (error) {
+      rejected = error.message.includes('Unvalidated ESLint rule options');
+    }
+    t.assert(rejected, 'unvalidated rule options accepted');
   },
   formatter_review_save: async () => {
     const file = t.file(new Uint8Array([239, 187, 191, ...t.bytes('const x={a:1}\r\n')]), {
