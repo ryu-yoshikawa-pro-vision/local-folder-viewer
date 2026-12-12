@@ -5,8 +5,7 @@ import { syntaxContentHash } from './syntax-validation.js';
 export { supportsLint, lintProfilesFor, LINT_PROFILES } from './lint-profile.js';
 export const MAX_LINT_CHARS = 64 * 1024;
 const MAX_DIAGNOSTICS = 200;
-const scope =
-  '固定ルールによる単一ファイルLint。実行・型・参照・プロジェクト設定・外部変更は未検証。';
+const scope = '固定ルールによる単一ファイルLint。実行・型・参照・プロジェクト設定・外部変更は未検証。';
 
 /** @param {string} text @param {string} ext @param {string} profile @param {AbortSignal} [signal] */
 export async function inspectLint(text, ext, profile, signal) {
@@ -22,7 +21,12 @@ export async function inspectLint(text, ext, profile, signal) {
   if (!lintProfilesFor(ext).includes(profile))
     return { ...common, status: 'NOT RUN', code: 'UNSUPPORTED', message: '未対応の形式・環境です。' };
   if (text.length > MAX_LINT_CHARS)
-    return { ...common, status: 'NOT RUN', code: 'INPUT_LIMIT', message: '入力の64 Ki文字上限を超えています。' };
+    return {
+      ...common,
+      status: 'NOT RUN',
+      code: 'INPUT_LIMIT',
+      message: '入力の64 Ki文字上限を超えています。',
+    };
   signal?.throwIfAborted();
   await new Promise((resolve) => setTimeout(resolve, 0));
   signal?.throwIfAborted();

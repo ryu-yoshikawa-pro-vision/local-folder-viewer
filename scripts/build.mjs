@@ -91,8 +91,14 @@ for (const input of Object.keys(bundled.metafile.inputs).sort()) {
     .filter((file) => file.isFile() && /^(licen[cs]e|copying|notice)([.-].+)?$/i.test(file.name))
     .map((file) => file.name)
     .sort();
-  if (!licenseFiles.length) throw new Error('Bundled dependency license missing: ' + dir);
   const texts = await Promise.all(licenseFiles.map((file) => read(dir + '/' + file)));
+  // esrecurse distributes its complete BSD notice in the main source header.
+  if (!texts.length && pkg.name === 'esrecurse' && pkg.version === '4.3.0') {
+    const header = (await read(dir + '/esrecurse.js')).match(/^\/\*[\s\S]*?\*\//)?.[0];
+    if (header?.includes('Redistribution and use') && header.includes('THIS SOFTWARE IS PROVIDED'))
+      texts.push(header);
+  }
+  if (!texts.length) throw new Error('Bundled dependency license missing: ' + dir);
   notices.push(pkg.name + ' ' + pkg.version + ' (' + pkg.license + ')\n' + texts.join('\n\n'));
 }
 const appHtml = addScript(bundled.outputFiles[0].text, 'app.js');

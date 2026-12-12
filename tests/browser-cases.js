@@ -400,7 +400,10 @@ const regressionCases = {
     }
   },
   lint_fixed_rules: async () => {
-    await t.ws([t.entry('a.js', 'let x=missing;'), t.entry('a.gs', 'Logger.log(SpreadsheetApp.getActive());')]);
+    await t.ws([
+      t.entry('a.js', 'let x=missing;'),
+      t.entry('a.gs', 'Logger.log(SpreadsheetApp.getActive());'),
+    ]);
     await openFile('a.js');
     const tab = getActiveTab();
     const dialog = document.getElementById('lint-dialog');
@@ -408,7 +411,10 @@ const regressionCases = {
     const report = document.getElementById('lint-report');
     tab.headerEl.querySelector('[aria-label="Lint"]').click();
     await t.until(() => state.textContent === 'FAIL');
-    t.assert(report.textContent.includes('no-undef') && report.textContent.includes('prefer-const'), 'lint diagnosis missing');
+    t.assert(
+      report.textContent.includes('no-undef') && report.textContent.includes('prefer-const'),
+      'lint diagnosis missing',
+    );
     document.getElementById('lint-close').click();
     t.assert(!dialog.open && !lintSession, 'lint session retained');
     await openFile('a.gs');

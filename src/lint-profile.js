@@ -52,7 +52,9 @@ export function lintProfilesFor(ext) {
   return supportsLint(ext) ? Object.keys(LINT_PROFILES) : [];
 }
 
-/** Only application-owned profiles, fixed rules and ES2022 are accepted. */
+/** Only application-owned profiles, fixed rules and ES2022 are accepted.
+ * @returns {import('eslint').Linter.Config}
+ */
 export function lintConfig(profile) {
   if (!Object.hasOwn(LINT_PROFILES, profile)) throw new Error('未対応のLint環境です。');
   const selected = LINT_PROFILES[profile];

@@ -74,7 +74,13 @@ import {
 } from './syntax-validation.js';
 import { rasterImagePixels } from './image-limits.js';
 import { formatSource, supportsFormat, MAX_FORMAT_CHARS } from './formatter.js';
-import { inspectLint, formatLintEvidence, supportsLint, lintProfilesFor, LINT_PROFILES } from './lint-validation.js';
+import {
+  inspectLint,
+  formatLintEvidence,
+  supportsLint,
+  lintProfilesFor,
+  LINT_PROFILES,
+} from './lint-validation.js';
 import { iconSvg, setActionIcon, setIconTooltip, initActionTooltips } from './action-icons.js';
 
 /**
@@ -2860,7 +2866,13 @@ let lintSession = null;
 
 /** @param {TabRecord} tab */
 function showLintReview(tab) {
-  if (tab.disposed || tab.isSaving || tab.isReloading || !supportsLint(tab.ext) || document.querySelector('dialog[open]'))
+  if (
+    tab.disposed ||
+    tab.isSaving ||
+    tab.isReloading ||
+    !supportsLint(tab.ext) ||
+    document.querySelector('dialog[open]')
+  )
     return;
   const dialog = /** @type {HTMLDialogElement} */ (document.getElementById('lint-dialog'));
   const profile = /** @type {HTMLSelectElement} */ (document.getElementById('lint-profile'));
@@ -2918,13 +2930,21 @@ function showLintReview(tab) {
       const result = await inspectLint(text, tab.ext, profile.value, signal);
       if (!current()) return;
       state.textContent = result.status;
-      output.textContent = ['対象: ' + metadata.file, '内容: ' + metadata.snapshot, formatLintEvidence(result)].join('\n');
+      output.textContent = [
+        '対象: ' + metadata.file,
+        '内容: ' + metadata.snapshot,
+        formatLintEvidence(result),
+      ].join('\n');
       copy.disabled = false;
       copy.onclick = async () => {
         if (!current()) return;
         copy.disabled = true;
         try {
-          await copyText(JSON.stringify({ ...metadata, freshness: 'CURRENT', result }, null, 2), null, signal);
+          await copyText(
+            JSON.stringify({ ...metadata, freshness: 'CURRENT', result }, null, 2),
+            null,
+            signal,
+          );
         } finally {
           if (current()) copy.disabled = false;
         }
