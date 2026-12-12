@@ -546,6 +546,7 @@ function hideNotice() {
 }
 
 const copyStatusEl = document.getElementById('copy-status');
+const clipboardBusyMessage = 'コピー処理中です。完了後に再試行してください。';
 let latestCopyRequest = 0;
 let clipboardBusy = false;
 let copyFeedbackButton = null;
@@ -564,9 +565,10 @@ function resetCopyFeedback() {
 async function copyText(text, btnEl, signal = undefined) {
   if (signal?.aborted) return false;
   if (clipboardBusy) {
-    showNotice('コピー処理中です。完了後に再試行してください。');
+    showNotice(clipboardBusyMessage);
     return false;
   }
+  if (noticeTextEl.textContent === clipboardBusyMessage) hideNotice();
   clipboardBusy = true;
   try {
     return await performCopy(text, btnEl, signal);

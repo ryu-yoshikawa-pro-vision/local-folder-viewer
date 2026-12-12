@@ -552,12 +552,14 @@ const regressionCases = {
         },
       });
       document.getElementById('replacement-copy').click();
-      await t.until(() => copied.includes('+after'));
+      await t.until(() => !clipboardBusy && copied.includes('+after'));
       t.assert(!copied.includes('UNRELATED_SENTINEL'), 'unnecessary context copied');
       document.querySelector('#replacement-settings summary').click();
       document.getElementById('replacement-all').click();
       document.getElementById('replacement-review').click();
-      await t.until(() => copied.includes('UNRELATED_SENTINEL') && copied.includes('root/a.txt'));
+      await t.until(
+        () => !clipboardBusy && copied.includes('UNRELATED_SENTINEL') && copied.includes('root/a.txt'),
+      );
       t.assert(copied.includes('保存可能・修正必要・判断不能'), 'review prompt missing');
       Object.defineProperty(navigator, 'clipboard', {
         configurable: true,
@@ -3289,23 +3291,39 @@ const regressionCases = {
       const codeCopy = md.renderedWrapEl.querySelector('.md-pre-copy');
       const fileCopy = md.headerEl.querySelector('[aria-label="コピー"]');
       codeCopy.click();
-      await t.until(() => copiedText.trim() === 'let x = 1;');
+      await t.until(() => !clipboardBusy && copiedText.trim() === 'let x = 1;');
       const older = t.gate();
-      const newer = t.gate();
+      const writes = [];
       Object.defineProperty(navigator, 'clipboard', {
         configurable: true,
-        value: { writeText: (text) => (text === 'older' ? older.promise : newer.promise) },
+        value: {
+          writeText: (text) => {
+            writes.push(text);
+            return text === 'older' ? older.promise : Promise.resolve();
+          },
+        },
       });
       const oldCopy = copyText('older', codeCopy);
       t.assert(!codeCopy.classList.contains('is-copied'), 'previous success not cleared');
-      const newCopy = copyText('newer', fileCopy);
-      newer.resolve();
-      await newCopy;
-      older.resolve();
-      await oldCopy;
+      const blockedCopy = await copyText('newer', fileCopy);
       t.assert(
-        fileCopy.classList.contains('is-copied') && !codeCopy.classList.contains('is-copied'),
-        'stale copy completion shown',
+        !blockedCopy &&
+          writes.join(',') === 'older' &&
+          !fileCopy.classList.contains('is-copied') &&
+          t.notice().includes('再試行'),
+        'overlapping copy not blocked',
+      );
+      older.resolve();
+      t.assert((await oldCopy) && codeCopy.classList.contains('is-copied'), 'first copy did not complete');
+      t.assert(!noticeBannerEl.classList.contains('hidden'), 'retry notice dismissed before retry');
+      const retriedCopy = await copyText('newer', fileCopy);
+      t.assert(
+        retriedCopy &&
+          writes.join(',') === 'older,newer' &&
+          noticeBannerEl.classList.contains('hidden') &&
+          fileCopy.classList.contains('is-copied') &&
+          !codeCopy.classList.contains('is-copied'),
+        'retry did not copy or clear older success',
       );
       Object.defineProperty(navigator, 'clipboard', {
         configurable: true,
@@ -3330,7 +3348,7 @@ const regressionCases = {
       });
       t.edit(md, 'new draft');
       md.headerEl.querySelector('[aria-label="コピー"]').click();
-      await t.until(() => copiedText === 'new draft');
+      await t.until(() => !clipboardBusy && copiedText === 'new draft');
       await openFile('icon.svg');
       getActiveTab().bodyEl.querySelector('[aria-label="コピー"]').click();
       await t.until(() => copiedText === svg);
