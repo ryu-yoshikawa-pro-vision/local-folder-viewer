@@ -2566,7 +2566,8 @@ function renderTabSyntax(tab) {
   const host = tab.bodyEl.querySelector('.tab-syntax');
   if (!host) return;
   const record = syntaxRecords.get(tab);
-  const running = syntaxSession?.tab === tab && document.getElementById('syntax-state').dataset.status === 'RUNNING';
+  const running =
+    syntaxSession?.tab === tab && document.getElementById('syntax-state').dataset.status === 'RUNNING';
   host.hidden = !record && !running;
   if (!record && !running) return;
   const busy = tab.isSaving || tab.isReloading || running;
@@ -2582,7 +2583,9 @@ function renderTabSyntax(tab) {
       : record.stale
         ? 'STALE — 再検査が必要'
         : record.result.status + (record.result.line ? ' — ' + record.result.line + '行目' : ''));
-  host.querySelector('pre').textContent = running ? '検査中。完了まで現在の判定は未確定です。' : syntaxReportText(record);
+  host.querySelector('pre').textContent = running
+    ? '検査中。完了まで現在の判定は未確定です。'
+    : syntaxReportText(record);
   const jump = /** @type {HTMLButtonElement} */ (host.querySelector('.syntax-jump'));
   jump.disabled = Boolean(busy || !record || record.stale || !record.result.line);
   setPanelKeyboardFocusEnabled(host, tab.id === activeTabId);
@@ -2614,7 +2617,10 @@ function jumpToSyntax(tab, record) {
   const lineHeight = parseFloat(getComputedStyle(tab.textareaEl).lineHeight);
   if (Number.isFinite(lineHeight))
     tab.textareaEl.scrollTop = Math.max(0, (record.result.line - 3) * lineHeight);
-  const prefix = tab.draftText.slice(0, offset).split(/\r\n|[\r\n\u2028\u2029]/).at(-1);
+  const prefix = tab.draftText
+    .slice(0, offset)
+    .split(/\r\n|[\r\n\u2028\u2029]/)
+    .at(-1);
   const context = document.createElement('canvas').getContext('2d');
   if (context) {
     const style = getComputedStyle(tab.textareaEl);
@@ -2664,11 +2670,18 @@ function showSyntaxReview(tab) {
       state.textContent = 'STALE — 再検査してください。';
       state.dataset.status = 'STALE';
       copy.disabled = json.disabled = jump.disabled = true;
+      renderTabSyntax(tab);
     },
     cleanup: () => {
       runController.abort();
       if (syntaxSession !== session) return;
       syntaxSession = null;
+      const retained = syntaxRecords.get(tab);
+      const selected = getSyntaxSettings(tab);
+      if (retained && (retained.grammar !== selected.grammar || retained.requested !== selected.requested)) {
+        retained.stale = true;
+        retained.autoResult = null;
+      }
       output.textContent = state.textContent = feedback.textContent = '';
       copy.onclick = json.onclick = jump.onclick = null;
       copy.disabled = json.disabled = jump.disabled = true;
@@ -2744,7 +2757,18 @@ function showSyntaxReview(tab) {
       copy.disabled = json.disabled = syntaxCopyPending;
       copy.onclick = () => copyReport(report);
       json.onclick = () =>
-        copyReport(JSON.stringify({ ...metadata, freshness: stale ? 'STALE' : 'CURRENT', currentStatus: stale ? 'NOT RUN' : result.status, result: syntaxEvidence(result) }, null, 2));
+        copyReport(
+          JSON.stringify(
+            {
+              ...metadata,
+              freshness: stale ? 'STALE' : 'CURRENT',
+              currentStatus: stale ? 'NOT RUN' : result.status,
+              result: syntaxEvidence(result),
+            },
+            null,
+            2,
+          ),
+        );
       jump.disabled = stale || !result.line;
       jump.onclick = () => {
         dialog.close();
@@ -3264,12 +3288,22 @@ function openReplacementReview(tab, initialFile) {
         if (retainedTabBytes() - updateTabByteLength(tab) + candidate.byteLength > MAX_TAB_BYTES)
           return { ok: false, conflict: false, message: 'タブ合計サイズが上限を超えるため保存できません。' };
         const saved = await saveTabToDisk(tab, candidate.text);
-        if (saved.ok && !tab.disposed && epoch === workspaceEpoch && tab.savedText === candidate.text && tab.draftText === candidate.text) {
+        if (
+          saved.ok &&
+          !tab.disposed &&
+          epoch === workspaceEpoch &&
+          tab.savedText === candidate.text &&
+          tab.draftText === candidate.text
+        ) {
           const result = { ...candidate.validation };
           delete result.table;
           syntaxRecords.set(tab, {
-            metadata: syntaxMetadata(tab), result, grammar: settings.grammar, requested: settings.requested,
-            stale: false, autoResult: settings.requested === 'auto' ? result : null,
+            metadata: syntaxMetadata(tab),
+            result,
+            grammar: settings.grammar,
+            requested: settings.requested,
+            stale: false,
+            autoResult: settings.requested === 'auto' ? result : null,
           });
           renderTabSyntax(tab);
         }

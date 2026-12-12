@@ -77,7 +77,12 @@ for (const name of cases) {
         // GC'd native node count may vary slightly with Chromium internals; catch substantial retained previews.
         expect(values.Nodes - initialNodes).toBeLessThan(500);
       }
-      if (['replacement_performance', 'syntax_validation_performance', 'syntax_validation_lifecycle'].includes(name) && strict) {
+      if (
+        ['replacement_performance', 'syntax_validation_performance', 'syntax_validation_lifecycle'].includes(
+          name,
+        ) &&
+        strict
+      ) {
         if (label === 'after') firstReviewHeap = values.JSHeapUsedSize;
         else if (label.startsWith('after-repeat-'))
           expect(values.JSHeapUsedSize - firstReviewHeap).toBeLessThan(8 * 1024 * 1024);

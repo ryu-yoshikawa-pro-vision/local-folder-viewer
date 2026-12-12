@@ -312,7 +312,13 @@ export function showReplacementReview(target, actions, initialFile) {
     sync();
     try {
       const prepared = retained
-        ? await prepareReplacementText(retained.text, retained.name, target, reading.signal, actions.syntaxSettings)
+        ? await prepareReplacementText(
+            retained.text,
+            retained.name,
+            target,
+            reading.signal,
+            actions.syntaxSettings,
+          )
         : await prepareReplacement(file, target, reading.signal, actions.syntaxSettings);
       if (reading.signal.aborted) return;
       candidate = prepared;

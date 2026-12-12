@@ -226,7 +226,10 @@ const regressionCases = {
     await t.until(() => !review.open && !document.getElementById('replacement-target').textContent);
     t.assert(t.text(file.state.bytes) === 'const x = ;', 'approved bytes not saved');
     const record = syntaxRecords.get(tab);
-    t.assert(!record.stale && record.result.status === 'FAIL' && record.result.edition === 2022, 'candidate evidence not transferred');
+    t.assert(
+      !record.stale && record.result.status === 'FAIL' && record.result.edition === 2022,
+      'candidate evidence not transferred',
+    );
     t.assert(!tab.bodyEl.querySelector('.syntax-jump').disabled, 'jump disabled after save');
     await closeTab(tab.id);
     t.assert(!syntaxRecords.has(tab) && !syntaxSettings.has(tab), 'closed tab retained evidence');

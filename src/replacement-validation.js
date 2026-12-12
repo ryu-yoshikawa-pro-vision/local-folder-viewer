@@ -5,7 +5,12 @@ import { computeByteLength } from './utils.js';
 import { BINARY_EXTS, IMAGE_MIMES, textSizeLimit } from './constants.js';
 import { buildReplacementDiff } from './diff.js';
 
-export async function prepareReplacement(file, target, signal = undefined, settings = { requested: 'auto', grammar: /** @type {'latest' | 2022} */ ('latest') }) {
+export async function prepareReplacement(
+  file,
+  target,
+  signal = undefined,
+  settings = { requested: 'auto', grammar: /** @type {'latest' | 2022} */ ('latest') },
+) {
   const limit = textSizeLimit(target.kind);
   assertSize(file.size, limit, '取り込みサイズ');
   const ext = getExt(file.name);
@@ -20,7 +25,13 @@ export async function prepareReplacement(file, target, signal = undefined, setti
 }
 
 /** The caller supplies the previously round-trip validated, LF-normalized UTF-8 text. */
-export async function prepareReplacementText(text, name, target, signal = undefined, settings = { requested: 'auto', grammar: /** @type {'latest' | 2022} */ ('latest') }) {
+export async function prepareReplacementText(
+  text,
+  name,
+  target,
+  signal = undefined,
+  settings = { requested: 'auto', grammar: /** @type {'latest' | 2022} */ ('latest') },
+) {
   signal?.throwIfAborted();
   const limit = textSizeLimit(target.kind);
   const ext = getExt(name);
