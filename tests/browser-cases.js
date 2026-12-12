@@ -129,6 +129,7 @@ const regressionCases = {
     const copy = document.getElementById('syntax-copy');
     const desc = Object.getOwnPropertyDescriptor(navigator, 'clipboard');
     const gate = t.gate();
+    let copyGate = gate;
     let copied = '';
     try {
       Object.defineProperty(navigator, 'clipboard', {
@@ -136,7 +137,7 @@ const regressionCases = {
         value: {
           writeText: async (value) => {
             copied = value;
-            await gate.promise;
+            await copyGate.promise;
           },
         },
       });
@@ -162,10 +163,19 @@ const regressionCases = {
       t.assert(json.freshness === 'CURRENT' && json.currentStatus === 'PASS', 'JSON status incorrect');
       t.assert(json.result.contentHash.length === 64, 'JSON hash missing');
       await t.until(() => !copy.disabled);
+      copyGate = t.gate();
+      copy.click();
+      await t.until(() => syntaxCopyPending);
+      t.edit(getActiveTab(), 'const b = ;');
+      t.assert(state.dataset.status === 'STALE', 'copy source was not invalidated');
+      copyGate.resolve();
+      await t.until(() => !syntaxCopyPending);
+      t.assert(copy.disabled && document.getElementById('syntax-json').disabled, 'stale copy re-enabled');
       dialog.close();
       await t.until(() => !output.textContent);
     } finally {
       gate.resolve();
+      copyGate.resolve();
       if (desc) Object.defineProperty(navigator, 'clipboard', desc);
       else delete navigator.clipboard;
       if (dialog.open) dialog.close();
@@ -180,12 +190,17 @@ const regressionCases = {
     try {
       Object.defineProperty(performance, 'now', {
         configurable: true,
-        value: () => { throw new Error('injected inspection failure'); },
+        value: () => {
+          throw new Error('injected inspection failure');
+        },
       });
       showSyntaxReview(tab, true);
       await t.until(() => state.dataset.status === 'ERROR');
       t.assert(syntaxRecords.get(tab).result.code === 'INSPECTION_ERROR', 'unexpected failure not recorded');
-      t.assert(tab.bodyEl.querySelector('.tab-syntax summary').textContent.includes('ERROR'), 'old PASS retained');
+      t.assert(
+        tab.bodyEl.querySelector('.tab-syntax summary').textContent.includes('ERROR'),
+        'old PASS retained',
+      );
       document.getElementById('syntax-close').click();
     } finally {
       if (nowDescriptor) Object.defineProperty(performance, 'now', nowDescriptor);
@@ -244,7 +259,10 @@ const regressionCases = {
     approve.click();
     save.click();
     await t.until(() => !approve.checked && !approve.disabled);
-    t.assert(syntaxRecords.get(tab) === previous && previous.result.status === 'PASS', 'failed write transferred candidate evidence');
+    t.assert(
+      syntaxRecords.get(tab) === previous && previous.result.status === 'PASS',
+      'failed write transferred candidate evidence',
+    );
     file.options.writeError = false;
     approve.click();
     t.assert(!save.disabled, 'intentional invalid fixture cannot be approved');
@@ -266,6 +284,28 @@ const regressionCases = {
     t.assert(!tab.bodyEl.querySelector('.syntax-jump').disabled, 'jump disabled after ordinary save');
     await closeTab(tab.id);
     t.assert(!syntaxRecords.has(tab) && !syntaxSettings.has(tab), 'closed tab retained evidence');
+  },
+  syntax_validation_encoding: async () => {
+    const bom = t.file(new Uint8Array([239, 187, 191, ...t.bytes('const x = 1;\r\n')]), {
+      name: 'bom.js',
+    });
+    const sjis = t.file(new Uint8Array([47, 47, 0x82, 0xa0, 10]), { name: 'sjis.js' });
+    await t.ws([bom.entry, sjis.entry], { writable: true });
+    for (const [name, text, encoding] of [
+      ['bom.js', 'const x = 1;\n', 'UTF-8'],
+      ['sjis.js', '//あ\n', 'Shift_JIS（推定）'],
+    ]) {
+      await openFile(name);
+      const tab = getActiveTab();
+      showSyntaxReview(tab);
+      await t.until(() => document.getElementById('syntax-state').textContent === 'PASS');
+      const record = syntaxRecords.get(tab);
+      t.assert(record.metadata.encoding === encoding, 'source encoding missing');
+      const expected = await inspectSyntax(text, 'js');
+      t.assert(record.result.contentHash === expected.contentHash, 'normalized hash mismatch');
+      t.assert(record.metadata.newline === 'LFに正規化', 'normalization missing');
+      document.getElementById('syntax-close').click();
+    }
   },
   syntax_validation_performance: async () => {
     const inputs = [
@@ -448,9 +488,9 @@ const regressionCases = {
     t.assert(!dialog.open, 'single file without a tab opened replacement review');
   },
   replacement_review_conflict_and_readonly: async () => {
-    const file = t.file('original\n');
+    const file = t.file('original\n', { name: 'a.js' });
     await t.ws([file.entry, t.entry('readonly.txt', 'readonly\n')], { writable: true });
-    await openFile('a.txt');
+    await openFile('a.js');
     const tab = getActiveTab();
     const dialog = document.getElementById('replacement-dialog');
     const input = document.getElementById('replacement-input');
@@ -466,6 +506,10 @@ const regressionCases = {
       input.dispatchEvent(new Event('change'));
       await t.until(() => !approve.disabled);
     };
+    showSyntaxReview(tab);
+    await t.until(() => document.getElementById('syntax-state').textContent === 'PASS');
+    document.getElementById('syntax-close').click();
+    const originalEvidence = syntaxRecords.get(tab);
     await load(tab, 'candidate\n');
     approve.click();
     file.state.bytes = t.bytes('external\n');
@@ -474,6 +518,7 @@ const regressionCases = {
     t.assert(dialog.open && !approve.checked && save.disabled, 'conflict must require new approval');
     t.assert(file.state.writes === 0 && t.text(file.state.bytes) === 'external\n', 'conflict overwrote disk');
     t.assert(tab.draftText === 'original\n', 'conflict changed draft');
+    t.assert(syntaxRecords.get(tab) === originalEvidence, 'conflict transferred candidate evidence');
     t.assert(
       document.getElementById('replacement-output').textContent.includes('candidate'),
       'lost candidate',

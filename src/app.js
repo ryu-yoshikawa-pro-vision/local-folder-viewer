@@ -2676,6 +2676,7 @@ function showSyntaxReview(tab, force = false) {
       mode.disabled = edition.disabled = true;
       state.textContent = 'STALE — 再検査してください。';
       state.dataset.status = 'STALE';
+      copy.onclick = json.onclick = jump.onclick = null;
       copy.disabled = json.disabled = jump.disabled = true;
       renderTabSyntax(tab);
     },
@@ -2724,7 +2725,11 @@ function showSyntaxReview(tab, force = false) {
     renderTabSyntax(tab);
     try {
       const cached =
-        !bypassCache && record && !record.stale && record.grammar === grammar && record.result.status !== 'ERROR'
+        !bypassCache &&
+        record &&
+        !record.stale &&
+        record.grammar === grammar &&
+        record.result.status !== 'ERROR'
           ? record
           : null;
       const automatic = cached?.autoResult?.status !== 'ERROR' ? cached?.autoResult : null;
@@ -2743,7 +2748,17 @@ function showSyntaxReview(tab, force = false) {
           code: 'INSPECTION_ERROR',
           message: '検査を完了できませんでした。再試行してください。',
           ...(['js', 'mjs', 'cjs', 'gs'].includes(tab.ext)
-            ? { mode: tab.ext === 'js' ? requested : tab.ext === 'mjs' ? 'module' : tab.ext === 'cjs' ? 'commonjs' : 'script', edition: grammar }
+            ? {
+                mode:
+                  tab.ext === 'js'
+                    ? requested
+                    : tab.ext === 'mjs'
+                      ? 'module'
+                      : tab.ext === 'cjs'
+                        ? 'commonjs'
+                        : 'script',
+                edition: grammar,
+              }
             : {}),
           contentHash: null,
           durationMs: null,
@@ -2779,7 +2794,12 @@ function showSyntaxReview(tab, force = false) {
           if (current()) feedback.textContent = copied ? 'コピーしました。' : 'コピーできませんでした。';
         } finally {
           syntaxCopyPending = false;
-          if (syntaxSession && dialog.open && copy.onclick && !['RUNNING', 'STALE'].includes(state.dataset.status))
+          if (
+            syntaxSession &&
+            dialog.open &&
+            copy.onclick &&
+            !['RUNNING', 'STALE'].includes(state.dataset.status)
+          )
             copy.disabled = json.disabled = false;
         }
       };
