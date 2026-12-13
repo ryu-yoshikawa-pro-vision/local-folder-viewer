@@ -64,6 +64,11 @@ const bundleOptions = {
   ...lintBrowserBuildOptions(root),
 };
 const bundled = await build({ ...bundleOptions, minify: !testBuild });
+if (
+  bundled.outputFiles.length !== 1 ||
+  Object.values(bundled.metafile.outputs).some((file) => file.imports.length)
+)
+  throw new Error('Offline entry must include all lazy imports in one script');
 if (!testBuild) {
   const baseline = await build(bundleOptions);
   console.log(

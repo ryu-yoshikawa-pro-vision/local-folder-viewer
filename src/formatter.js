@@ -1,11 +1,3 @@
-import * as prettier from 'prettier/standalone';
-import * as babel from 'prettier/plugins/babel';
-import * as estree from 'prettier/plugins/estree';
-import * as html from 'prettier/plugins/html';
-import * as postcss from 'prettier/plugins/postcss';
-import * as markdown from 'prettier/plugins/markdown';
-import * as yaml from 'prettier/plugins/yaml';
-import * as graphql from 'prettier/plugins/graphql';
 import { validateSyntax, supportsSyntax } from './syntax-validation.js';
 
 export const MAX_FORMAT_CHARS = 64 * 1024;
@@ -47,6 +39,22 @@ const standard = {
   proseWrap: 'preserve',
 };
 
+// Project configuration, user-provided plugins and other option keys are never passed through.
+function optionsFor({ tabWidth = standard.tabWidth, printWidth = standard.printWidth } = {}) {
+  if (![2, 4].includes(tabWidth) || ![80, 110, 120].includes(printWidth))
+    throw new Error('未対応の整形設定です。');
+  return { ...standard, tabWidth, printWidth };
+}
+
+export async function describeFormat(ext, style) {
+  const engine = await import('prettier/standalone');
+  return {
+    engine: 'Prettier ' + ('version' in engine ? engine.version : 'バージョン不明'),
+    parser: parsers.get(ext),
+    options: optionsFor(style),
+  };
+}
+
 function requireValid(text, ext, settings) {
   if (!supportsSyntax(ext)) return;
   const result = validateSyntax(text, ext, settings.requested, settings.grammar);
@@ -59,15 +67,33 @@ function requireValid(text, ext, settings) {
  * @param {string} text LF-normalized text
  * @param {string} ext
  * @param {{requested: string, grammar: 'latest' | 2022}} settings
+ * @param {{tabWidth?: number, printWidth?: number}} [style]
  */
-export async function formatSource(text, ext, settings = { requested: 'auto', grammar: 'latest' }) {
+export async function formatSource(
+  text,
+  ext,
+  settings = { requested: 'auto', grammar: 'latest' },
+  style = {},
+) {
   const parser = parsers.get(ext);
   if (!parser) throw new Error('この拡張子の整形には未対応です。');
   if (text.length > MAX_FORMAT_CHARS) throw new Error('整形入力の64 Ki文字上限を超えています。');
+  const options = optionsFor(style);
   await new Promise((resolve) => setTimeout(resolve, 0));
   requireValid(text, ext, settings);
+  // Literal imports are bundled inline; initialize the format engine only on demand.
+  const [prettier, babel, estree, html, postcss, markdown, yaml, graphql] = await Promise.all([
+    import('prettier/standalone'),
+    import('prettier/plugins/babel'),
+    import('prettier/plugins/estree'),
+    import('prettier/plugins/html'),
+    import('prettier/plugins/postcss'),
+    import('prettier/plugins/markdown'),
+    import('prettier/plugins/yaml'),
+    import('prettier/plugins/graphql'),
+  ]);
   const output = await prettier.format(text, {
-    ...standard,
+    ...options,
     parser,
     filepath: `source.${ext}`,
     plugins: [babel, estree, html, postcss, markdown, yaml, graphql],

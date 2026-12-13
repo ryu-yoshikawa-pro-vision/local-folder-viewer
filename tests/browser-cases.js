@@ -633,6 +633,8 @@ const regressionCases = {
     save.click();
     await t.until(() => !dialog.open && !document.getElementById('replacement-target').textContent);
     t.assert(tab.savedText === 'const x = { a: 1 };\n', 'format not saved');
+    const evidence = tabQualityEvidence(tab).format;
+    t.assert(evidence.freshness === 'STALE' && evidence.currentStatus === 'NOT RUN', 'old check after save');
     t.assert(
       bytesEqual(file.state.bytes, new Uint8Array([239, 187, 191, ...t.bytes('const x = { a: 1 };\r\n')])),
       'formatter changed BOM or CRLF',

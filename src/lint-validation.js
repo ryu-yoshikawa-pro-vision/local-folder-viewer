@@ -1,4 +1,3 @@
-import { Linter } from 'eslint/universal';
 import { lintConfig, lintProfilesFor, LINT_PROFILES, LINT_RULES } from './lint-profile.js';
 import { syntaxContentHash } from './syntax-validation.js';
 
@@ -11,8 +10,9 @@ const scope = '固定ルールによる単一ファイルLint。実行・型・�
 
 /** @param {string} text @param {string} ext @param {string} profile @param {AbortSignal} [signal] */
 export async function inspectLint(text, ext, profile, signal) {
+  signal?.throwIfAborted();
   const common = {
-    engine: 'ESLint ' + Linter.version,
+    engine: 'ESLint',
     profile,
     ecmaVersion: 2022,
     checkedAt: new Date().toISOString(),
@@ -29,10 +29,12 @@ export async function inspectLint(text, ext, profile, signal) {
       code: 'INPUT_LIMIT',
       message: '入力の64 Ki文字上限を超えています。',
     };
-  signal?.throwIfAborted();
   await new Promise((resolve) => setTimeout(resolve, 0));
   signal?.throwIfAborted();
   const start = performance.now();
+  const { Linter } = await import('eslint/universal');
+  signal?.throwIfAborted();
+  common.engine += ' ' + Linter.version;
   let result;
   try {
     const messages = new Linter({ cwd: '/' }).verify(text, lintConfig(profile), { allowInlineConfig: false });
@@ -78,6 +80,7 @@ export async function fixLintSource(text, ext, profile) {
   if (text.length > MAX_LINT_CHARS) throw new Error('入力の64 Ki文字上限を超えています。');
   if (text.startsWith('\ufeff')) throw new Error('先頭のBOMと本文を安全に区別できません。');
   await new Promise((resolve) => setTimeout(resolve, 0));
+  const { Linter } = await import('eslint/universal');
   const linter = new Linter({ cwd: '/' });
   const config = lintConfig(profile);
   const options = { allowInlineConfig: false };

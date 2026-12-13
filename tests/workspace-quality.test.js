@@ -73,3 +73,18 @@ test('workspace bounds reads and stops on abort without starting the next file',
   );
   assert.equal(attempted, 1);
 });
+
+test('batch evidence never exports source header cells from CSV or TSV', async () => {
+  const entries = ['csv', 'tsv'].map((ext) => {
+    const delimiter = ext === 'csv' ? ',' : '\t';
+    return entry('sample.' + ext, ext, 'private-column' + delimiter + 'amount\nitem' + delimiter + '2');
+  });
+  const result = await inspectWorkspace(map(entries), 'module', new AbortController().signal);
+  assert.equal(result.rows.length, 2);
+  assert.doesNotMatch(JSON.stringify(result), /private-column/);
+  for (const row of result.rows) {
+    assert.equal(row.syntax.status, 'PASS');
+    assert.equal('table' in row.syntax, false);
+    assert.match(row.contentSha256, /^[a-f0-9]{64}$/);
+  }
+});

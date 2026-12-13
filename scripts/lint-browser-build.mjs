@@ -1,13 +1,14 @@
 import { createRequire } from 'node:module';
 import { dirname, resolve } from 'node:path';
-import { lintConfig, LINT_PROFILES } from '../src/lint-profile.js';
+import { lintConfig, LINT_PROFILES, LINT_RULES } from '../src/lint-profile.js';
 
 const require = createRequire(import.meta.url);
 
 // Generate exact permitted schema/options tuples using ESLint's own Node validator.
 // No arbitrary configuration, plugins or inline directives are accepted in the browser.
 export function lintBrowserBuildOptions(root) {
-  const ajvPath = resolve(dirname(require.resolve('eslint/universal')), 'shared/ajv.js');
+  const libDir = dirname(require.resolve('eslint/universal'));
+  const ajvPath = resolve(libDir, 'shared/ajv.js');
   const createAjv = require(ajvPath);
   const records = new Map();
   require.cache[ajvPath].exports = (...args) => {
@@ -51,7 +52,15 @@ export function lintBrowserBuildOptions(root) {
       },
     });
   `;
-  let resolved = false;
+  // ESLint's default rule index references every built-in. Bundle only the fixed
+  // application's rules and verify each file matches the official registry.
+  const ruleDir = resolve(libDir, 'rules');
+  const registry = require(ruleDir);
+  const ruleMap = Object.keys(LINT_RULES).map((id) => {
+    if (!registry.has(id) || registry.get(id) !== require(resolve(ruleDir, id)))
+      throw new Error('Unexpected ESLint rule mapping: ' + id);
+    return `[${JSON.stringify(id)}, require(${JSON.stringify('./' + id)})]`;
+  });
   return {
     alias: { 'node:path': 'path-browserify' },
     inject: [resolve(root, 'scripts/eslint-probe-process.mjs')],
@@ -59,14 +68,21 @@ export function lintBrowserBuildOptions(root) {
       {
         name: 'prevalidated-eslint-rule-options',
         setup(build) {
-          resolved = false;
+          let resolved = false;
+          let rulesResolved = false;
+          build.onLoad({ filter: /[\\/]eslint[\\/]lib[\\/]rules[\\/]index\.js$/ }, ({ path }) => {
+            if (path !== resolve(ruleDir, 'index.js')) return undefined;
+            rulesResolved = true;
+            return { contents: `module.exports = new Map([${ruleMap.join(',')}]);`, resolveDir: ruleDir };
+          });
           build.onResolve({ filter: /shared\/ajv$/ }, (args) => {
-            if (!args.importer.endsWith('/eslint/lib/config/config.js')) return undefined;
+            if (args.importer !== resolve(libDir, 'config/config.js')) return undefined;
             resolved = true;
             return { path: 'fixed-rule-options', namespace: 'lfv-lint' };
           });
           build.onLoad({ filter: /.*/, namespace: 'lfv-lint' }, () => ({ contents: adapter, loader: 'js' }));
           build.onEnd(() => {
+            if (!rulesResolved) throw new Error('ESLint rule registry not replaced; review upstream changes');
             if (!resolved) throw new Error('ESLint validation adapter not included; review upstream changes');
           });
         },

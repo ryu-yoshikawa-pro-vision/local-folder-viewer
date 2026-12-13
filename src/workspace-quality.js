@@ -1,7 +1,7 @@
 import { readFileBytes, decodeTextMetadata } from './file-system.js';
-import { inspectSyntax, supportsSyntax, syntaxContentHash } from './syntax-validation.js';
+import { inspectSyntax, supportsSyntax, syntaxContentHash, syntaxEvidence } from './syntax-validation.js';
 import { inspectLint, lintProfilesFor, LINT_PROFILES } from './lint-validation.js';
-import { inspectReferences, supportsReferences } from './reference-validation.js';
+import { inspectReferences, referenceEvidenceItem, supportsReferences } from './reference-validation.js';
 
 export const MAX_BATCH_FILES = 100;
 const MAX_BATCH_FILE_BYTES = 64 * 1024;
@@ -90,7 +90,9 @@ export async function inspectWorkspace(files, jsProfile, signal, onProgress = ()
         const references = supportsReferences(ext) ? inspectReferences(text, path, ext, files) : null;
         row.contentSha256 = syntax?.contentHash ?? lint?.contentHash ?? (await syntaxContentHash(text));
         signal.throwIfAborted();
-        row.syntax = syntax ? { ...syntax, diagnostics: limitDetails(syntax.diagnostics) } : unsupported;
+        row.syntax = syntax
+          ? { ...syntaxEvidence(syntax), diagnostics: limitDetails(syntax.diagnostics) }
+          : unsupported;
         row.lint = lint
           ? { ...lint, diagnostics: limitDetails('diagnostics' in lint ? lint.diagnostics : undefined) }
           : unsupported;
@@ -99,7 +101,7 @@ export async function inspectWorkspace(files, jsProfile, signal, onProgress = ()
               ...references,
               code: 'REFERENCE_CHECK',
               listedReferenceCount: references.references.length,
-              references: limitDetails(references.references),
+              references: references.references.slice(0, MAX_REPORT_DETAILS).map(referenceEvidenceItem),
             }
           : unsupported;
       }

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { inspectReferences, resolveReference } from '../src/reference-validation.js';
+import { inspectReferences, referenceEvidenceItem, resolveReference } from '../src/reference-validation.js';
 
 test('resolves explicit relative paths without aliases, guessing or escaping the workspace', () => {
   const files = new Set(['src/x.js', 'lib/日本語.js', 'lib/entry.js']);
@@ -14,6 +14,45 @@ test('resolves explicit relative paths without aliases, guessing or escaping the
   for (const ref of ['./x.js/', './x.js/.', './x.js/%2e', '../lib//entry.js', '../lib/entry.js/..']) {
     assert.equal(resolveReference('src/a.js', ref, files).status, 'NOT RUN', ref);
   }
+});
+
+test('reference evidence omits unchecked values and URL suffixes without changing local review', () => {
+  const refs = [
+    './x.js?key=private#note',
+    '../missing.js#private',
+    'data:text/plain,private',
+    'https://example.invalid/private?a=1',
+    '/private.js',
+    './' + 'private'.repeat(300),
+  ];
+  const result = inspectReferences(
+    refs.map((ref) => `import '${ref}';`).join('\n'),
+    'src/main.js',
+    'js',
+    new Set(['src/x.js']),
+  );
+  const evidence = result.references.map(referenceEvidenceItem);
+  assert.equal(evidence.length, refs.length);
+  assert.deepEqual(
+    evidence.slice(0, 2).map(({ status, reference, target }) => [status, reference, target]),
+    [
+      ['PASS', './x.js', 'src/x.js'],
+      ['FAIL', '../missing.js', 'missing.js'],
+    ],
+  );
+  for (const [index, item] of evidence.entries()) {
+    assert.equal(
+      result.references[index].reference,
+      refs[index].length > 2048 ? refs[index].slice(0, 120) : refs[index],
+    );
+    if (index >= 2)
+      assert.deepEqual(item, {
+        status: 'NOT RUN',
+        message: result.references[index].message,
+        line: index + 1,
+      });
+  }
+  assert.doesNotMatch(JSON.stringify(evidence), /private|example\.invalid|data:|key=|#note/);
 });
 
 test('extracts only static module statements; invalid or oversized inputs are not a pass', () => {

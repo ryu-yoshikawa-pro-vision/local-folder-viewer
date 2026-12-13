@@ -461,6 +461,7 @@ export function showReplacementReview(target, actions, initialFile) {
   on(review, 'click', () => copyReview(true));
   on(download, 'click', () => {
     if (download.disabled || !candidate) return;
+    if (generated && !actions.valid()) return sync();
     const dot = target.name.lastIndexOf('.');
     const name = !target.canSave
       ? target.name + '.replacement.utf8.txt'

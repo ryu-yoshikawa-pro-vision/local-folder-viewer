@@ -7,6 +7,13 @@ export const supportsReferences = (ext) => extensions.has(ext);
 export const REFERENCE_SCOPE =
   '読み込み済み一覧との照合のみ。外部・動的参照、CommonJS、パッケージやimport mapの解決、GASテンプレート、参照先の内容は検証しません。';
 
+// Only the local review displays raw URLs. Evidence describes the path actually checked.
+export function referenceEvidenceItem({ status, message, line, reference, target }) {
+  const summary = { status, message, line };
+  if (status !== 'PASS' && status !== 'FAIL') return summary;
+  return { ...summary, reference: reference.split(/[?#]/, 1)[0], target };
+}
+
 export function resolveReference(path, reference, knownPaths, html = false) {
   const ref = html ? reference.trim() : reference;
   const outside = { status: 'NOT RUN', message: '外部・ルート相対・解決規則外のため対象外' };

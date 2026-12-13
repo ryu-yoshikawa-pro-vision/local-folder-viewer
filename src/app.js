@@ -73,10 +73,15 @@ import {
   syntaxContentHash,
   syntaxOffset,
 } from './syntax-validation.js';
-import { inspectReferences, supportsReferences, MAX_REFERENCE_CHARS } from './reference-validation.js';
+import {
+  inspectReferences,
+  referenceEvidenceItem,
+  supportsReferences,
+  MAX_REFERENCE_CHARS,
+} from './reference-validation.js';
 import { inspectWorkspace } from './workspace-quality.js';
 import { rasterImagePixels } from './image-limits.js';
-import { formatSource, supportsFormat, MAX_FORMAT_CHARS } from './formatter.js';
+import { describeFormat, formatSource, supportsFormat, MAX_FORMAT_CHARS } from './formatter.js';
 import {
   inspectLint,
   fixLintSource,
@@ -502,6 +507,7 @@ function revokeTabResources(tab) {
     dialog.close();
     syntaxSession?.cleanup();
   }
+  formatStates.delete(tab);
   syntaxRecords.delete(tab);
   syntaxSettings.delete(tab);
   lintRecords.delete(tab);
@@ -1269,6 +1275,7 @@ function setTabPanelFocus(tab, enabled) {
     return;
   }
   setPanelKeyboardFocusEnabled(tab.headerEl, enabled);
+  setPanelKeyboardFocusEnabled(tab.bodyEl.querySelector('.tab-format'), enabled);
   setPanelKeyboardFocusEnabled(tab.bodyEl.querySelector('.tab-syntax'), enabled);
   setPanelKeyboardFocusEnabled(tab.bodyEl.querySelector('.tab-lint'), enabled);
   setPanelKeyboardFocusEnabled(tab.editorWrapEl, enabled);
@@ -2615,6 +2622,7 @@ function renderTabSyntax(tab) {
 }
 
 function invalidateTabSyntax(tab) {
+  invalidateFormat(tab);
   const lint = lintRecords.get(tab);
   if (lint) lint.stale = true;
   if (lintSession?.tab === tab) lintSession.abort();
@@ -2660,6 +2668,31 @@ function jumpToSyntax(tab, record) {
     }
     tab.textareaEl.scrollLeft = Math.max(0, width - tab.textareaEl.clientWidth / 2);
   }
+}
+
+function resetQualityView(dialog) {
+  dialog.querySelector('.quality-body').scrollTop = 0;
+  dialog.querySelector('.quality-feedback').textContent = '';
+}
+
+// The shared icon feedback is for toolbar buttons, not labelled dialog actions.
+function bindQualityCopy(dialog, button, evidence, signal) {
+  const feedback = dialog.querySelector('.quality-feedback');
+  const current = () => dialog.open && !signal.aborted && button.onclick === write;
+  let pending = false;
+  const write = async () => {
+    if (pending || !current() || button.disabled) return;
+    pending = true;
+    feedback.textContent = 'コピー中…';
+    try {
+      const copied = await copyText(JSON.stringify(evidence, null, 2), null, signal);
+      if (current()) feedback.textContent = copied ? 'コピーしました。' : 'コピーできませんでした。';
+    } finally {
+      pending = false;
+    }
+  };
+  button.onclick = write;
+  button.disabled = false;
 }
 
 function showSyntaxReview(tab, force = false) {
@@ -2736,10 +2769,13 @@ function showSyntaxReview(tab, force = false) {
     const current = () => syntaxSession === session && dialog.open && !controller.signal.aborted;
     const requested = mode.value;
     const grammar = edition.value === '2022' ? 2022 : 'latest';
+    if (getSyntaxSettings(tab).requested !== requested || getSyntaxSettings(tab).grammar !== grammar)
+      invalidateFormat(tab);
     syntaxSettings.set(tab, { requested, grammar });
     copy.disabled = json.disabled = jump.disabled = true;
     copy.onclick = json.onclick = jump.onclick = null;
-    output.textContent = feedback.textContent = '';
+    resetQualityView(dialog);
+    output.textContent = '';
     state.textContent = 'RUNNING — 構文検査中…';
     state.dataset.status = 'RUNNING';
     renderTabSyntax(tab);
@@ -2808,6 +2844,7 @@ function showSyntaxReview(tab, force = false) {
       const copyReport = async (value) => {
         if (syntaxCopyPending || !current()) return;
         syntaxCopyPending = true;
+        const focused = [copy, json].find((button) => button === document.activeElement);
         copy.disabled = json.disabled = true;
         try {
           const copied = await copyText(value, null, controller.signal);
@@ -2819,8 +2856,11 @@ function showSyntaxReview(tab, force = false) {
             dialog.open &&
             copy.onclick &&
             !['RUNNING', 'STALE'].includes(state.dataset.status)
-          )
+          ) {
             copy.disabled = json.disabled = false;
+            if (current() && document.activeElement === document.body)
+              focused?.focus({ preventScroll: true });
+          }
         }
       };
       copy.disabled = json.disabled = syntaxCopyPending || stale;
@@ -2886,6 +2926,7 @@ function showReferenceReview(tab) {
   const copy = /** @type {HTMLButtonElement} */ (document.getElementById('reference-copy'));
   if (dialog.open) return;
   const run = ++referenceRun;
+  const controller = new AbortController();
   const paths = workspaceFiles;
   const text = tab.draftText;
   const source = tab.isDirty ? '下書き' : '読み込み済み本文';
@@ -2897,6 +2938,7 @@ function showReferenceReview(tab) {
   dialog.addEventListener(
     'close',
     () => {
+      controller.abort();
       if (run !== referenceRun || dialog.open) return;
       copy.onclick = null;
       copy.disabled = true;
@@ -2905,6 +2947,7 @@ function showReferenceReview(tab) {
     { once: true },
   );
   dialog.showModal();
+  resetQualityView(dialog);
   void (async () => {
     await new Promise((resolve) => setTimeout(resolve, 0));
     if (run !== referenceRun || !dialog.open) return;
@@ -2924,12 +2967,13 @@ function showReferenceReview(tab) {
         (item) => `${item.status} ${item.line ? item.line + '行: ' : ''}${item.reference} — ${item.message}`,
       ),
     ].join('\n');
-    copy.disabled = false;
-    copy.onclick = () =>
-      void copyText(
-        JSON.stringify({ path: tab.path, source, contentSha256, checkedAt, result }, null, 2),
-        copy,
-      );
+    const evidence = { ...result, references: result.references.map(referenceEvidenceItem) };
+    bindQualityCopy(
+      dialog,
+      copy,
+      { path: tab.path, source, contentSha256, checkedAt, result: evidence },
+      controller.signal,
+    );
   })();
 }
 
@@ -2948,6 +2992,7 @@ function showWorkspaceQualityReview() {
   profile.replaceChildren(...lintProfilesFor('js').map((key) => new Option(LINT_PROFILES[key].label, key)));
   profile.value = 'module';
   const reset = () => {
+    resetQualityView(dialog);
     state.textContent = '未実行';
     output.textContent = '';
     copy.disabled = true;
@@ -2991,6 +3036,7 @@ function showWorkspaceQualityReview() {
     start.disabled = true;
     profile.disabled = true;
     close.textContent = '中止して閉じる';
+    close.focus({ preventScroll: true });
     try {
       const result = await inspectWorkspace(files, profile.value, signal, (done, total) => {
         if (!signal.aborted && dialog.open && (done % 5 === 0 || done === total))
@@ -3016,8 +3062,7 @@ function showWorkspaceQualityReview() {
             : `${row.path} ｜ ${row.read.status}：${row.read.message}`,
         ),
       ].join('\n');
-      copy.onclick = () => void copyText(JSON.stringify(result, null, 2), copy, signal);
-      copy.disabled = false;
+      bindQualityCopy(dialog, copy, result, signal);
     } catch {
       if (!session.signal.aborted && dialog.open)
         state.textContent = signal.aborted
@@ -3033,6 +3078,7 @@ function showWorkspaceQualityReview() {
   };
   closeDrawer();
   dialog.showModal();
+  resetQualityView(dialog);
 }
 
 function lintReportText(record) {
@@ -3049,10 +3095,19 @@ function lintReportText(record) {
 }
 
 function tabQualityEvidence(tab) {
+  const format = formatStates.get(tab)?.record;
   const syntax = syntaxRecords.get(tab);
   const lint = lintRecords.get(tab);
   return {
     file: getFullDisplayPath(tab.path),
+    format: format
+      ? {
+          ...format.metadata,
+          freshness: format.stale ? 'STALE' : 'CURRENT',
+          currentStatus: format.stale ? 'NOT RUN' : format.result.status,
+          result: format.result,
+        }
+      : { freshness: 'NOT RUN', currentStatus: 'NOT RUN' },
     syntax: syntax
       ? {
           ...syntax.metadata,
@@ -3126,6 +3181,7 @@ function showLintReview(tab) {
   const metadata = syntaxMetadata(tab);
   let controller = new AbortController();
   let stale = false;
+  document.getElementById('lint-profile-help').hidden = tab.ext !== 'js';
   profile.replaceChildren();
   for (const key of lintProfilesFor(tab.ext)) {
     const option = document.createElement('option');
@@ -3171,6 +3227,7 @@ function showLintReview(tab) {
     if (previous && previous.result.profile !== selected) previous.stale = true;
     lintSettings.set(tab, selected);
     const current = () => lintSession === session && dialog.open && !signal.aborted && tab.draftText === text;
+    resetQualityView(dialog);
     state.textContent = 'RUNNING — Lint中…';
     state.dataset.status = 'RUNNING';
     output.textContent = '';
@@ -3186,30 +3243,18 @@ function showLintReview(tab) {
       lintRecords.set(tab, record);
       output.textContent = lintReportText(record);
       renderTabLint(tab);
-      copy.disabled = false;
       fix.disabled = Boolean(tab.isDirty || !result.candidateFixCount);
       fix.onclick = () => {
         if (!current() || fix.disabled || tab.isDirty) return;
         session.close();
         void fixSavedTab(tab, selected);
       };
-      copy.onclick = async () => {
-        if (!current()) return;
-        copy.disabled = true;
-        try {
-          await copyText(
-            JSON.stringify(
-              { ...metadata, freshness: 'CURRENT', currentStatus: result.status, result },
-              null,
-              2,
-            ),
-            null,
-            signal,
-          );
-        } finally {
-          if (current()) copy.disabled = false;
-        }
-      };
+      bindQualityCopy(
+        dialog,
+        copy,
+        { ...metadata, freshness: 'CURRENT', currentStatus: result.status, result },
+        signal,
+      );
     } catch (_) {
       if (current()) {
         state.textContent = 'ERROR — Lintを完了できませんでした。';
@@ -3236,6 +3281,8 @@ function renderEditableTabHeader(tab) {
   if (!tab || !tab.headerEl) return;
   renderTabSyntax(tab);
   renderTabLint(tab);
+  const formatState = formatStates.get(tab);
+  if (formatState) formatState.copy.disabled = Boolean(tab.isSaving || tab.isReloading);
   const entry = workspaceFiles.get(tab.path);
   const hasHandle = Boolean(entry && entry.fileHandle && tab.canSave);
 
@@ -3305,7 +3352,7 @@ function renderEditableTabHeader(tab) {
       ? '未保存編集を保存または破棄してから整形してください。'
       : tab.savedText.length > MAX_FORMAT_CHARS
         ? '整形入力の64 Ki文字上限を超えています。'
-        : '標準設定で整形し、変更候補の差分を確認する';
+        : 'このタブの設定で整形し、変更候補の差分を確認する';
   setActionIcon(formatBtn, 'format', '整形', formatReason);
   formatBtn.disabled = Boolean(
     tab.isDirty ||
@@ -3707,8 +3754,49 @@ async function revertTabDraft(tab) {
   }
 }
 
-/** @param {TabRecord} tab @param {File} [initialFile] */
+// One check per tab. Keep settings and input evidence, never a duplicate source or candidate.
+const formatStates = new WeakMap();
 let formatPending = false;
+
+function invalidateFormat(tab) {
+  const state = formatStates.get(tab);
+  if (!state) return;
+  state.generation++;
+  if (!state.record || state.record.stale) return;
+  state.record.stale = true;
+  state.summary.textContent = '整形設定・証跡：再検査が必要';
+}
+
+function mountFormatSettings(tab) {
+  const host = document.createElement('details');
+  host.className = 'tab-format';
+  host.innerHTML = `
+    <summary>整形設定・証跡</summary>
+    <div class="replacement-controls">
+      <label>インデント <select><option value="2">2スペース</option><option value="4">4スペース</option></select></label>
+      <label>折り返しの目安 <select><option>80</option><option selected>110</option><option>120</option></select></label>
+      <button type="button" class="btn-open-folder">検証証跡をJSONでコピー</button>
+    </div>
+    <p>このタブのみ。「整形」で読み込み済みの本文を検査します。要整形は構文エラーではありません。</p>`;
+  const [indent, width] = host.querySelectorAll('select');
+  const state = {
+    summary: host.querySelector('summary'),
+    copy: host.querySelector('button'),
+    style: { tabWidth: Number(indent.value), printWidth: Number(width.value) },
+    generation: 0,
+    record: null,
+  };
+  formatStates.set(tab, state);
+  host.addEventListener('change', () => {
+    state.style = { tabWidth: Number(indent.value), printWidth: Number(width.value) };
+    invalidateFormat(tab);
+  });
+  state.copy.addEventListener('click', () => {
+    if (!state.copy.disabled && !tab.disposed && tab.id === activeTabId)
+      void copyText(JSON.stringify(tabQualityEvidence(tab), null, 2), null);
+  });
+  tab.bodyEl.appendChild(host);
+}
 
 /** @param {TabRecord} tab @param {HTMLButtonElement} [control] */
 async function formatSavedTab(tab, control) {
@@ -3731,6 +3819,8 @@ async function formatSavedTab(tab, control) {
   const text = tab.savedText;
   const bytes = tab.savedBytes;
   const settings = getSyntaxSettings(tab);
+  const state = formatStates.get(tab);
+  const { generation, style } = state;
   formatPending = true;
   if (control) control.disabled = true;
   const current = () =>
@@ -3744,18 +3834,48 @@ async function formatSavedTab(tab, control) {
     tab.savedBytes === bytes &&
     getSyntaxSettings(tab).requested === settings.requested &&
     getSyntaxSettings(tab).grammar === settings.grammar &&
+    state.generation === generation &&
     !document.querySelector('dialog[open]');
+  const checkedAt = new Date().toISOString();
+  let details;
   try {
-    const output = await formatSource(text, tab.ext, settings);
+    const [engine, contentHash] = await Promise.all([
+      describeFormat(tab.ext, style),
+      syntaxContentHash(text),
+    ]);
     if (!current()) return;
-    if (output === text) {
-      showNotice('標準設定で整形済みです。変更はありません。', true);
+    details = {
+      ...engine,
+      contentHash,
+      hashScope: 'SHA-256 / LF-normalized UTF-8',
+      checkedAt,
+      syntax: settings,
+    };
+    const output = await formatSource(text, tab.ext, settings, style);
+    if (!current()) return;
+    if (output.startsWith('\ufeff')) throw new Error('先頭のBOMと本文を安全に区別できません。');
+    const formatted = output === text;
+    state.record = {
+      metadata: syntaxMetadata(tab),
+      result: { ...details, formatted, status: formatted ? 'PASS' : 'FAIL' },
+      stale: false,
+    };
+    state.summary.textContent = '整形設定・証跡：' + (formatted ? '整形済み' : '要整形');
+    if (formatted) {
+      showNotice('選択した設定で整形済みです。変更はありません。', true);
       return;
     }
-    if (output.startsWith('\ufeff')) throw new Error('先頭のBOMと本文を安全に区別できません。');
     openReplacementReview(tab, new File([output], tab.name, { type: 'text/plain' }), 'format');
   } catch (error) {
-    if (current()) showNotice('整形できませんでした: ' + error.message);
+    if (current()) {
+      state.record = {
+        metadata: syntaxMetadata(tab),
+        result: { ...details, checkedAt, status: 'ERROR', formatted: null },
+        stale: false,
+      };
+      state.summary.textContent = '整形設定・証跡：整形できませんでした';
+      showNotice('整形できませんでした: ' + error.message);
+    }
   } finally {
     formatPending = false;
     if (control?.isConnected) control.disabled = false;
@@ -3828,7 +3948,9 @@ function openReplacementReview(tab, initialFile, generatedCandidate = null) {
   let savedBytes = tab.savedBytes;
   let savedText = tab.savedText;
   const settings = getSyntaxSettings(tab);
+  const formatGeneration = formatStates.get(tab)?.generation;
   const valid = () =>
+    (generatedCandidate !== 'format' || formatGeneration === formatStates.get(tab)?.generation) &&
     !tab.disposed &&
     !tab.isDirty &&
     !tab.isSaving &&
@@ -4190,6 +4312,7 @@ async function setupEditableTextPanel(tab, entry, bytes) {
   controls.append(recheck, copy, jump);
   syntaxHost.append(summary, report, controls);
   tab.bodyEl.appendChild(headerEl);
+  if (supportsFormat(tab.ext)) mountFormatSettings(tab);
   tab.bodyEl.appendChild(syntaxHost);
   if (supportsLint(tab.ext)) {
     const lintHost = document.createElement('details');
@@ -4205,7 +4328,7 @@ async function setupEditableTextPanel(tab, entry, bytes) {
     const lintCopy = document.createElement('button');
     lintCopy.type = 'button';
     lintCopy.className = 'btn-open-folder lint-inline-copy';
-    lintCopy.textContent = '構文・Lint証跡をJSONでコピー';
+    lintCopy.textContent = '構文・整形・Lint証跡をJSONでコピー';
     lintCopy.addEventListener('click', () => {
       if (!lintCopy.disabled && !tab.disposed && tab.id === activeTabId)
         void copyText(JSON.stringify(tabQualityEvidence(tab), null, 2), null);

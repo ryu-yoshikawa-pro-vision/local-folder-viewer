@@ -1,4 +1,7 @@
 import { test, expect } from '@playwright/test';
+import { readFile } from 'node:fs/promises';
+import { Linter } from 'eslint/universal';
+import { lintConfig, LINT_RULES } from '../src/lint-profile.js';
 import JSZip from 'jszip';
 
 async function openZip(page, files) {
@@ -22,12 +25,21 @@ test('offline reference review lists missing files without executing or fetching
     network.push(route.request().url());
     return route.abort();
   });
+  await page.addInitScript(() => {
+    Object.defineProperty(navigator, 'clipboard', {
+      value: {
+        writeText: async (value) => {
+          window.__copiedReferenceEvidence = value;
+        },
+      },
+    });
+  });
   await page.goto(new URL('../dist/local-folder-viewer.html', import.meta.url).href);
   await openZip(page, {
     'app.js': "import './ok.js'; export * from './missing.js';",
     'ok.js': 'export const n = 1;',
-    'page.html': `<script src="ok.js"></script><link rel="stylesheet" href="missing.css">
-      <img src="https://example.invalid/no-fetch" onerror="window.__viewerPayloadRan = true">
+    'page.html': `<script src="ok.js?fixture-only"></script><link rel="stylesheet" href="missing.css">
+      <img src="https://example.invalid/no-fetch?fixture-only" onerror="window.__viewerPayloadRan = true">
       <script>window.__viewerPayloadRan = true</script>`,
   });
   const refButton = (path) =>
@@ -45,6 +57,28 @@ test('offline reference review lists missing files without executing or fetching
   await expect(dialog.locator('pre')).toContainText('PASS ok.js');
   await expect(dialog.locator('pre')).toContainText('FAIL missing.css');
   await expect(dialog.locator('pre')).toContainText('NOT RUN https://example.invalid/no-fetch');
+  const readCopy = () => page.evaluate(() => window.__copiedReferenceEvidence);
+  const expectRedacted = (references) => {
+    expect(references).toEqual([
+      expect.objectContaining({ status: 'PASS', reference: 'ok.js', target: 'ok.js' }),
+      expect.objectContaining({ status: 'FAIL', reference: 'missing.css', target: 'missing.css' }),
+      expect.objectContaining({ status: 'NOT RUN' }),
+    ]);
+    expect(references[2]).not.toHaveProperty('reference');
+    expect(references[2]).not.toHaveProperty('target');
+  };
+  await dialog.getByRole('button', { name: 'JSONをコピー' }).click();
+  await expect.poll(readCopy).not.toBeUndefined();
+  expectRedacted(JSON.parse(await readCopy()).result.references);
+  await dialog.getByRole('button', { name: '閉じる' }).click();
+
+  await page.getByRole('button', { name: '一括検証', exact: true }).click();
+  const batchDialog = page.getByRole('dialog', { name: 'ワークスペース一括検証' });
+  await batchDialog.getByRole('button', { name: '検査を開始' }).click();
+  await batchDialog.getByRole('button', { name: 'JSONをコピー' }).click();
+  await expect.poll(async () => JSON.parse(await readCopy()).schemaVersion).toBe(1);
+  const row = JSON.parse(await readCopy()).rows.find((entry) => entry.path === 'page.html');
+  expectRedacted(row.references.references);
   expect(await page.evaluate(() => window.__viewerPayloadRan)).toBeUndefined();
   expect(network).toEqual([]);
   expect(errors).toEqual([]);
@@ -135,4 +169,78 @@ test('offline workspace batch shows limits, supports cancel, and copies scoped e
   await page.keyboard.press('Escape');
   await expect(dialog).toBeHidden();
   await expect(batch).toBeFocused();
+});
+
+test('offline fixed rules and approved fixes match official ESLint with inline directives disabled', async ({
+  page,
+  context,
+}) => {
+  const input = `/* eslint-disable */
+/* eslint no-alert: "error" */
+import { val } from "./other.js";
+val = 2;
+let hold = 1;
+var other;
+missing;
+function test(x) { return 2; x++; }
+function redeclared() {}
+redeclared = 8;
+const duplicate = { a: 1, a: 2 };
+switch (other) { case 1: break; case 1: break; }
+if (other = 1) void other;
+if (true) void other;
+function unsafe() { try { throw Error(); } finally { return 2; } }
+if (other === NaN) void other;
+typeof other == 'bad';
+eval("1");
+setTimeout("void 1", 10);
+new Function("return true;");
+debugger;
+alert("ignored");
+`;
+  const config = lintConfig('browser-module');
+  const linter = new Linter({ cwd: '/' });
+  const expected = linter.verify(input, config, { allowInlineConfig: false });
+  expect(new Set(expected.map((item) => item.ruleId))).toEqual(new Set(Object.keys(LINT_RULES)));
+  await context.setOffline(true);
+  await page.addInitScript(() =>
+    Object.defineProperty(navigator, 'clipboard', {
+      value: {
+        writeText: async (text) => {
+          window.__lintEvidence = JSON.parse(text).result;
+        },
+      },
+    }),
+  );
+  await page.goto(new URL('../dist/local-folder-viewer.html', import.meta.url).href);
+  await openZip(page, { 'lint.mjs': input });
+  await page.getByRole('button', { name: 'Lint', exact: true }).click();
+  await page.locator('#lint-profile').selectOption('browser-module');
+  await page.locator('#lint-copy').click();
+  await expect
+    .poll(() => page.evaluate(() => window.__lintEvidence?.diagnostics))
+    .toEqual(
+      expected.map(({ ruleId, severity, line, column, message, fatal, fix }) => ({
+        ruleId,
+        severity: severity === 2 ? 'error' : 'warning',
+        line,
+        column,
+        message,
+        fatal: Boolean(fatal),
+        fixable: Boolean(fix),
+      })),
+    );
+  const fixed = linter.verifyAndFix(
+    input,
+    { ...config, rules: { 'prefer-const': 'warn', eqeqeq: 'warn' } },
+    { allowInlineConfig: false, fix: true },
+  );
+  expect(fixed.fixed).toBe(true);
+  await page.locator('#lint-fix').click();
+  await page.locator('#replacement-approved').check();
+  const [file] = await Promise.all([
+    page.waitForEvent('download'),
+    page.locator('#replacement-download').click(),
+  ]);
+  expect(await readFile(await file.path(), 'utf8')).toBe(fixed.output);
 });
