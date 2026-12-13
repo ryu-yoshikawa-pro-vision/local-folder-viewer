@@ -135,9 +135,20 @@ export function initActionTooltips() {
       [centerX, rect.top - height - 4],
       [rect.right + 4, centerY],
       [rect.left - width - 4, centerY],
-      [centerX, bounds.bottom + 4],
-      [centerX, bounds.top - height - 4],
     ];
+    const actions = owner.closest('.sidebar-actions');
+    if (actions) {
+      // Stay near the folder toolbar rather than jumping below the entire sidebar header.
+      const below = rect.bottom + 4;
+      const shifts = obstacles
+        .filter((obstacle) => obstacle.bottom > below && obstacle.top < below + height)
+        .flatMap((obstacle) => [obstacle.left - width - 4, obstacle.right + 4])
+        .sort((a, b) => Math.abs(a - centerX) - Math.abs(b - centerX));
+      for (const x of shifts) candidates.push([x, below]);
+      const row = obstacles.filter((obstacle) => obstacle.top < rect.bottom && obstacle.bottom > rect.top);
+      candidates.push([Math.max(...row.map((obstacle) => obstacle.right)) + 4, centerY]);
+    }
+    candidates.push([centerX, bounds.bottom + 4], [centerX, bounds.top - height - 4]);
     let best = null;
     for (const [x, y] of candidates) {
       const left = Math.max(4, Math.min(x, innerWidth - width - 4));

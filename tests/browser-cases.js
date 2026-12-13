@@ -1540,6 +1540,14 @@ const regressionCases = {
     };
     await loadDirectory(dir, ++workspaceRequest);
     await openFile('b.txt');
+    t.assert(!refreshWorkspaceBtn.disabled, 'folder reload not enabled');
+    refreshWorkspaceBtn.focus();
+    const tip = document.getElementById('action-tooltip');
+    t.assert(tip.textContent.includes('一覧を再取得'), 'enabled reload tooltip missing');
+    const anchor = refreshWorkspaceBtn.getBoundingClientRect();
+    const bounds = tip.getBoundingClientRect();
+    t.assert(bounds.width > 0 && bounds.top <= anchor.bottom + 5, 'enabled reload tooltip too far below');
+    refreshWorkspaceBtn.blur();
     const c = t.file('c', { name: 'c.txt' });
     children = [b.h, c.h];
     document.getElementById('btn-refresh-workspace').click();
