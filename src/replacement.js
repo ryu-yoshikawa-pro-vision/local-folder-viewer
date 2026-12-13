@@ -51,7 +51,7 @@ let pendingPreparation = false;
 /**
  * One modal session owns the candidate. The caller owns the target and saving.
  * @param {TabRecord} target
- * @param {{valid: () => boolean, syntaxSettings?: {requested: string, grammar: 'latest' | 2022}, displayPath: string, writable: () => boolean, check: (signal: AbortSignal) => Promise<boolean>, reload: () => Promise<TabRecord | null | undefined>, save: (candidate: Awaited<ReturnType<typeof prepareReplacement>>) => Promise<{ok: boolean, conflict: boolean, message: string}>, copy: (text: string) => Promise<boolean>}} actions
+ * @param {{valid: () => boolean, syntaxSettings?: {requested: string, grammar: 'latest' | 2022}, generatedCandidate?: 'lint' | 'format' | null, displayPath: string, writable: () => boolean, check: (signal: AbortSignal) => Promise<boolean>, reload: () => Promise<TabRecord | null | undefined>, save: (candidate: Awaited<ReturnType<typeof prepareReplacement>>) => Promise<{ok: boolean, conflict: boolean, message: string}>, copy: (text: string) => Promise<boolean>}} actions
  * @param {File} [initialFile]
  */
 export function showReplacementReview(target, actions, initialFile) {
@@ -101,19 +101,28 @@ export function showReplacementReview(target, actions, initialFile) {
 
   const on = (element, type, listener) =>
     element.addEventListener(type, listener, { signal: listeners.signal });
+  const generatedLabel =
+    actions.generatedCandidate === 'lint'
+      ? 'Lint修正候補'
+      : actions.generatedCandidate === 'format'
+        ? '整形候補'
+        : '';
+  const generated = Boolean(generatedLabel);
+  const regenerate = `閉じて再読み込みし、${generatedLabel}を再生成してください。`;
   const pageCount = () => pages.length;
   function sync() {
     const available = Boolean(candidate && !busy && !loading);
     const ready = available && Boolean(candidate.diff.pages.length);
     const valid = actions.valid();
     save.disabled = !ready || !valid || stale || !approved.checked || !actions.writable();
-    recompare.disabled = !candidate || busy || loading || !valid || !stale;
-    recompare.hidden = !stale;
+    recompare.disabled = generated || !candidate || busy || loading || !valid || !stale;
+    recompare.hidden = Boolean(generated || !stale);
     const warning = get('stale');
     warning.toggleAttribute('hidden', !candidate || (!stale && valid));
     warning.textContent = checkError || '元ファイルが変更されたため、現在の差分では保存できません。';
-    download.disabled = !available || !approved.checked;
-    approved.disabled = !available;
+    const invalidGenerated = generated && (stale || !valid);
+    download.disabled = !available || !approved.checked || invalidGenerated;
+    approved.disabled = !available || invalidGenerated;
     approvalLabel.textContent =
       candidate && ['FAIL', 'ERROR', 'NOT RUN'].includes(candidate.validation.status)
         ? '保存先・すべての変更箇所・警告と、検証の不合格または未完了を確認しました。'
@@ -130,7 +139,7 @@ export function showReplacementReview(target, actions, initialFile) {
     copy.disabled = review.disabled = !ready;
     unified.disabled = all.disabled = !ready;
     context.disabled = !ready || all.checked;
-    input.disabled = busy || loading;
+    input.disabled = Boolean(generated || busy || loading);
     cancel.disabled = busy;
   }
   function renderRows(index, highlightUntil = performance.now() + 8) {
@@ -306,7 +315,8 @@ export function showReplacementReview(target, actions, initialFile) {
     warningList.replaceChildren();
     feedback.textContent = '';
     get('position').textContent = '';
-    get('source').textContent = retained ? retained.name : file.name;
+    const source = retained ? retained.name : file.name;
+    get('source').textContent = generated ? generatedLabel + ': ' + source : source;
     validationReport.textContent = '';
     status.textContent = '読み込み・検証・差分計算中…';
     sync();
@@ -329,7 +339,11 @@ export function showReplacementReview(target, actions, initialFile) {
         checkError = '対象の状態が変更されました。';
       }
       if (stale)
-        feedback.textContent = checkError || '外部変更を検出しました。再読み込みして再比較してください。';
+        feedback.textContent =
+          checkError ||
+          (generated
+            ? '外部変更を検出しました。' + regenerate
+            : '外部変更を検出しました。再読み込みして再比較してください。');
       showCandidate();
     } catch (error) {
       if (reading.signal.aborted || !dialog.open) return;
@@ -364,12 +378,15 @@ export function showReplacementReview(target, actions, initialFile) {
     approved.checked = false;
     if (trigger?.isConnected) trigger.focus();
   }
+  input.closest('label')?.classList.toggle('hidden', generated);
   get('target').textContent = actions.displayPath;
   get('source').textContent = '未選択';
   get('access').textContent = actions.writable()
     ? '上書き保存可能（保存時に権限を確認）'
     : '読み取り専用：別名でダウンロードできます。';
-  status.textContent = '修正後のファイル全文を選択、またはドロップしてください。';
+  status.textContent = generated
+    ? generatedLabel + 'を生成しました。変更内容を確認してください。'
+    : '修正後のファイル全文を選択、またはドロップしてください。';
   get('settings').removeAttribute('open');
   get('evidence').removeAttribute('open');
   mode.value = 'page';
@@ -382,13 +399,13 @@ export function showReplacementReview(target, actions, initialFile) {
   on(input, 'change', () => {
     const file = input.files?.[0];
     input.value = '';
-    load(file);
+    if (!generated) load(file);
   });
   for (const type of ['dragenter', 'dragover', 'dragleave', 'drop']) {
     on(dialog, type, (event) => {
       event.preventDefault();
       event.stopPropagation();
-      if (type === 'drop' && !busy && !loading) {
+      if (type === 'drop' && !generated && !busy && !loading) {
         const files = event.dataTransfer?.files;
         if (files?.length === 1) load(files[0]);
         else feedback.textContent = 'ファイルを1つ選択してください。';
@@ -444,6 +461,7 @@ export function showReplacementReview(target, actions, initialFile) {
   on(review, 'click', () => copyReview(true));
   on(download, 'click', () => {
     if (download.disabled || !candidate) return;
+    if (generated && !actions.valid()) return sync();
     const dot = target.name.lastIndexOf('.');
     const name = !target.canSave
       ? target.name + '.replacement.utf8.txt'
@@ -465,7 +483,9 @@ export function showReplacementReview(target, actions, initialFile) {
         if (result.conflict) {
           stale = true;
           checkError = '';
-          feedback.textContent = result.message + ' 候補は保持しています。再読み込みして再比較してください。';
+          feedback.textContent =
+            result.message +
+            (generated ? ' ' + regenerate : ' 候補は保持しています。再読み込みして再比較してください。');
         } else {
           await checkBaseline();
           feedback.textContent = result.message + ' 候補は保持しています。';

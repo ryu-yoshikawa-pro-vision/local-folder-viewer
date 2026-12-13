@@ -301,6 +301,10 @@ button {
   border-bottom: 1px solid var(--border);
 }
 
+#btn-workspace-quality {
+  margin-top: 8px;
+}
+
 .filter-input {
   width: 100%;
   padding: 6px 10px;
@@ -378,6 +382,17 @@ button {
   overflow-y: auto;
   padding: 8px 0 28px;
   user-select: none;
+}
+
+/* Allow the file list below the workspace actions to be reached in landscape. */
+@media (max-height: 540px) {
+  .sidebar {
+    overflow-y: auto;
+  }
+
+  .file-tree {
+    min-height: min(50dvh, 180px);
+  }
 }
 
 .tree-empty {
@@ -2171,42 +2186,105 @@ button {
   text-decoration: underline;
 }
 
-#syntax-dialog {
+/* Keep actions available while one scroll region holds settings and diagnostics. */
+.quality-dialog {
   width: min(640px, 94vw);
+  max-width: calc(100vw - 16px);
   max-height: 90dvh;
   overflow: auto;
-  padding: 16px;
+  padding: 12px;
   border: 1px solid var(--border-strong);
   border-radius: 8px;
   color: var(--ink);
   background: var(--bg-surface);
 }
 
-#syntax-dialog::backdrop {
+.quality-dialog[open] {
+  display: flex;
+  flex-direction: column;
+}
+
+.quality-dialog::backdrop {
   background: rgb(0 0 0 / 45%);
 }
 
-#syntax-report {
-  max-height: 55dvh;
+.quality-dialog h2 {
+  margin: 0 0 8px;
+  font-size: 18px;
+}
+
+.quality-body {
+  min-height: 0;
   overflow: auto;
-  white-space: pre-wrap;
   overflow-wrap: anywhere;
+  padding: 4px;
+}
+
+.quality-body label:not([hidden]) {
+  display: block;
+  margin-bottom: 6px;
+}
+
+.quality-body select {
+  max-width: 100%;
+}
+
+.quality-body p {
+  margin: 0 0 8px;
+}
+
+.quality-body pre {
+  margin: 0;
+  white-space: pre-wrap;
   font-size: 13px;
 }
 
-#syntax-state {
+.quality-feedback {
+  margin: 0;
+  color: var(--ink-secondary);
+  font-size: 13px;
+}
+
+.quality-dialog button:disabled {
+  background: var(--bg-sidebar);
+  color: var(--ink-secondary);
+  cursor: not-allowed;
+}
+
+.quality-dialog .replacement-controls {
+  flex: none;
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border);
+}
+
+@media (hover: none), (pointer: coarse) {
+  .quality-dialog button,
+  .quality-dialog select,
+  #btn-workspace-quality {
+    min-height: 44px;
+  }
+}
+
+#syntax-state,
+#lint-state {
   font-weight: 700;
   color: var(--accent);
 }
 
 #syntax-state[data-status='FAIL'],
-#syntax-state[data-status='ERROR'] {
+#syntax-state[data-status='ERROR'],
+#lint-state[data-status='FAIL'],
+#lint-state[data-status='ERROR'] {
   color: var(--danger);
 }
 
 #syntax-state[data-status='WARNING'],
 #syntax-state[data-status='NOT RUN'],
-#syntax-state[data-status='STALE'] {
+#syntax-state[data-status='STALE'],
+#lint-state[data-status='WARNING'],
+#lint-state[data-status='NOT RUN'],
+#lint-state[data-status='STALE'] {
   color: var(--ink-secondary);
 }
 
@@ -2219,7 +2297,8 @@ button {
   font-size: 12px;
 }
 
-.tab-syntax {
+.tab-syntax,
+.tab-lint {
   margin-bottom: 12px;
   padding: 8px 12px;
   border: 1px solid var(--border);
@@ -2227,34 +2306,67 @@ button {
   overflow-wrap: anywhere;
 }
 
-.tab-syntax summary {
+.tab-syntax summary,
+.tab-lint summary {
   cursor: pointer;
   font-weight: 600;
 }
 
-.tab-syntax pre {
+.tab-syntax pre,
+.tab-lint pre {
   max-height: 240px;
   overflow: auto;
   white-space: pre-wrap;
   font-size: 12px;
 }
 
-#syntax-mode,
-#syntax-edition {
-  max-width: 100%;
-}
-
-.tab-syntax[data-status='PASS'] summary {
+.tab-syntax[data-status='PASS'] summary,
+.tab-lint[data-status='PASS'] summary {
   color: var(--accent);
 }
 
 .tab-syntax[data-status='FAIL'] summary,
-.tab-syntax[data-status='ERROR'] summary {
+.tab-lint[data-status='FAIL'] summary,
+.tab-syntax[data-status='ERROR'] summary,
+.tab-lint[data-status='ERROR'] summary {
   color: var(--danger);
 }
 
 .tab-syntax[data-status='STALE'] summary,
+.tab-lint[data-status='STALE'] summary,
 .tab-syntax[data-status='WARNING'] summary,
-.tab-syntax[data-status='NOT RUN'] summary {
+.tab-lint[data-status='WARNING'] summary,
+.tab-syntax[data-status='NOT RUN'] summary,
+.tab-lint[data-status='NOT RUN'] summary {
   color: var(--ink-secondary);
+}
+
+.tab-format {
+  margin: -8px 0 12px;
+  color: var(--ink-secondary);
+  font-size: 13px;
+}
+
+.tab-format summary {
+  cursor: pointer;
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.tab-format .replacement-controls {
+  margin-top: 8px;
+}
+
+.tab-format p {
+  margin: 6px 0 0;
+}
+
+@media (hover: none), (pointer: coarse) {
+  .tab-format :is(summary, select, button) {
+    min-height: 44px;
+  }
+
+  .tab-format summary {
+    line-height: 44px;
+  }
 }

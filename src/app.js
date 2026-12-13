@@ -70,9 +70,26 @@ import {
   reuseSyntaxMode,
   supportsSyntax,
   syntaxEvidence,
+  syntaxContentHash,
   syntaxOffset,
 } from './syntax-validation.js';
+import {
+  inspectReferences,
+  referenceEvidenceItem,
+  supportsReferences,
+  MAX_REFERENCE_CHARS,
+} from './reference-validation.js';
+import { inspectWorkspace } from './workspace-quality.js';
 import { rasterImagePixels } from './image-limits.js';
+import { describeFormat, formatSource, supportsFormat, MAX_FORMAT_CHARS } from './formatter.js';
+import {
+  inspectLint,
+  fixLintSource,
+  formatLintEvidence,
+  supportsLint,
+  lintProfilesFor,
+  LINT_PROFILES,
+} from './lint-validation.js';
 import { iconSvg, setActionIcon, setIconTooltip, initActionTooltips } from './action-icons.js';
 
 /**
@@ -490,8 +507,12 @@ function revokeTabResources(tab) {
     dialog.close();
     syntaxSession?.cleanup();
   }
+  formatStates.delete(tab);
   syntaxRecords.delete(tab);
   syntaxSettings.delete(tab);
+  lintRecords.delete(tab);
+  lintSettings.delete(tab);
+  if (lintSession?.tab === tab) lintSession.close();
   tab.renderController?.abort();
   tab.reloadController?.abort();
   tab.renderSeq = (tab.renderSeq || 0) + 1;
@@ -694,6 +715,13 @@ function createFrontmatterElement(fields, baseFilePath) {
  * 4. Workspace Registration & Tree Construction
  * =========================================================================
  */
+// A slow folder or single-tab load can finish after a review has claimed the current files.
+function reviewBlocksSwitch() {
+  if (!document.querySelector('dialog[open]')) return false;
+  showNotice('確認画面を開いたため切り替えを中止しました。閉じてからもう一度開いてください。', true);
+  return true;
+}
+
 /** @param {{preferredRelPath?: string | null, dirHandle?: FolderHandle | null, writable?: boolean, fromZip?: boolean, request?: number, contentController?: AbortController}} options */
 async function applyWorkspaceEntries(rawEntries, fallbackTitle, options = {}) {
   const {
@@ -704,7 +732,7 @@ async function applyWorkspaceEntries(rawEntries, fallbackTitle, options = {}) {
     request = nextWorkspaceRequest(),
     contentController = new AbortController(),
   } = options;
-  if (request !== workspaceRequest) return false;
+  if (request !== workspaceRequest || reviewBlocksSwitch()) return false;
   const includeDeveloperFiles = developerFilesEl.checked;
   hideNotice();
 
@@ -1204,7 +1232,7 @@ function updateTreeDirectory(btn) {
  * =========================================================================
  */
 const FOCUSABLE_SELECTOR =
-  'a[href], button, input:not([disabled]), select:not([disabled]), textarea:not([disabled]), summary, iframe, object, embed, audio[controls], video[controls], [contenteditable]:not([contenteditable="false"]), [tabindex], .csv-table-wrap, .table-wrap, .source-pre, .plain-fallback, .md-body pre';
+  'a[href], button, input:not([disabled]), select:not([disabled]), textarea:not([disabled]), summary, iframe, object, embed, audio[controls], video[controls], [contenteditable]:not([contenteditable="false"]), [tabindex], .csv-table-wrap, .table-wrap, .source-pre, .plain-fallback, .tab-lint pre, .tab-syntax pre, .md-body pre';
 
 /**
  * Prevent keyboard Tab focus from entering visually-clipped inactive tabs
@@ -1254,7 +1282,9 @@ function setTabPanelFocus(tab, enabled) {
     return;
   }
   setPanelKeyboardFocusEnabled(tab.headerEl, enabled);
+  setPanelKeyboardFocusEnabled(tab.bodyEl.querySelector('.tab-format'), enabled);
   setPanelKeyboardFocusEnabled(tab.bodyEl.querySelector('.tab-syntax'), enabled);
+  setPanelKeyboardFocusEnabled(tab.bodyEl.querySelector('.tab-lint'), enabled);
   setPanelKeyboardFocusEnabled(tab.editorWrapEl, enabled);
   setTabPreviewFocus(tab, enabled && !tab.isEditing);
 }
@@ -2599,6 +2629,11 @@ function renderTabSyntax(tab) {
 }
 
 function invalidateTabSyntax(tab) {
+  invalidateFormat(tab);
+  const lint = lintRecords.get(tab);
+  if (lint) lint.stale = true;
+  if (lintSession?.tab === tab) lintSession.abort();
+  renderTabLint(tab);
   const record = syntaxRecords.get(tab);
   if (record && !record.stale) {
     record.stale = true;
@@ -2640,6 +2675,31 @@ function jumpToSyntax(tab, record) {
     }
     tab.textareaEl.scrollLeft = Math.max(0, width - tab.textareaEl.clientWidth / 2);
   }
+}
+
+function resetQualityView(dialog) {
+  dialog.querySelector('.quality-body').scrollTop = 0;
+  dialog.querySelector('.quality-feedback').textContent = '';
+}
+
+// The shared icon feedback is for toolbar buttons, not labelled dialog actions.
+function bindQualityCopy(dialog, button, evidence, signal) {
+  const feedback = dialog.querySelector('.quality-feedback');
+  const current = () => dialog.open && !signal.aborted && button.onclick === write;
+  let pending = false;
+  const write = async () => {
+    if (pending || !current() || button.disabled) return;
+    pending = true;
+    feedback.textContent = 'コピー中…';
+    try {
+      const copied = await copyText(JSON.stringify(evidence, null, 2), null, signal);
+      if (current()) feedback.textContent = copied ? 'コピーしました。' : 'コピーできませんでした。';
+    } finally {
+      pending = false;
+    }
+  };
+  button.onclick = write;
+  button.disabled = false;
 }
 
 function showSyntaxReview(tab, force = false) {
@@ -2716,10 +2776,13 @@ function showSyntaxReview(tab, force = false) {
     const current = () => syntaxSession === session && dialog.open && !controller.signal.aborted;
     const requested = mode.value;
     const grammar = edition.value === '2022' ? 2022 : 'latest';
+    if (getSyntaxSettings(tab).requested !== requested || getSyntaxSettings(tab).grammar !== grammar)
+      invalidateFormat(tab);
     syntaxSettings.set(tab, { requested, grammar });
     copy.disabled = json.disabled = jump.disabled = true;
     copy.onclick = json.onclick = jump.onclick = null;
-    output.textContent = feedback.textContent = '';
+    resetQualityView(dialog);
+    output.textContent = '';
     state.textContent = 'RUNNING — 構文検査中…';
     state.dataset.status = 'RUNNING';
     renderTabSyntax(tab);
@@ -2788,6 +2851,7 @@ function showSyntaxReview(tab, force = false) {
       const copyReport = async (value) => {
         if (syntaxCopyPending || !current()) return;
         syntaxCopyPending = true;
+        const focused = [copy, json].find((button) => button === document.activeElement);
         copy.disabled = json.disabled = true;
         try {
           const copied = await copyText(value, null, controller.signal);
@@ -2799,8 +2863,11 @@ function showSyntaxReview(tab, force = false) {
             dialog.open &&
             copy.onclick &&
             !['RUNNING', 'STALE'].includes(state.dataset.status)
-          )
+          ) {
             copy.disabled = json.disabled = false;
+            if (current() && document.activeElement === document.body)
+              focused?.focus({ preventScroll: true });
+          }
         }
       };
       copy.disabled = json.disabled = syntaxCopyPending || stale;
@@ -2852,9 +2919,383 @@ function showSyntaxReview(tab, force = false) {
   void run();
 }
 
+// One bounded diagnostic result per live tab; no additional source snapshot is retained.
+const lintRecords = new WeakMap();
+const lintSettings = new WeakMap();
+let lintSession = null;
+
+// Native close events are queued: a reopened dialog must keep its own cleanup listener.
+function bindQualityClose(dialog, close, controller, reset) {
+  const { signal } = controller;
+  const finish = () => {
+    controller.abort();
+    if (close.onclick !== dismiss) return;
+    close.onclick = null;
+    reset();
+  };
+  const dismiss = () => {
+    finish();
+    dialog.close();
+  };
+  close.onclick = dismiss;
+  dialog.addEventListener('cancel', finish, { signal });
+  dialog.addEventListener(
+    'close',
+    () => {
+      if (!dialog.open || close.onclick !== dismiss) finish();
+    },
+    { signal },
+  );
+}
+
+let referenceRun = 0;
+function showReferenceReview(tab) {
+  if (tab.disposed || tab.isSaving || tab.isReloading || tab.id !== activeTabId) return;
+  const dialog = /** @type {HTMLDialogElement} */ (document.getElementById('reference-dialog'));
+  const state = document.getElementById('reference-state');
+  const output = document.getElementById('reference-report');
+  const copy = /** @type {HTMLButtonElement} */ (document.getElementById('reference-copy'));
+  if (dialog.open) return;
+  const run = ++referenceRun;
+  const controller = new AbortController();
+  const paths = workspaceFiles;
+  const text = tab.draftText;
+  const source = tab.isDirty ? '下書き' : '読み込み済み本文';
+  state.textContent = '検査中…';
+  output.textContent = '';
+  copy.disabled = true;
+  copy.onclick = null;
+  bindQualityClose(dialog, document.getElementById('reference-close'), controller, () => {
+    copy.onclick = null;
+    copy.disabled = true;
+    output.textContent = '';
+  });
+  dialog.showModal();
+  resetQualityView(dialog);
+  void (async () => {
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    if (run !== referenceRun || !dialog.open) return;
+    const checkedAt = new Date().toISOString();
+    const result = inspectReferences(text, tab.path, tab.ext, paths);
+    const contentSha256 = text.length <= MAX_REFERENCE_CHARS ? await syntaxContentHash(text) : null;
+    if (run !== referenceRun || !dialog.open) return;
+    if (paths !== workspaceFiles || tab.disposed || text !== tab.draftText) {
+      state.textContent = 'STALE：対象が変わりました。閉じて再検査してください。';
+      return;
+    }
+    state.textContent = `${result.status}：${result.message}`;
+    output.textContent = [
+      `${tab.path}（${source}）`,
+      result.scope,
+      ...result.references.map(
+        (item) => `${item.status} ${item.line ? item.line + '行: ' : ''}${item.reference} — ${item.message}`,
+      ),
+    ].join('\n');
+    const evidence = { ...result, references: result.references.map(referenceEvidenceItem) };
+    bindQualityCopy(
+      dialog,
+      copy,
+      { path: tab.path, source, contentSha256, checkedAt, result: evidence },
+      controller.signal,
+    );
+  })();
+}
+
+function showWorkspaceQualityReview() {
+  if (!workspaceFiles.size || document.querySelector('dialog[open]')) return;
+  const dialog = /** @type {HTMLDialogElement} */ (document.getElementById('workspace-quality-dialog'));
+  const profile = /** @type {HTMLSelectElement} */ (document.getElementById('workspace-quality-profile'));
+  const start = /** @type {HTMLButtonElement} */ (document.getElementById('workspace-quality-start'));
+  const copy = /** @type {HTMLButtonElement} */ (document.getElementById('workspace-quality-copy'));
+  const close = document.getElementById('workspace-quality-close');
+  const state = document.getElementById('workspace-quality-status');
+  const output = document.getElementById('workspace-quality-report');
+  const files = workspaceFiles;
+  const session = new AbortController();
+  const signal = AbortSignal.any([session.signal, workspaceContentController.signal]);
+  profile.replaceChildren(...lintProfilesFor('js').map((key) => new Option(LINT_PROFILES[key].label, key)));
+  profile.value = 'module';
+  const reset = () => {
+    resetQualityView(dialog);
+    state.textContent = '未実行';
+    output.textContent = '';
+    copy.disabled = true;
+    copy.onclick = null;
+  };
+  reset();
+  start.disabled = false;
+  profile.disabled = false;
+  close.textContent = '閉じる';
+  bindQualityClose(dialog, close, session, () => {
+    reset();
+    start.onclick = null;
+    profile.onchange = null;
+  });
+  profile.onchange = reset;
+  signal.addEventListener(
+    'abort',
+    () => {
+      if (session.signal.aborted || !dialog.open) return;
+      reset();
+      state.textContent = '対象が変わりました。閉じて再検査してください。';
+      start.disabled = true;
+      profile.disabled = true;
+    },
+    { once: true },
+  );
+  start.onclick = async () => {
+    if (start.disabled || signal.aborted) return;
+    reset();
+    start.disabled = true;
+    profile.disabled = true;
+    close.textContent = '中止して閉じる';
+    close.focus({ preventScroll: true });
+    try {
+      const result = await inspectWorkspace(files, profile.value, signal, (done, total) => {
+        if (!signal.aborted && dialog.open && (done % 5 === 0 || done === total))
+          state.textContent = `検査中… ${done}/${total}`;
+      });
+      if (!dialog.open || signal.aborted) return;
+      const issues = result.rows.filter((row) =>
+        [row.read, row.syntax, row.lint, row.references].some((check) =>
+          ['FAIL', 'WARNING', 'ERROR'].includes(check.status),
+        ),
+      ).length;
+      const notRead = result.rows.filter((row) => row.read.status !== 'PASS').length;
+      state.textContent = result.eligible
+        ? `完了：${result.rows.length}/${result.eligible}件に判定を表示（警告・エラー等 ${issues}件、本文未検査 ${notRead}件、形式対象外 ${result.unsupported}件）`
+        : `対応するファイルがありません（対象外 ${result.unsupported}件）`;
+      output.textContent = [
+        result.source,
+        result.scope,
+        ...(result.omittedByFileCount ? [`ファイル数上限で未実施：${result.omittedByFileCount}件`] : []),
+        ...result.rows.map((row) =>
+          row.read.status === 'PASS'
+            ? `${row.path} ｜ 構文 ${row.syntax.status} / Lint ${row.lint.status} / 参照 ${row.references.status}`
+            : `${row.path} ｜ ${row.read.status}：${row.read.message}`,
+        ),
+      ].join('\n');
+      bindQualityCopy(dialog, copy, result, signal);
+    } catch {
+      if (!session.signal.aborted && dialog.open)
+        state.textContent = signal.aborted
+          ? '対象が変わったため中止しました。'
+          : '一括検証を完了できませんでした。';
+    } finally {
+      if (!session.signal.aborted && dialog.open) {
+        start.disabled = signal.aborted;
+        profile.disabled = signal.aborted;
+        close.textContent = '閉じる';
+      }
+    }
+  };
+  closeDrawer();
+  dialog.showModal();
+  resetQualityView(dialog);
+}
+
+function lintReportText(record) {
+  const meta = record.metadata;
+  return [
+    '対象: ' + meta.file,
+    '内容: ' + meta.snapshot,
+    '文字コード: ' + meta.encoding + ' / ' + meta.newline,
+    meta.originalBytes,
+    '現在の状態: ' + (record.stale ? 'STALE / 現在の本文は未検証' : record.result.status),
+    record.stale ? '以下は過去の検証結果（現在の判定ではありません）:' : '対象は開始時のスナップショット。',
+    formatLintEvidence(record.result),
+  ].join('\n');
+}
+
+function tabQualityEvidence(tab) {
+  const format = formatStates.get(tab)?.record;
+  const syntax = syntaxRecords.get(tab);
+  const lint = lintRecords.get(tab);
+  return {
+    file: getFullDisplayPath(tab.path),
+    format: format
+      ? {
+          ...format.metadata,
+          freshness: format.stale ? 'STALE' : 'CURRENT',
+          currentStatus: format.stale ? 'NOT RUN' : format.result.status,
+          result: format.result,
+        }
+      : { freshness: 'NOT RUN', currentStatus: 'NOT RUN' },
+    syntax: syntax
+      ? {
+          ...syntax.metadata,
+          freshness: syntax.stale ? 'STALE' : 'CURRENT',
+          currentStatus: syntax.stale ? 'NOT RUN' : syntax.result.status,
+          result: syntaxEvidence(syntax.result),
+        }
+      : { freshness: 'NOT RUN', currentStatus: 'NOT RUN' },
+    lint: lint
+      ? {
+          ...lint.metadata,
+          freshness: lint.stale ? 'STALE' : 'CURRENT',
+          currentStatus: lint.stale ? 'NOT RUN' : lint.result.status,
+          result: lint.result,
+        }
+      : { freshness: 'NOT RUN', currentStatus: 'NOT RUN' },
+  };
+}
+
+function renderTabLint(tab) {
+  const host = tab.bodyEl.querySelector('.tab-lint');
+  if (!host) return;
+  const record = lintRecords.get(tab);
+  const running =
+    lintSession?.tab === tab && document.getElementById('lint-state').dataset.status === 'RUNNING';
+  host.hidden = !record && !running;
+  const busy = tab.isSaving || tab.isReloading || running;
+  const recheck = /** @type {HTMLButtonElement} */ (host.querySelector('.lint-recheck'));
+  const copy = /** @type {HTMLButtonElement} */ (host.querySelector('.lint-inline-copy'));
+  recheck.disabled = Boolean(busy || !supportsLint(tab.ext));
+  copy.disabled = Boolean(busy || !record);
+  if (!record && !running) {
+    host.querySelector('summary').textContent = '';
+    host.querySelector('pre').textContent = '';
+    delete host.dataset.status;
+    return;
+  }
+  host.dataset.status = running ? 'RUNNING' : record.stale ? 'STALE' : record.result.status;
+  host.querySelector('summary').textContent =
+    'Lint: ' +
+    (running
+      ? 'RUNNING — 検査中（現在の判定は未確定）'
+      : record.stale
+        ? 'STALE — 再検査が必要'
+        : record.result.status + ' / ' + LINT_PROFILES[record.result.profile].label);
+  host.querySelector('pre').textContent = running
+    ? '検査中。完了まで現在の判定は未確定です。'
+    : lintReportText(record);
+  setPanelKeyboardFocusEnabled(host, tab.id === activeTabId);
+}
+
+/** @param {TabRecord} tab */
+function showLintReview(tab) {
+  if (
+    tab.disposed ||
+    tab.isSaving ||
+    tab.isReloading ||
+    !supportsLint(tab.ext) ||
+    document.querySelector('dialog[open]')
+  )
+    return;
+  const dialog = /** @type {HTMLDialogElement} */ (document.getElementById('lint-dialog'));
+  const profile = /** @type {HTMLSelectElement} */ (document.getElementById('lint-profile'));
+  const state = document.getElementById('lint-state');
+  const output = document.getElementById('lint-report');
+  const copy = /** @type {HTMLButtonElement} */ (document.getElementById('lint-copy'));
+  const close = document.getElementById('lint-close');
+  const fix = /** @type {HTMLButtonElement} */ (document.getElementById('lint-fix'));
+  const trigger = /** @type {HTMLElement | null} */ (document.activeElement);
+  const text = tab.draftText;
+  const metadata = syntaxMetadata(tab);
+  let controller = new AbortController();
+  let stale = false;
+  document.getElementById('lint-profile-help').hidden = tab.ext !== 'js';
+  profile.replaceChildren();
+  for (const key of lintProfilesFor(tab.ext)) {
+    const option = document.createElement('option');
+    option.value = key;
+    option.textContent = LINT_PROFILES[key].label;
+    profile.append(option);
+  }
+  profile.value = lintSettings.get(tab) || profile.value;
+  const session = {
+    tab,
+    abort() {
+      stale = true;
+      controller.abort();
+      state.textContent = 'STALE — 再検査してください。';
+      state.dataset.status = 'STALE';
+      output.textContent = '';
+      profile.disabled = copy.disabled = fix.disabled = true;
+      copy.onclick = fix.onclick = null;
+    },
+    close() {
+      controller.abort();
+      if (lintSession !== session) return;
+      lintSession = null;
+      if (dialog.open) dialog.close();
+      profile.onchange = copy.onclick = fix.onclick = close.onclick = dialog.onclose = dialog.oncancel = null;
+      profile.disabled = false;
+      copy.disabled = fix.disabled = true;
+      profile.replaceChildren();
+      state.textContent = output.textContent = '';
+      delete state.dataset.status;
+      renderTabLint(tab);
+      if (trigger?.isConnected) trigger.focus({ preventScroll: true });
+    },
+  };
+  lintSession = session;
+  const run = async () => {
+    if (stale) return;
+    controller.abort();
+    controller = new AbortController();
+    const signal = controller.signal;
+    const selected = profile.value;
+    const previous = lintRecords.get(tab);
+    if (previous && previous.result.profile !== selected) previous.stale = true;
+    lintSettings.set(tab, selected);
+    const current = () => lintSession === session && dialog.open && !signal.aborted && tab.draftText === text;
+    resetQualityView(dialog);
+    state.textContent = 'RUNNING — Lint中…';
+    state.dataset.status = 'RUNNING';
+    output.textContent = '';
+    copy.disabled = fix.disabled = true;
+    copy.onclick = fix.onclick = null;
+    renderTabLint(tab);
+    try {
+      const result = await inspectLint(text, tab.ext, selected, signal);
+      if (!current()) return;
+      state.textContent = result.status;
+      state.dataset.status = result.status;
+      const record = { metadata, result, stale: false };
+      lintRecords.set(tab, record);
+      output.textContent = lintReportText(record);
+      renderTabLint(tab);
+      fix.disabled = Boolean(tab.isDirty || !result.candidateFixCount);
+      fix.onclick = () => {
+        if (!current() || fix.disabled || tab.isDirty) return;
+        session.close();
+        void fixSavedTab(tab, selected);
+      };
+      bindQualityCopy(
+        dialog,
+        copy,
+        { ...metadata, freshness: 'CURRENT', currentStatus: result.status, result },
+        signal,
+      );
+    } catch (_) {
+      if (current()) {
+        state.textContent = 'ERROR — Lintを完了できませんでした。';
+        state.dataset.status = 'ERROR';
+        lintRecords.delete(tab);
+        renderTabLint(tab);
+      }
+    }
+  };
+  profile.onchange = run;
+  close.onclick = session.close;
+  dialog.onclose = () => {
+    if (!dialog.open) session.close();
+  };
+  dialog.oncancel = (event) => {
+    event.preventDefault();
+    session.close();
+  };
+  dialog.showModal();
+  void run();
+}
+
 function renderEditableTabHeader(tab) {
   if (!tab || !tab.headerEl) return;
   renderTabSyntax(tab);
+  renderTabLint(tab);
+  const formatState = formatStates.get(tab);
+  if (formatState) formatState.copy.disabled = Boolean(tab.isSaving || tab.isReloading);
   const entry = workspaceFiles.get(tab.path);
   const hasHandle = Boolean(entry && entry.fileHandle && tab.canSave);
 
@@ -2897,6 +3338,44 @@ function renderEditableTabHeader(tab) {
   if (!supportsSyntax(tab.ext)) setIconTooltip(validateBtn, 'この拡張子の構文検査には未対応です。');
   validateBtn.addEventListener('click', () => showSyntaxReview(tab));
   metaEl.appendChild(validateBtn);
+  if (supportsLint(tab.ext)) {
+    const lintBtn = document.createElement('button');
+    lintBtn.type = 'button';
+    lintBtn.className = 'btn-action';
+    setActionIcon(lintBtn, 'lint', 'Lint', '固定ルールで現在の本文を検査する');
+    lintBtn.disabled = Boolean(tab.isSaving || tab.isReloading);
+    lintBtn.addEventListener('click', () => showLintReview(tab));
+    metaEl.appendChild(lintBtn);
+  }
+  if (supportsReferences(tab.ext)) {
+    const refBtn = document.createElement('button');
+    refBtn.type = 'button';
+    refBtn.className = 'btn-action';
+    setActionIcon(refBtn, 'reference', '参照検査', '読み込み済み一覧で静的参照先を確認する');
+    refBtn.disabled = Boolean(tab.isSaving || tab.isReloading);
+    refBtn.addEventListener('click', () => showReferenceReview(tab));
+    metaEl.appendChild(refBtn);
+  }
+  const formatBtn = document.createElement('button');
+  formatBtn.type = 'button';
+  formatBtn.className = 'btn-action';
+  const formatReason = !supportsFormat(tab.ext)
+    ? 'この拡張子の整形には未対応です。'
+    : tab.isDirty
+      ? '未保存編集を保存または破棄してから整形してください。'
+      : tab.savedText.length > MAX_FORMAT_CHARS
+        ? '整形入力の64 Ki文字上限を超えています。'
+        : 'このタブの設定で整形し、変更候補の差分を確認する';
+  setActionIcon(formatBtn, 'format', '整形', formatReason);
+  formatBtn.disabled = Boolean(
+    tab.isDirty ||
+    tab.isSaving ||
+    tab.isReloading ||
+    !supportsFormat(tab.ext) ||
+    tab.savedText.length > MAX_FORMAT_CHARS,
+  );
+  formatBtn.addEventListener('click', () => formatSavedTab(tab, formatBtn));
+  metaEl.appendChild(formatBtn);
   if (!hasHandle || tab.isDirty) {
     const downloadBtn = document.createElement('button');
     downloadBtn.type = 'button';
@@ -3288,8 +3767,186 @@ async function revertTabDraft(tab) {
   }
 }
 
-/** @param {TabRecord} tab @param {File} [initialFile] */
-function openReplacementReview(tab, initialFile) {
+// One check per tab. Keep settings and input evidence, never a duplicate source or candidate.
+const formatStates = new WeakMap();
+let formatPending = false;
+
+function invalidateFormat(tab) {
+  const state = formatStates.get(tab);
+  if (!state) return;
+  state.generation++;
+  if (!state.record || state.record.stale) return;
+  state.record.stale = true;
+  state.summary.textContent = '整形設定・証跡：再検査が必要';
+}
+
+function mountFormatSettings(tab) {
+  const host = document.createElement('details');
+  host.className = 'tab-format';
+  host.innerHTML = `
+    <summary>整形設定・証跡</summary>
+    <div class="replacement-controls">
+      <label>インデント <select><option value="2">2スペース</option><option value="4">4スペース</option></select></label>
+      <label>折り返しの目安 <select><option>80</option><option selected>110</option><option>120</option></select></label>
+      <button type="button" class="btn-open-folder">検証証跡をJSONでコピー</button>
+    </div>
+    <p>このタブのみ。「整形」で読み込み済みの本文を検査します。要整形は構文エラーではありません。</p>`;
+  const [indent, width] = host.querySelectorAll('select');
+  const state = {
+    summary: host.querySelector('summary'),
+    copy: host.querySelector('button'),
+    style: { tabWidth: Number(indent.value), printWidth: Number(width.value) },
+    generation: 0,
+    record: null,
+  };
+  formatStates.set(tab, state);
+  host.addEventListener('change', () => {
+    state.style = { tabWidth: Number(indent.value), printWidth: Number(width.value) };
+    invalidateFormat(tab);
+  });
+  state.copy.addEventListener('click', () => {
+    if (!state.copy.disabled && !tab.disposed && tab.id === activeTabId)
+      void copyText(JSON.stringify(tabQualityEvidence(tab), null, 2), null);
+  });
+  tab.bodyEl.appendChild(host);
+}
+
+/** @param {TabRecord} tab @param {HTMLButtonElement} [control] */
+async function formatSavedTab(tab, control) {
+  if (
+    !tab?.editable ||
+    tab.disposed ||
+    tab.isDirty ||
+    tab.isSaving ||
+    tab.isReloading ||
+    tab.id !== activeTabId ||
+    !supportsFormat(tab.ext) ||
+    document.querySelector('dialog[open]')
+  )
+    return;
+  if (formatPending) {
+    showNotice('整形処理中です。完了後に再試行してください。');
+    return;
+  }
+  const epoch = workspaceEpoch;
+  const text = tab.savedText;
+  const bytes = tab.savedBytes;
+  const settings = getSyntaxSettings(tab);
+  const state = formatStates.get(tab);
+  const { generation, style } = state;
+  formatPending = true;
+  if (control) control.disabled = true;
+  const current = () =>
+    !tab.disposed &&
+    tab.id === activeTabId &&
+    epoch === workspaceEpoch &&
+    !tab.isDirty &&
+    !tab.isSaving &&
+    !tab.isReloading &&
+    tab.savedText === text &&
+    tab.savedBytes === bytes &&
+    getSyntaxSettings(tab).requested === settings.requested &&
+    getSyntaxSettings(tab).grammar === settings.grammar &&
+    state.generation === generation &&
+    !document.querySelector('dialog[open]');
+  const checkedAt = new Date().toISOString();
+  let details;
+  try {
+    const [engine, contentHash] = await Promise.all([
+      describeFormat(tab.ext, style),
+      syntaxContentHash(text),
+    ]);
+    if (!current()) return;
+    details = {
+      ...engine,
+      contentHash,
+      hashScope: 'SHA-256 / LF-normalized UTF-8',
+      checkedAt,
+      syntax: settings,
+    };
+    const output = await formatSource(text, tab.ext, settings, style);
+    if (!current()) return;
+    if (output.startsWith('\ufeff')) throw new Error('先頭のBOMと本文を安全に区別できません。');
+    const formatted = output === text;
+    state.record = {
+      metadata: syntaxMetadata(tab),
+      result: { ...details, formatted, status: formatted ? 'PASS' : 'FAIL' },
+      stale: false,
+    };
+    state.summary.textContent = '整形設定・証跡：' + (formatted ? '整形済み' : '要整形');
+    if (formatted) {
+      showNotice('選択した設定で整形済みです。変更はありません。', true);
+      return;
+    }
+    openReplacementReview(tab, new File([output], tab.name, { type: 'text/plain' }), 'format');
+  } catch (error) {
+    if (current()) {
+      state.record = {
+        metadata: syntaxMetadata(tab),
+        result: { ...details, checkedAt, status: 'ERROR', formatted: null },
+        stale: false,
+      };
+      state.summary.textContent = '整形設定・証跡：整形できませんでした';
+      showNotice('整形できませんでした: ' + error.message);
+    }
+  } finally {
+    formatPending = false;
+    if (control?.isConnected) control.disabled = false;
+  }
+}
+
+/** @param {TabRecord} tab @param {string} profile */
+async function fixSavedTab(tab, profile) {
+  if (
+    !tab.editable ||
+    tab.disposed ||
+    tab.isDirty ||
+    tab.isSaving ||
+    tab.isReloading ||
+    tab.id !== activeTabId ||
+    !lintProfilesFor(tab.ext).includes(profile) ||
+    document.querySelector('dialog[open]')
+  )
+    return;
+  if (formatPending) {
+    showNotice('別の変更候補を生成中です。完了後に再試行してください。');
+    return;
+  }
+  const epoch = workspaceEpoch;
+  const text = tab.savedText;
+  const bytes = tab.savedBytes;
+  const settings = getSyntaxSettings(tab);
+  formatPending = true;
+  const current = () =>
+    !tab.disposed &&
+    tab.id === activeTabId &&
+    epoch === workspaceEpoch &&
+    !tab.isDirty &&
+    !tab.isSaving &&
+    !tab.isReloading &&
+    tab.savedText === text &&
+    tab.savedBytes === bytes &&
+    lintSettings.get(tab) === profile &&
+    getSyntaxSettings(tab).requested === settings.requested &&
+    getSyntaxSettings(tab).grammar === settings.grammar &&
+    !document.querySelector('dialog[open]');
+  try {
+    const output = await fixLintSource(text, tab.ext, profile);
+    if (!current()) return;
+    if (output === text) {
+      showNotice('対象の自動修正候補はありません。', true);
+      return;
+    }
+    openReplacementReview(tab, new File([output], tab.name, { type: 'text/plain' }), 'lint');
+  } catch (error) {
+    if (current()) showNotice('Lint修正候補を生成できませんでした: ' + error.message);
+  } finally {
+    formatPending = false;
+  }
+}
+
+/** @param {TabRecord} tab @param {File} [initialFile] @param {'format' | 'lint' | null} [generatedCandidate] */
+function openReplacementReview(tab, initialFile, generatedCandidate = null) {
   if (
     !tab?.editable ||
     tab.disposed ||
@@ -3304,7 +3961,9 @@ function openReplacementReview(tab, initialFile) {
   let savedBytes = tab.savedBytes;
   let savedText = tab.savedText;
   const settings = getSyntaxSettings(tab);
+  const formatGeneration = formatStates.get(tab)?.generation;
   const valid = () =>
+    (generatedCandidate !== 'format' || formatGeneration === formatStates.get(tab)?.generation) &&
     !tab.disposed &&
     !tab.isDirty &&
     !tab.isSaving &&
@@ -3319,6 +3978,7 @@ function openReplacementReview(tab, initialFile) {
     {
       valid,
       syntaxSettings: settings,
+      generatedCandidate,
       displayPath: getFullDisplayPath(tab.path),
       writable: () => Boolean(entry?.fileHandle && tab.canSave),
       check: async (signal) => {
@@ -3390,7 +4050,9 @@ async function saveTabToDisk(tab, replacementText) {
   if (textToSave === tab.savedText) return { ok: true, conflict: false, message: '' };
   const outBytes = encodeTextForDisk(textToSave, tab.eol, tab.hadBom);
   const epoch = workspaceEpoch;
-  if (decodeTextMetadata(outBytes).text !== textToSave) {
+  const roundTrip = decodeTextMetadata(outBytes);
+  if (!roundTrip.canSave) return failure('制御文字などを含み安全に再編集できないため、保存を中止しました。');
+  if (roundTrip.text !== textToSave) {
     return failure('UTF-8に正確に変換できない文字があるため保存を中止しました。');
   }
   let writable = null;
@@ -3465,6 +4127,11 @@ async function saveTabToDisk(tab, replacementText) {
     if (syntax && !syntax.stale) {
       syntax.metadata = syntaxMetadata(tab);
       renderTabSyntax(tab);
+    }
+    const lint = lintRecords.get(tab);
+    if (lint && !lint.stale) {
+      lint.metadata = syntaxMetadata(tab);
+      renderTabLint(tab);
     }
     if (tab.disposed || epoch !== workspaceEpoch) return { ok: true, conflict: false, message: '' };
     hideNotice();
@@ -3660,7 +4327,31 @@ async function setupEditableTextPanel(tab, entry, bytes) {
   controls.append(recheck, copy, jump);
   syntaxHost.append(summary, report, controls);
   tab.bodyEl.appendChild(headerEl);
+  if (supportsFormat(tab.ext)) mountFormatSettings(tab);
   tab.bodyEl.appendChild(syntaxHost);
+  if (supportsLint(tab.ext)) {
+    const lintHost = document.createElement('details');
+    lintHost.className = 'tab-lint';
+    lintHost.hidden = true;
+    const lintControls = document.createElement('div');
+    lintControls.className = 'replacement-controls';
+    const lintRecheck = document.createElement('button');
+    lintRecheck.type = 'button';
+    lintRecheck.className = 'btn-open-folder lint-recheck';
+    lintRecheck.textContent = '再検査・設定';
+    lintRecheck.addEventListener('click', () => showLintReview(tab));
+    const lintCopy = document.createElement('button');
+    lintCopy.type = 'button';
+    lintCopy.className = 'btn-open-folder lint-inline-copy';
+    lintCopy.textContent = '構文・整形・Lint証跡をJSONでコピー';
+    lintCopy.addEventListener('click', () => {
+      if (!lintCopy.disabled && !tab.disposed && tab.id === activeTabId)
+        void copyText(JSON.stringify(tabQualityEvidence(tab), null, 2), null);
+    });
+    lintControls.append(lintRecheck, lintCopy);
+    lintHost.append(document.createElement('summary'), document.createElement('pre'), lintControls);
+    tab.bodyEl.appendChild(lintHost);
+  }
   tab.bodyEl.appendChild(renderedWrapEl);
   tab.bodyEl.appendChild(editorWrapEl);
 
@@ -3978,7 +4669,7 @@ async function openFile(relPath, targetHash = '') {
     try {
       tab = await createTab(entry, { deferImageLoading: mode === 'single' });
       if (!tab) return null;
-      if (!valid() || (mode === 'single' && selection !== selectionGeneration)) {
+      if (!valid() || (mode === 'single' && (selection !== selectionGeneration || reviewBlocksSwitch()))) {
         revokeTabResources(tab);
         return null;
       }
@@ -4333,6 +5024,7 @@ const folderInputEl = /** @type {HTMLInputElement} */ (document.getElementById('
 const zipInputEl = /** @type {HTMLInputElement} */ (document.getElementById('zip-input'));
 
 document.getElementById('btn-sidebar-open').addEventListener('click', openFolderDialog);
+document.getElementById('btn-workspace-quality').addEventListener('click', showWorkspaceQualityReview);
 document.getElementById('btn-sidebar-zip').addEventListener('click', () => zipInputEl.click());
 document.getElementById('btn-refresh-workspace').addEventListener('click', () => {
   if (workspaceDirHandle) loadDirectory(workspaceDirHandle, nextWorkspaceRequest(), getActiveTab()?.path);

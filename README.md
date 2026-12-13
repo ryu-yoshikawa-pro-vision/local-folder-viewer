@@ -51,6 +51,28 @@ Chromeを主な対応ブラウザとする。File System Access APIが使える�
 
 同期パーサーの途中強制停止は保証しません。新しい検査やダイアログ終了時は以前の処理を中断し、古い結果の表示を防ぎます。取り込みは候補の検証結果を表示し、不合格・未完了を承認文に明示します。既存の保存条件は変更しません。通常編集の保存を強制検査するものではありません。コピー処理はアプリ全体で同時に1件とし、処理中の別のコピーは再試行を案内します。構文検査対応のエディターでは長い行を折り返さず横スクロールできます。
 
+## 整形
+
+JS/MJS/CJS/GS・JSX、TS/TSX/MTS/CTS、JSON、HTML/HTM、CSS/SCSS/Less、Markdown、YAML、GraphQLをPrettier 3.10.1のStandaloneと同梱プラグインで整形します。上限は64 Ki文字（UTF-16コード単位）。初期設定は2スペース、シングルクォート、セミコロンあり、末尾カンマall、折り返し110文字、内部LFです。HTMLの空白はstrict、埋め込み言語の自動整形は無効です。外部設定・プラグインは読み込みません。MDX・CSV/TSVなどは対象外です。TSの型検査・各言語のLintとは別機能です。
+
+「整形設定・証跡」でタブごとにインデント（2・4スペース）と折り返しの目安（80・110・120文字）を選べます。「整形」で読み込み済みの本文を検査し、変更がある場合のみ候補を表示します。未保存の編集がある間は実行できません。JSON証跡の整形判定は、整形済みがPASS、要整形がFAIL、検査失敗がERROR、未検査がNOT RUNです。要整形は構文エラーではありません。本文や条件が変わると過去の結果はSTALEになり、現在の判定はNOT RUNに戻ります。設定と証跡はタブを閉じると破棄します。
+
+整形結果は既存の取り込み差分で確認し、保存・ダウンロードには既存の承認が必要です。対応する形式は整形前後の構文も確認します。整形は意味の同一性や実行互換性を保証しません。外部変更を検出した整形候補は再比較・保存できません。候補を閉じ、ファイルを再読み込みしてから整形し直してください。保存時の元文字コード・改行・競合検出は既存の条件を維持します。
+
+## Lint（初期対応）
+
+JS/MJS/CJS/GSをESLint 10.16.0の固定19ルール・ES2022で検査します。環境は標準script/module、Browser script/module、Node.js ESM/CommonJS、GASから拡張子に応じて選択します。上限64 Ki文字、診断表示200件（総件数は保持）。GASの別ファイル・トリガー・公開関数は解決しないため未定義参照は警告扱いです。未使用変数も警告です。外部設定、プラグイン、インラインLint設定は適用しません。コード実行・型・参照検査は行いません。結果はタブ内に保持し、本文または検査条件の変更時はSTALEと表示します。「整形設定・証跡」またはLintの結果パネルから構文・整形・LintをまとめたJSON証跡をコピーできます。未実行・過去の結果と現在の判定は分離し、タブを閉じると結果を破棄します。
+
+CSPを緩和せず、ビルド時にNode版ESLintが実際に検証したスキーマ・引数の組だけをブラウザで受け入れます。未検証の組は例外とし、任意設定を実行する汎用ESLint環境ではありません。自動修正はESLintの自動修正がある `prefer-const` / `eqeqeq` に限定し、未保存編集がない本文から候補を生成します。修正前後で同じ環境のLintを実施し、診断の種類・重大度別件数が増加する候補や構文エラーを拒否します。既存の差分承認と保存保護を経由し、外部変更時は再生成が必要です。意味・実行時の同等性は保証しません。
+
+## ファイル参照検査
+
+JS/MJSの静的import・再エクスポートと、HTMLのscript/src・stylesheet/href・img/srcを、読み込み済みのファイル一覧と照合します。現在の下書きも検査でき、結果のJSONをコピーできます。「見つからない」は読み込んだ一覧にないという意味で、除外ファイルや実環境での存在・動作は保証しません。絶対・外部参照、動的参照、CommonJS、npm・エイリアス解決、GASテンプレートは対象外です。
+
+## ワークスペース一括検証
+
+フォルダやZIPを開き、サイドバーの「一括検証」から構文・Lint・参照を読み取り専用で実行できます。下書きは対象外です。フォルダハンドルを使う場合は検査時の本文を読み、参照先は最後に読み込んだ一覧から照合します。JSは選択した環境に対応する構文モードとLint設定を使います。MJSの構文は常にmodule、LintはBrowser・Node.jsなら各環境のES Modules、それ以外なら標準moduleです。CJSはNode.js CommonJS、GSはGASで検査します。対象は読み込み順に最大100ファイル、各64 KiB・合計4 MiB。未検査・失敗・上限超過は結果に残し、閉じると中止します。パス・診断・本文ハッシュのJSONを明示的にコピーできます。ファイルの保存や整形は行いません。
+
 ## 保存とデータ保護
 
 - フォルダ選択時は読み取り権限を要求し、保存時に書き込み権限を要求する。
@@ -99,7 +121,7 @@ npx playwright install chromium
 npm run dev
 ```
 
-LinuxのCIでは `npx playwright install --with-deps chromium` を使用する。開発サーバーは `http://127.0.0.1:4173/local-folder-viewer/` のみにバインドする。編集したソースは再ビルドで反映する。
+LinuxのCIでは `npx playwright install --with-deps chromium` を使用する。開発サーバーは `http://127.0.0.1:4173/local-folder-viewer/` のみにバインドする。編集したソースは再ビルドで反映する。Playwrightも同じポートを使うため、テスト前に開発サーバーを停止する。
 
 `package-lock.json` はGit管理済み。通常は `npm ci` を使用する。変更時は `npm run format`、`npm run verify` を実行し、依存関係変更時は `npm run audit:runtime` も実行する。Node.js自体のセキュリティ更新は毎日確認し、更新PRを作成する。初回の認証設定は [公開手順](docs/publishing.md#6-nodejsのセキュリティ更新) を参照。
 
@@ -110,15 +132,15 @@ LinuxのCIでは `npx playwright install --with-deps chromium` を使用する�
 | `npm run format` / `npm run format:check` | Prettierで整形 / 確認 |
 | `npm run typecheck` | JavaScriptのcheckJs |
 | `npm run test:unit` | Node.js標準の単体テスト |
-| `npm run test:e2e` | Playwrightの回帰・操作テスト |
+| `npm run test:e2e` | Playwright全件（性能ケースを含む。厳密な性能判定は `npm run test:perf`） |
 | `npm run test:perf` | 1ワーカーで大規模ツリー・プレビュー・差分確認の処理時間、Long Task、JSヒープ・DOMノード数を記録 |
-| `npm run test` | 全自動テスト |
+| `npm test` | 単体テスト → 通常E2E → 性能テスト（1ワーカー）の順に実行 |
 | `npm run build` | 正式配布物の生成 |
 | `npm run audit:runtime` | 実行時依存関係の監査 |
 | `npm run verify` | lint、整形確認、型検査、正式ビルド、全テスト |
 
 
-CIでは静的チェック（監査・lint・整形確認・型検査）、単体テスト、E2E、性能テストを独立したジョブで並列実行する。E2Eジョブでは `@performance` のケースを除外し、性能ジョブで実行する。必須check `verify` は4ジョブの合格を確認する。
+CIでは静的チェック（監査・lint・整形確認・型検査）、単体テスト、E2E、性能テストを独立したジョブで並列実行する。E2Eジョブでは `@performance` のケースを除外し、性能ジョブで実行する。必須check `verify` は4ジョブの合格を確認する。ローカルの `npm run verify` も `npm test` で同じ区分のテストを順番に実行する。性能テストは1ワーカーのときだけ有効になる時間・ヒープ・DOMの判定がある。依存関係の監査は別途実行する。
 
 構成・制約は [docs/architecture.md](docs/architecture.md)、実機検証は [tests/manual-validation.md](tests/manual-validation.md) を参照。正式ビルドは `dist/index.html` と同一内容の `dist/local-folder-viewer.html`、ライセンス情報を生成する。`dist/` やテスト専用ビルドはGit管理しない。
 

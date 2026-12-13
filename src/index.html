@@ -76,6 +76,7 @@
             placeholder="ファイル名で絞り込み..."
             autocomplete="off"
           />
+          <button id="btn-workspace-quality" type="button" class="btn-open-folder">一括検証</button>
         </div>
 
         <div id="workspace-root-bar" class="workspace-root-bar hidden" aria-label="読み込みフォルダ">
@@ -189,32 +190,87 @@
       </div>
     </div>
 
-    <dialog id="syntax-dialog" aria-labelledby="syntax-title">
+    <dialog class="quality-dialog" id="syntax-dialog" aria-labelledby="syntax-title">
       <h2 id="syntax-title">構文検査結果</h2>
-      <label id="syntax-mode-label" hidden>
-        JavaScriptの解析形式
-        <select id="syntax-mode">
-          <option value="auto">自動（module / script / CommonJS）</option>
-          <option value="module">ES Modules</option>
-          <option value="script">通常のスクリプト</option>
-          <option value="commonjs">CommonJS</option>
-        </select>
-      </label>
-      <label id="syntax-edition-label" hidden>
-        JavaScriptの文法
-        <select id="syntax-edition">
-          <option value="latest">搭載パーサーの最新文法</option>
-          <option value="2022">ECMAScript 2022</option>
-        </select>
-      </label>
-      <p id="syntax-state" role="status"></p>
-      <pre id="syntax-report" tabindex="0"></pre>
-      <p id="syntax-feedback" role="status"></p>
+      <div class="quality-body">
+        <label id="syntax-mode-label" hidden>
+          JavaScriptの解析形式
+          <select id="syntax-mode">
+            <option value="auto">自動（module / script / CommonJS）</option>
+            <option value="module">ES Modules</option>
+            <option value="script">通常のスクリプト</option>
+            <option value="commonjs">CommonJS</option>
+          </select>
+        </label>
+        <label id="syntax-edition-label" hidden>
+          JavaScriptの文法
+          <select id="syntax-edition">
+            <option value="latest">搭載パーサーの最新文法</option>
+            <option value="2022">ECMAScript 2022</option>
+          </select>
+        </label>
+        <p id="syntax-state" role="status"></p>
+        <pre id="syntax-report" tabindex="0"></pre>
+      </div>
+      <p id="syntax-feedback" class="quality-feedback" role="status"></p>
       <div class="replacement-controls">
         <button type="button" id="syntax-copy" class="btn-open-folder" disabled>結果をコピー</button>
         <button type="button" id="syntax-json" class="btn-open-folder" disabled>JSONをコピー</button>
         <button type="button" id="syntax-jump" class="btn-open-folder" disabled>エラー箇所へ移動</button>
         <button type="button" id="syntax-close" class="btn-open-folder" autofocus>閉じる</button>
+      </div>
+    </dialog>
+    <dialog class="quality-dialog" id="lint-dialog" aria-labelledby="lint-title">
+      <h2 id="lint-title">Lint結果</h2>
+      <div class="quality-body">
+        <label>
+          実行環境（ES2022）
+          <select id="lint-profile"></select>
+        </label>
+        <small id="lint-profile-help" hidden
+          >import / export を使う .js は module または ES Modules を選択してください。</small
+        >
+        <p id="lint-state" role="status"></p>
+        <pre id="lint-report" tabindex="0"></pre>
+      </div>
+      <p class="quality-feedback" aria-live="polite"></p>
+      <div class="replacement-controls">
+        <button type="button" id="lint-copy" class="btn-open-folder" disabled>JSONをコピー</button>
+        <button type="button" id="lint-fix" class="btn-open-folder" disabled>修正候補の差分を確認</button>
+        <button type="button" id="lint-close" class="btn-open-folder" autofocus>閉じる</button>
+      </div>
+    </dialog>
+    <dialog class="quality-dialog" id="reference-dialog" aria-labelledby="reference-title">
+      <h2 id="reference-title">ファイル参照検査</h2>
+      <div class="quality-body">
+        <p id="reference-state" role="status"></p>
+        <pre id="reference-report" tabindex="0"></pre>
+      </div>
+      <p class="quality-feedback" aria-live="polite"></p>
+      <div class="replacement-controls">
+        <button type="button" id="reference-copy" class="btn-open-folder" disabled>JSONをコピー</button>
+        <button type="button" id="reference-close" class="btn-open-folder" autofocus>閉じる</button>
+      </div>
+    </dialog>
+    <dialog class="quality-dialog" id="workspace-quality-dialog" aria-labelledby="workspace-quality-title">
+      <h2 id="workspace-quality-title">ワークスペース一括検証</h2>
+      <div class="quality-body">
+        <p>構文・Lint・参照先を検査します。下書きは対象外。最大100ファイル、各64 KiB・合計4 MiB。</p>
+        <label>
+          .js の実行環境（Lint は ES2022）
+          <select id="workspace-quality-profile"></select>
+        </label>
+        <small>.mjs は常に module で検査し、Browser・Node.js の選択を引き継ぎます。</small>
+        <p id="workspace-quality-status" role="status"></p>
+        <pre id="workspace-quality-report" tabindex="0"></pre>
+      </div>
+      <p class="quality-feedback" aria-live="polite"></p>
+      <div class="replacement-controls">
+        <button id="workspace-quality-start" type="button" class="btn-open-folder">検査を開始</button>
+        <button id="workspace-quality-copy" type="button" class="btn-open-folder" disabled>
+          JSONをコピー
+        </button>
+        <button id="workspace-quality-close" type="button" class="btn-open-folder">閉じる</button>
       </div>
     </dialog>
     <dialog id="replacement-dialog" aria-labelledby="replacement-title">
