@@ -715,6 +715,13 @@ function createFrontmatterElement(fields, baseFilePath) {
  * 4. Workspace Registration & Tree Construction
  * =========================================================================
  */
+// A slow folder or single-tab load can finish after a review has claimed the current files.
+function reviewBlocksSwitch() {
+  if (!document.querySelector('dialog[open]')) return false;
+  showNotice('確認画面を開いたため切り替えを中止しました。閉じてからもう一度開いてください。', true);
+  return true;
+}
+
 /** @param {{preferredRelPath?: string | null, dirHandle?: FolderHandle | null, writable?: boolean, fromZip?: boolean, request?: number, contentController?: AbortController}} options */
 async function applyWorkspaceEntries(rawEntries, fallbackTitle, options = {}) {
   const {
@@ -725,7 +732,7 @@ async function applyWorkspaceEntries(rawEntries, fallbackTitle, options = {}) {
     request = nextWorkspaceRequest(),
     contentController = new AbortController(),
   } = options;
-  if (request !== workspaceRequest) return false;
+  if (request !== workspaceRequest || reviewBlocksSwitch()) return false;
   const includeDeveloperFiles = developerFilesEl.checked;
   hideNotice();
 
@@ -1225,7 +1232,7 @@ function updateTreeDirectory(btn) {
  * =========================================================================
  */
 const FOCUSABLE_SELECTOR =
-  'a[href], button, input:not([disabled]), select:not([disabled]), textarea:not([disabled]), summary, iframe, object, embed, audio[controls], video[controls], [contenteditable]:not([contenteditable="false"]), [tabindex], .csv-table-wrap, .table-wrap, .source-pre, .plain-fallback, .md-body pre';
+  'a[href], button, input:not([disabled]), select:not([disabled]), textarea:not([disabled]), summary, iframe, object, embed, audio[controls], video[controls], [contenteditable]:not([contenteditable="false"]), [tabindex], .csv-table-wrap, .table-wrap, .source-pre, .plain-fallback, .tab-lint pre, .tab-syntax pre, .md-body pre';
 
 /**
  * Prevent keyboard Tab focus from entering visually-clipped inactive tabs
@@ -2917,6 +2924,30 @@ const lintRecords = new WeakMap();
 const lintSettings = new WeakMap();
 let lintSession = null;
 
+// Native close events are queued: a reopened dialog must keep its own cleanup listener.
+function bindQualityClose(dialog, close, controller, reset) {
+  const { signal } = controller;
+  const finish = () => {
+    controller.abort();
+    if (close.onclick !== dismiss) return;
+    close.onclick = null;
+    reset();
+  };
+  const dismiss = () => {
+    finish();
+    dialog.close();
+  };
+  close.onclick = dismiss;
+  dialog.addEventListener('cancel', finish, { signal });
+  dialog.addEventListener(
+    'close',
+    () => {
+      if (!dialog.open || close.onclick !== dismiss) finish();
+    },
+    { signal },
+  );
+}
+
 let referenceRun = 0;
 function showReferenceReview(tab) {
   if (tab.disposed || tab.isSaving || tab.isReloading || tab.id !== activeTabId) return;
@@ -2934,18 +2965,11 @@ function showReferenceReview(tab) {
   output.textContent = '';
   copy.disabled = true;
   copy.onclick = null;
-  document.getElementById('reference-close').onclick = () => dialog.close();
-  dialog.addEventListener(
-    'close',
-    () => {
-      controller.abort();
-      if (run !== referenceRun || dialog.open) return;
-      copy.onclick = null;
-      copy.disabled = true;
-      output.textContent = '';
-    },
-    { once: true },
-  );
+  bindQualityClose(dialog, document.getElementById('reference-close'), controller, () => {
+    copy.onclick = null;
+    copy.disabled = true;
+    output.textContent = '';
+  });
   dialog.showModal();
   resetQualityView(dialog);
   void (async () => {
@@ -3002,22 +3026,11 @@ function showWorkspaceQualityReview() {
   start.disabled = false;
   profile.disabled = false;
   close.textContent = '閉じる';
-  close.onclick = () => {
-    session.abort();
-    dialog.close();
-  };
-  dialog.addEventListener('cancel', () => session.abort(), { once: true, signal: session.signal });
-  dialog.addEventListener(
-    'close',
-    () => {
-      session.abort();
-      if (dialog.open) return;
-      reset();
-      start.onclick = null;
-      profile.onchange = null;
-    },
-    { once: true },
-  );
+  bindQualityClose(dialog, close, session, () => {
+    reset();
+    start.onclick = null;
+    profile.onchange = null;
+  });
   profile.onchange = reset;
   signal.addEventListener(
     'abort',
@@ -4037,7 +4050,9 @@ async function saveTabToDisk(tab, replacementText) {
   if (textToSave === tab.savedText) return { ok: true, conflict: false, message: '' };
   const outBytes = encodeTextForDisk(textToSave, tab.eol, tab.hadBom);
   const epoch = workspaceEpoch;
-  if (decodeTextMetadata(outBytes).text !== textToSave) {
+  const roundTrip = decodeTextMetadata(outBytes);
+  if (!roundTrip.canSave) return failure('制御文字などを含み安全に再編集できないため、保存を中止しました。');
+  if (roundTrip.text !== textToSave) {
     return failure('UTF-8に正確に変換できない文字があるため保存を中止しました。');
   }
   let writable = null;
@@ -4654,7 +4669,7 @@ async function openFile(relPath, targetHash = '') {
     try {
       tab = await createTab(entry, { deferImageLoading: mode === 'single' });
       if (!tab) return null;
-      if (!valid() || (mode === 'single' && selection !== selectionGeneration)) {
+      if (!valid() || (mode === 'single' && (selection !== selectionGeneration || reviewBlocksSwitch()))) {
         revokeTabResources(tab);
         return null;
       }

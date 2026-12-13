@@ -39,6 +39,25 @@ async function load(page) {
   return { panel, settings, format, copy };
 }
 
+test('returning focus after Lint keeps the formatter disclosure clickable', async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 720 });
+  const { panel, settings } = await load(page);
+  const lint = panel.getByRole('button', { name: 'Lint', exact: true });
+  await lint.click();
+  await expect(page.locator('#lint-copy')).toBeEnabled();
+  await page.locator('#lint-close').click();
+  await expect(lint).toBeFocused();
+  const summary = settings.locator('summary');
+  expect(
+    await summary.evaluate((el) => {
+      const r = el.getBoundingClientRect();
+      return el.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2));
+    }),
+  ).toBe(true);
+  await summary.click();
+  await expect(settings.getByLabel('インデント')).toBeVisible();
+});
+
 test('offline settings affect only this tab; approved candidate and evidence agree', async ({ page }) => {
   const { panel, settings, format, copy } = await load(page);
   await settings.locator('summary').click();

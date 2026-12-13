@@ -88,3 +88,35 @@ test('batch evidence never exports source header cells from CSV or TSV', async (
     assert.match(row.contentSha256, /^[a-f0-9]{64}$/);
   }
 });
+
+test('batch respects module grammar and selected runtime without leaking globals across extensions', async () => {
+  const files = map([
+    entry('browser.mjs', 'mjs', 'export const title = window.document.title;'),
+    entry('node.mjs', 'mjs', 'export const platform = process.platform;'),
+    entry('node.cjs', 'cjs', 'module.exports = process.platform;'),
+    entry('gas.gs', 'gs', 'Logger.log(1);'),
+  ]);
+  for (const [selected, applied, browserStatus, nodeStatus] of [
+    ['browser', 'browser-module', 'PASS', 'FAIL'],
+    ['browser-module', 'browser-module', 'PASS', 'FAIL'],
+    ['commonjs', 'node', 'FAIL', 'PASS'],
+    ['node', 'node', 'FAIL', 'PASS'],
+    ['script', 'module', 'FAIL', 'FAIL'],
+    ['module', 'module', 'FAIL', 'FAIL'],
+    ['gas', 'module', 'FAIL', 'FAIL'],
+  ]) {
+    const { rows } = await inspectWorkspace(files, selected, new AbortController().signal);
+    assert.deepEqual(
+      rows.map((row) => row.syntax.mode),
+      ['module', 'module', 'commonjs', 'script'],
+    );
+    assert.deepEqual(
+      rows.map((row) => row.lint.profile),
+      [applied, applied, 'commonjs', 'gas'],
+    );
+    assert.deepEqual(
+      rows.map((row) => row.lint.status),
+      [browserStatus, nodeStatus, 'PASS', 'PASS'],
+    );
+  }
+});

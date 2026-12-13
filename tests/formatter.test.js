@@ -52,6 +52,7 @@ test('more formats preserve YAML values, Markdown breaks and JSX/TS syntax in ca
       'const id=<T,>(value:T):T=>value;\nconst t=<div>{id(1)}</div>',
       /const id = <T,>\(value: T\): T => value;\nconst t = <div>\{id\(1\)\}<\/div>;/,
     ],
+    ['htm', '<script>const x={a:1}</script><style>a{color:red}</style>', /const x=\{a:1\}.*a\{color:red\}/s],
     ['jsx', 'const element=<div>{x+1}</div>', /const element = <div>\{x \+ 1\}<\/div>;/],
     ['scss', '$color:red;.a{color:$color}', /\$color: red;\n\.a \{\n  color: \$color;/],
     ['less', '@color:red;.a{color:@color}', /@color: red;\n\.a \{\n  color: @color;/],

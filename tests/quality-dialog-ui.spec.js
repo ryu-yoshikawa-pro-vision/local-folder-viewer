@@ -1,9 +1,9 @@
 import { test, expect } from '@playwright/test';
 import JSZip from 'jszip';
 
-async function load(page) {
+async function load(page, source = "import './missing.js';\n".repeat(40) + 'let value = missing;') {
   const zip = new JSZip();
-  zip.file('a.js', "import './missing.js';\n".repeat(40) + 'let value = missing;');
+  zip.file('a.js', source);
   for (let i = 0; i < 20; i++) zip.file('f' + i + '.json', '{}');
   await page.context().setOffline(true);
   await page.goto(new URL('../dist/local-folder-viewer.html', import.meta.url).href);
@@ -130,4 +130,25 @@ test('JSON copy feedback leaves the text button and accessible name intact on su
       await expect(trigger).toBeFocused();
     }
   }
+});
+
+test('Tab skips a scrollable Lint report only while its tab is inactive', async ({ page }) => {
+  await load(page, 'missing();\n'.repeat(80));
+  await page.getByRole('button', { name: 'Lint', exact: true }).press('Enter');
+  await expect(page.locator('#lint-copy')).toBeEnabled();
+  await page.keyboard.press('Escape');
+  const report = page.locator('.tab-lint pre');
+  const summary = page.locator('.tab-lint summary');
+  await summary.press('Enter');
+  expect(await report.evaluate((el) => el.scrollHeight > el.clientHeight)).toBe(true);
+  const tree = page.locator('#file-tree');
+  await tree.getByText('f0.json', { exact: true }).click();
+  const active = page.locator('.tab-panel:not(.is-inactive)');
+  await expect(active).toHaveAttribute('data-file-path', 'f0.json');
+  await page.locator('#btn-close-all-tabs').press('Tab');
+  await expect(active.locator('.file-header :focus')).toHaveCount(1);
+  await tree.getByText('a.js', { exact: true }).click();
+  await expect(active).toHaveAttribute('data-file-path', 'a.js');
+  await summary.press('Tab');
+  await expect(report).toBeFocused();
 });

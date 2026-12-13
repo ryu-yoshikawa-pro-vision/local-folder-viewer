@@ -71,7 +71,7 @@ JS/MJSの静的import・再エクスポートと、HTMLのscript/src・styleshee
 
 ## ワークスペース一括検証
 
-フォルダやZIPを開き、サイドバーの「一括検証」から構文・Lint・参照を読み取り専用で実行できます。下書きは対象外です。フォルダハンドルを使う場合は検査時の本文を読み、参照先は最後に読み込んだ一覧から照合します。JSのLint環境を選択でき、MJS/CJS/GSには対応する環境を使います。対象は読み込み順に最大100ファイル、各64 KiB・合計4 MiB。未検査・失敗・上限超過は結果に残し、閉じると中止します。パス・診断・本文ハッシュのJSONを明示的にコピーできます。ファイルの保存や整形は行いません。
+フォルダやZIPを開き、サイドバーの「一括検証」から構文・Lint・参照を読み取り専用で実行できます。下書きは対象外です。フォルダハンドルを使う場合は検査時の本文を読み、参照先は最後に読み込んだ一覧から照合します。JSは選択した環境に対応する構文モードとLint設定を使います。MJSの構文は常にmodule、LintはBrowser・Node.jsなら各環境のES Modules、それ以外なら標準moduleです。CJSはNode.js CommonJS、GSはGASで検査します。対象は読み込み順に最大100ファイル、各64 KiB・合計4 MiB。未検査・失敗・上限超過は結果に残し、閉じると中止します。パス・診断・本文ハッシュのJSONを明示的にコピーできます。ファイルの保存や整形は行いません。
 
 ## 保存とデータ保護
 
@@ -121,7 +121,7 @@ npx playwright install chromium
 npm run dev
 ```
 
-LinuxのCIでは `npx playwright install --with-deps chromium` を使用する。開発サーバーは `http://127.0.0.1:4173/local-folder-viewer/` のみにバインドする。編集したソースは再ビルドで反映する。
+LinuxのCIでは `npx playwright install --with-deps chromium` を使用する。開発サーバーは `http://127.0.0.1:4173/local-folder-viewer/` のみにバインドする。編集したソースは再ビルドで反映する。Playwrightも同じポートを使うため、テスト前に開発サーバーを停止する。
 
 `package-lock.json` はGit管理済み。通常は `npm ci` を使用する。変更時は `npm run format`、`npm run verify` を実行し、依存関係変更時は `npm run audit:runtime` も実行する。Node.js自体のセキュリティ更新は毎日確認し、更新PRを作成する。初回の認証設定は [公開手順](docs/publishing.md#6-nodejsのセキュリティ更新) を参照。
 
@@ -132,15 +132,15 @@ LinuxのCIでは `npx playwright install --with-deps chromium` を使用する�
 | `npm run format` / `npm run format:check` | Prettierで整形 / 確認 |
 | `npm run typecheck` | JavaScriptのcheckJs |
 | `npm run test:unit` | Node.js標準の単体テスト |
-| `npm run test:e2e` | Playwrightの回帰・操作テスト |
+| `npm run test:e2e` | Playwright全件（性能ケースを含む。厳密な性能判定は `npm run test:perf`） |
 | `npm run test:perf` | 1ワーカーで大規模ツリー・プレビュー・差分確認の処理時間、Long Task、JSヒープ・DOMノード数を記録 |
-| `npm run test` | 全自動テスト |
+| `npm test` | 単体テスト → 通常E2E → 性能テスト（1ワーカー）の順に実行 |
 | `npm run build` | 正式配布物の生成 |
 | `npm run audit:runtime` | 実行時依存関係の監査 |
 | `npm run verify` | lint、整形確認、型検査、正式ビルド、全テスト |
 
 
-CIでは静的チェック（監査・lint・整形確認・型検査）、単体テスト、E2E、性能テストを独立したジョブで並列実行する。E2Eジョブでは `@performance` のケースを除外し、性能ジョブで実行する。必須check `verify` は4ジョブの合格を確認する。
+CIでは静的チェック（監査・lint・整形確認・型検査）、単体テスト、E2E、性能テストを独立したジョブで並列実行する。E2Eジョブでは `@performance` のケースを除外し、性能ジョブで実行する。必須check `verify` は4ジョブの合格を確認する。ローカルの `npm run verify` も `npm test` で同じ区分のテストを順番に実行する。性能テストは1ワーカーのときだけ有効になる時間・ヒープ・DOMの判定がある。依存関係の監査は別途実行する。
 
 構成・制約は [docs/architecture.md](docs/architecture.md)、実機検証は [tests/manual-validation.md](tests/manual-validation.md) を参照。正式ビルドは `dist/index.html` と同一内容の `dist/local-folder-viewer.html`、ライセンス情報を生成する。`dist/` やテスト専用ビルドはGit管理しない。
 

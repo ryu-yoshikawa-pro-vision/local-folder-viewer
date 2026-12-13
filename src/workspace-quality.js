@@ -16,6 +16,14 @@ function limitDetails(items) {
   return items?.slice(0, MAX_REPORT_DETAILS);
 }
 
+function workspaceLintProfile(ext, selected) {
+  // .mjs fixes the module grammar, not the choice of browser or Node globals.
+  if (ext === 'mjs' && selected === 'browser') return 'browser-module';
+  if (ext === 'mjs' && selected === 'commonjs') return 'node';
+  const supported = lintProfilesFor(ext);
+  return supported.includes(selected) ? selected : supported[0];
+}
+
 /**
  * Read at most one selected workspace entry at a time. Never mutate a handle or retain source text.
  * @param {Map<string, WorkspaceFile>} files
@@ -82,8 +90,7 @@ export async function inspectWorkspace(files, jsProfile, signal, onProgress = ()
         };
       else {
         row.read = { status: 'PASS', code: 'READ', message: encoding };
-        const supportedProfiles = lintProfilesFor(ext);
-        const profile = supportedProfiles.includes(jsProfile) ? jsProfile : supportedProfiles[0];
+        const profile = workspaceLintProfile(ext, jsProfile);
         const requested = ext === 'js' ? LINT_PROFILES[jsProfile].sourceType : 'auto';
         const syntax = supportsSyntax(ext) ? await inspectSyntax(text, ext, requested, signal) : null;
         const lint = profile ? await inspectLint(text, ext, profile, signal) : null;

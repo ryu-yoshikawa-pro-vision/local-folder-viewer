@@ -1649,6 +1649,26 @@ const regressionCases = {
       'BOM/CRLF changed',
     );
   },
+  draft_control_byte_write_blocked: async () => {
+    const file = t.file('original');
+    await t.ws([file.entry], { writable: true });
+    const tab = getActiveTab();
+    const draft = 'test\x00data';
+    t.edit(tab, draft);
+    const result = await saveTabToDisk(tab);
+    t.assert(!result.ok && file.state.opened === 0 && file.state.writes === 0, 'unsafe draft was written');
+    t.assert(
+      tab.isDirty &&
+        tab.draftText === draft &&
+        tab.textareaEl.value === draft &&
+        tab.savedText === 'original' &&
+        t.text(file.state.bytes) === 'original' &&
+        t.notice().includes('制御文字'),
+      'control byte warning, draft or original lost',
+    );
+    t.edit(tab, '修正済み\tテキスト\n');
+    t.assert((await saveTabToDisk(tab)).ok && file.state.writes === 1 && !tab.isDirty, 'safe retry blocked');
+  },
   unsafe_encoding_write_blocked: async () => {
     const f = t.file(new Uint8Array([0x82, 0xa0]));
     await t.ws([f.entry], { writable: true });
@@ -1740,6 +1760,50 @@ const regressionCases = {
     g.resolve();
     await p;
     t.assert(openTabs.length === 1 && getActiveTab().path === 'a.txt', 'old mode result mounted');
+  },
+  review_pins_target_during_load: async () => {
+    const file = t.file('const n = 1;', { name: 'a.js' });
+    const directory = t.gate(),
+      next = t.gate();
+    await t.ws([file.entry, t.entry('b.txt', 'next', next.promise)], { writable: true });
+    const tab = getActiveTab();
+    const dir = {
+      name: 'other',
+      async *entries() {
+        await directory.promise;
+        yield ['new.txt', t.file('different', { name: 'new.txt' }).h];
+      },
+    };
+    const loading = loadDirectory(dir, nextWorkspaceRequest());
+    showReferenceReview(tab);
+    await t.until(() => !document.getElementById('reference-copy').disabled);
+    directory.resolve();
+    await loading;
+    document.getElementById('reference-close').click();
+    t.assert(
+      getActiveTab() === tab && !tab.disposed && t.notice().includes('切り替えを中止'),
+      'reference target replaced',
+    );
+    await setTabMode('single');
+    const opening = openFile('b.txt');
+    openReplacementReview(tab, new File(['const n = 2;'], 'a.js'));
+    const approval = document.getElementById('replacement-approved');
+    await t.until(() => !approval.disabled);
+    approval.click();
+    next.resolve();
+    await opening;
+    t.assert(
+      getActiveTab() === tab &&
+        !tab.disposed &&
+        approval.checked &&
+        !document.getElementById('replacement-save').disabled,
+      'candidate lost its original target',
+    );
+    document.getElementById('replacement-cancel').click();
+    await t.until(() => !document.getElementById('replacement-target').textContent);
+    t.assert(file.state.opened === 0 && file.state.writes === 0, 'review wrote to disk');
+    await loadDirectory(dir, nextWorkspaceRequest());
+    t.assert(tab.disposed && getActiveTab().path === 'new.txt', 'retry after review blocked');
   },
   workspace_generation: async () => {
     const old = t.gate(),

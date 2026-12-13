@@ -55,6 +55,30 @@ export async function describeFormat(ext, style) {
   };
 }
 
+// Imports stay inline. With embedded formatting off, only the selected parser and printer are needed.
+async function loadPlugins(parser) {
+  switch (parser) {
+    case 'babel':
+    case 'babel-ts':
+    case 'json':
+      return Promise.all([import('prettier/plugins/babel'), import('prettier/plugins/estree')]);
+    case 'html':
+      return [await import('prettier/plugins/html')];
+    case 'css':
+    case 'less':
+    case 'scss':
+      return [await import('prettier/plugins/postcss')];
+    case 'markdown':
+      return [await import('prettier/plugins/markdown')];
+    case 'yaml':
+      return [await import('prettier/plugins/yaml')];
+    case 'graphql':
+      return [await import('prettier/plugins/graphql')];
+    default:
+      throw new Error('この拡張子の整形には未対応です。');
+  }
+}
+
 function requireValid(text, ext, settings) {
   if (!supportsSyntax(ext)) return;
   const result = validateSyntax(text, ext, settings.requested, settings.grammar);
@@ -81,22 +105,12 @@ export async function formatSource(
   const options = optionsFor(style);
   await new Promise((resolve) => setTimeout(resolve, 0));
   requireValid(text, ext, settings);
-  // Literal imports are bundled inline; initialize the format engine only on demand.
-  const [prettier, babel, estree, html, postcss, markdown, yaml, graphql] = await Promise.all([
-    import('prettier/standalone'),
-    import('prettier/plugins/babel'),
-    import('prettier/plugins/estree'),
-    import('prettier/plugins/html'),
-    import('prettier/plugins/postcss'),
-    import('prettier/plugins/markdown'),
-    import('prettier/plugins/yaml'),
-    import('prettier/plugins/graphql'),
-  ]);
+  const [prettier, plugins] = await Promise.all([import('prettier/standalone'), loadPlugins(parser)]);
   const output = await prettier.format(text, {
     ...options,
     parser,
     filepath: `source.${ext}`,
-    plugins: [babel, estree, html, postcss, markdown, yaml, graphql],
+    plugins,
   });
   requireValid(output, ext, settings);
   return output;

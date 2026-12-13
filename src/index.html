@@ -257,9 +257,10 @@
       <div class="quality-body">
         <p>構文・Lint・参照先を検査します。下書きは対象外。最大100ファイル、各64 KiB・合計4 MiB。</p>
         <label>
-          JSのLint環境（ES2022）
+          .js の実行環境（Lint は ES2022）
           <select id="workspace-quality-profile"></select>
         </label>
+        <small>.mjs は常に module で検査し、Browser・Node.js の選択を引き継ぎます。</small>
         <p id="workspace-quality-status" role="status"></p>
         <pre id="workspace-quality-report" tabindex="0"></pre>
       </div>

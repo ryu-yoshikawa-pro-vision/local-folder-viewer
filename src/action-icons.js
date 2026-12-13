@@ -128,6 +128,9 @@ export function initActionTooltips() {
     );
     const bounds = group?.getBoundingClientRect() || rect;
     const obstacles = [rect];
+    // Focus returns to a header action after review. Keep its adjacent settings clickable.
+    const settings = group?.nextElementSibling;
+    if (settings?.matches('.file-header + .tab-format')) obstacles.push(settings.getBoundingClientRect());
     for (const control of group?.querySelectorAll('button, a, input, [tabindex="0"]') || []) {
       if (control.getClientRects().length) obstacles.push(control.getBoundingClientRect());
     }

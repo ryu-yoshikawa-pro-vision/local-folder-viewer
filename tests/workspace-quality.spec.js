@@ -244,3 +244,52 @@ alert("ignored");
   ]);
   expect(await readFile(await file.path(), 'utf8')).toBe(fixed.output);
 });
+
+for (const [kind, name] of [
+  ['workspace-quality', '一括検証'],
+  ['reference', '参照検査'],
+]) {
+  test(kind + ' ignores a queued close after immediate reopen', async ({ page, context }) => {
+    await context.setOffline(true);
+    await page.addInitScript(() =>
+      Object.defineProperty(navigator, 'clipboard', {
+        value: {
+          writeText: async (text) => {
+            window.__qualityEvidence = JSON.parse(text);
+          },
+        },
+      }),
+    );
+    await page.goto(new URL('../dist/local-folder-viewer.html', import.meta.url).href);
+    await openZip(page, { 'a.js': "import './missing.js';" });
+    await expect(page.getByRole('button', { name: '参照検査', exact: true })).toBeVisible();
+    const trigger = page.getByRole('button', { name, exact: true });
+    // Reopen in the same task, before the browser delivers the first native close event.
+    const reopened = await trigger.evaluate(
+      (button, prefix) =>
+        new Promise((resolve) => {
+          const dialog = document.getElementById(prefix + '-dialog');
+          dialog.addEventListener('close', () => resolve(dialog.open), { once: true });
+          button.click();
+          document.getElementById(prefix + '-start')?.click();
+          document.getElementById(prefix + '-close').click();
+          button.click();
+        }),
+      kind,
+    );
+    expect(reopened).toBe(true);
+    const dialog = page.locator('#' + kind + '-dialog');
+    if (kind === 'workspace-quality') await page.locator('#workspace-quality-start').click();
+    const copy = page.locator('#' + kind + '-copy');
+    await expect(copy).toBeEnabled();
+    await copy.click();
+    await expect
+      .poll(() =>
+        page.evaluate(() => window.__qualityEvidence?.rows?.[0].path ?? window.__qualityEvidence?.path),
+      )
+      .toBe('a.js');
+    await dialog.evaluate((el) => el.close());
+    await expect(copy).toBeDisabled();
+    await expect(dialog.locator('pre')).toBeEmpty();
+  });
+}
